@@ -1,0 +1,25 @@
+# 密钥和本地配置
+.env
+.env.*
+!.env.example
+
+# 构建产物
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+coverage.*
+
+# 数据卷
+/data/
+deploy/data/
+
+# 前端
+web/node_modules/
+web/dist/
+
+# 系统和编辑器
+.DS_Store
+.idea/
+.vscode/
