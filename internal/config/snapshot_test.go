@@ -28,7 +28,7 @@ func TestLoadSnapshotAndAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(snap.Routes["chat-default"]) != 1 || len(snap.Providers) != 1 {
+	if len(snap.Routes["chat-default"]) != 1 || len(snap.Providers) != 2 {
 		t.Fatalf("routes/providers loaded wrongly: %+v %+v", snap.Routes, snap.Providers)
 	}
 

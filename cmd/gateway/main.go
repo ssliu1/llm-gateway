@@ -103,18 +103,48 @@ func run() error {
 	defer stopRecon()
 	go bill.RunReconciler(reconCtx, time.Minute, 10*time.Minute)
 
+	// Hot reload: pub/sub for immediacy, a version poll every 30s as the fallback if a notification is lost.
+	reloadCtx, stopReload := context.WithCancel(context.Background())
+	defer stopReload()
+	metrics.ConfigVersion.Set(float64(snap.Version))
+	go (&config.Reloader{
+		DB: sqlDB, Holder: holder, RDB: rdb, PollEvery: 30 * time.Second,
+		OnReload: func(v int64) { metrics.ConfigVersion.Set(float64(v)) },
+	}).Run(reloadCtx)
+
+	breakers := resilience.NewRegistry(resilience.DefaultBreakerConfig())
+	httpClient := providers.NewHTTPClient(time.Duration(envInt("UPSTREAM_HEADER_TIMEOUT_SEC", 60)) * time.Second)
+
+	// Active health checks (HEALTH_INTERVAL_SEC=0 disables them).
+	if iv := envInt("HEALTH_INTERVAL_SEC", 10); iv > 0 {
+		checker := &resilience.Checker{
+			Holder: holder, Breakers: breakers, Client: httpClient,
+			Interval: time.Duration(iv) * time.Second, Timeout: 3 * time.Second,
+			OnResult: func(p *config.Provider, st resilience.Status) {
+				up := 0.0
+				if st.OK {
+					up = 1
+				}
+				metrics.ProviderUp.WithLabelValues(p.Name).Set(up)
+				metrics.ProbeLatency.WithLabelValues(p.Name).Set(st.Latency.Seconds())
+			},
+		}
+		go checker.Run(reloadCtx)
+	}
+
 	opt := api.DefaultOptions()
 	h := &api.Handler{
 		Cfg:      holder,
 		Limiter:  ratelimit.New(rdb),
+		Sem:      ratelimit.NewSemaphore(rdb, 10*time.Minute),
 		Idem:     idempotency.New(rdb),
 		Billing:  bill,
 		Budget:   budget.New(rdb),
 		Cache:    cache.New(rdb, 7*24*time.Hour),
 		Usage:    uw,
 		Metrics:  metrics,
-		Breakers: resilience.NewRegistry(resilience.DefaultBreakerConfig()),
-		HTTP:     providers.NewHTTPClient(time.Duration(envInt("UPSTREAM_HEADER_TIMEOUT_SEC", 60)) * time.Second),
+		Breakers: breakers,
+		HTTP:     httpClient,
 		Opt:      opt,
 	}
 

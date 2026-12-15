@@ -53,11 +53,17 @@ func Run(ctx context.Context, db *sql.DB, o Options) error {
 		if _, err := db.ExecContext(ctx, "INSERT IGNORE INTO models (alias, description) VALUES ('chat-default', 'Default chat model (mock)')"); err != nil {
 			return fmt.Errorf("seed models: %w", err)
 		}
+		// A second provider of kind anthropic (the mock serves /v1/messages too) to demo protocol conversion.
+		if _, err := db.ExecContext(ctx,
+			"INSERT IGNORE INTO providers (name, kind, base_url) VALUES ('mock-claude', 'anthropic', ?)", o.MockBaseURL); err != nil {
+			return fmt.Errorf("seed anthropic provider: %w", err)
+		}
 		aliases := []struct{ alias, desc, upstream string }{
 			{"chat-default", "Default chat model (mock)", "mock-chat"},
 			{"embed-default", "Default embedding model (mock)", "mock-embed"},
 			{"rerank-default", "Default rerank model (mock)", "mock-rerank"},
 		}
+		claude := "claude-mock-1"
 		for _, a := range aliases {
 			if _, err := db.ExecContext(ctx, "INSERT IGNORE INTO models (alias, description) VALUES (?, ?)", a.alias, a.desc); err != nil {
 				return fmt.Errorf("seed models: %w", err)
@@ -69,6 +75,15 @@ func Run(ctx context.Context, db *sql.DB, o Options) error {
 				return fmt.Errorf("seed model_routes: %w", err)
 			}
 		}
+		if _, err := db.ExecContext(ctx, "INSERT IGNORE INTO models (alias, description) VALUES ('claude-default', 'Anthropic-protocol demo (mock)')"); err != nil {
+			return fmt.Errorf("seed claude model: %w", err)
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO model_routes (model_id, provider_id, upstream_model, priority, weight)
+			SELECT m.id, p.id, ?, 0, 1 FROM models m, providers p
+			WHERE m.alias = 'claude-default' AND p.name = 'mock-claude'
+			  AND NOT EXISTS (SELECT 1 FROM model_routes r WHERE r.model_id = m.id)`, claude); err != nil {
+			return fmt.Errorf("seed claude route: %w", err)
+		}
 		// Demo prices (micro-units per million tokens); only inserted once per provider.
 		var np int
 		db.QueryRowContext(ctx, "SELECT COUNT(*) FROM prices").Scan(&np)
@@ -79,6 +94,13 @@ func Run(ctx context.Context, db *sql.DB, o Options) error {
 				WHERE p.name = 'mock-a'`); err != nil {
 				return fmt.Errorf("seed prices: %w", err)
 			}
+		}
+	}
+	if o.MockBaseURL != "" {
+		if _, err := db.ExecContext(ctx, `INSERT INTO prices (provider_id, upstream_model, input_per_mtok_micros, output_per_mtok_micros)
+			SELECT p.id, 'claude-mock-1', 3000000, 15000000 FROM providers p
+			WHERE p.name = 'mock-claude' AND NOT EXISTS (SELECT 1 FROM prices x WHERE x.provider_id = p.id)`); err != nil {
+			return fmt.Errorf("seed claude price: %w", err)
 		}
 	}
 	if o.BalanceMicros > 0 {
