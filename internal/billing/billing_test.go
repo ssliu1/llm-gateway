@@ -198,3 +198,33 @@ func TestSettleVersusReleaseRaceConservesMoney(t *testing.T) {
 		t.Fatalf("closed=%d want %d", closed, n)
 	}
 }
+
+// A second reservation under the same request id is refused and leaves the balance untouched; released attempts
+// are counted by prefix.
+func TestFreezeDuplicateRequestIDAndReleasedAttempts(t *testing.T) {
+	ctx := context.Background()
+	s, org := setup(t, 1000)
+	if _, err := s.Freeze(ctx, org, "idem-x-0", 100); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Freeze(ctx, org, "idem-x-0", 100); !errors.Is(err, ErrDuplicateRequest) {
+		t.Fatalf("expected ErrDuplicateRequest, got %v", err)
+	}
+	acc, _ := s.Get(ctx, org)
+	if acc.Balance != 900 || acc.Frozen != 100 {
+		t.Fatalf("the refused reservation must not move money: %+v", acc)
+	}
+	if n, _ := s.ReleasedAttempts(ctx, "idem-x-"); n != 0 {
+		t.Fatalf("nothing released yet, got %d", n)
+	}
+	if err := s.Release(ctx, org, "idem-x-0"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Freeze(ctx, org, "idem-y-0", 100); err != nil { // another request, must not be counted
+		t.Fatal(err)
+	}
+	s.Release(ctx, org, "idem-y-0")
+	if n, _ := s.ReleasedAttempts(ctx, "idem-x-"); n != 1 {
+		t.Fatalf("one released attempt expected, got %d", n)
+	}
+}

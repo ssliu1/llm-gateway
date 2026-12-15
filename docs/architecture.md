@@ -54,7 +54,15 @@ Every step that must be undone (limiter tokens, concurrency slot, balance reserv
 
 **Circuit breaker, retry and failover.** Each provider has an in-process breaker (closed, open, half-open) that opens at a 50% failure ratio over a sliding window, or after consecutive failed active health probes (a hanging provider produces no failed calls, only probes see it). Failed attempts are retried with jittered backoff and moved to the next provider in the route order. This only happens before the first response byte: streams wait for one byte before the attempt counts as successful, and after that an upstream error ends the stream instead of being retried, because the client has already received output. A non-streaming attempt that runs past its 120 s limit counts as a provider failure; a client that disconnects only frees the half-open trial slot; a failed health probe during half-open reopens the breaker.
 
-**Idempotency.** With an `Idempotency-Key`, the first request takes a Redis lock (`SET NX`) keyed by API key and a fingerprint of the body. A repeat gets the stored response (marked `Idempotent-Replayed`), a repeat while the first is running gets `409`, and the same key with a different body gets `422`. Because Redis can lose data, `usage_events.request_id` is also a primary key, so accounting is exactly-once even if the lock is lost.
+**Idempotency.** With an `Idempotency-Key`, the first request takes a Redis lock (`SET NX`) keyed by API key and a fingerprint of the body. A repeat gets the stored response (marked `Idempotent-Replayed`), a repeat while the first is running gets `409`, and the same key with a different body gets `422`. Because Redis can fail, there is a second check in MySQL: an idempotent request reserves balance under an id derived from the API key and the `Idempotency-Key`, so a repeat collides with `UNIQUE(request_id, type)` in the ledger and gets `409` before any upstream call. Attempts are numbered by how many earlier attempts failed without a charge, so a failed attempt can still be retried.
+
+What this covers and what it does not:
+
+- Covered: repeats while Redis is down, concurrent or one after the other; repeats after the 24-hour Redis record expired (they get `409`, not a second charge).
+- Not covered: requests that reserve no balance (billing off, no price, or a cache hit, which is free anyway); a repeat while Redis is down gets `409` instead of the stored response, because only Redis stores responses.
+- A stream that broke after it started was charged, so a retry with the same key gets `409`; the client should use a new key.
+
+`usage_events.request_id` being a primary key only stops the same usage event from being written twice.
 
 **Routing.** A model alias maps to routes `(provider, upstream model, priority, weight)`. For each request the gateway builds the full attempt order: priority groups ascending, and inside a group a weighted random permutation without replacement. The first element is chosen proportionally to weight, a retry naturally lands on another member of the same group, and a lower-priority group is used only when the higher one is exhausted.
 
