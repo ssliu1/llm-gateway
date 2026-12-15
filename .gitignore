@@ -25,3 +25,6 @@ web/dist/
 .vscode/
 loadtest/*.csv
 loadtest/*.json
+notes/
+CLAUDE.md
+.DS_Store
