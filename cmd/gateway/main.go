@@ -15,6 +15,9 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/ssliu1/llm-gateway/internal/api"
+	"github.com/ssliu1/llm-gateway/internal/billing"
+	"github.com/ssliu1/llm-gateway/internal/budget"
+	"github.com/ssliu1/llm-gateway/internal/cache"
 	"github.com/ssliu1/llm-gateway/internal/config"
 	"github.com/ssliu1/llm-gateway/internal/db"
 	"github.com/ssliu1/llm-gateway/internal/idempotency"
@@ -68,10 +71,11 @@ func run() error {
 
 	if env("SEED_DEV", "") == "true" {
 		err := seed.Run(ctx, sqlDB, seed.Options{
-			APIKey:      env("SEED_API_KEY", ""),
-			MockBaseURL: env("MOCK_BASE_URL", "http://127.0.0.1:9000"),
-			RPM:         envInt("SEED_RPM", 600),
-			TPM:         envInt("SEED_TPM", 600000),
+			APIKey:        env("SEED_API_KEY", ""),
+			MockBaseURL:   env("MOCK_BASE_URL", "http://127.0.0.1:9000"),
+			RPM:           envInt("SEED_RPM", 600),
+			TPM:           envInt("SEED_TPM", 600000),
+			BalanceMicros: int64(envInt("SEED_BALANCE_MICROS", 100_000_000)), // 100 currency units
 		})
 		if err != nil {
 			return err
@@ -93,11 +97,20 @@ func run() error {
 	uw := usage.NewWriter(sqlDB, 10000, 200, time.Second, func() { metrics.UsageDropped.Inc() })
 	uw.Start(usageCtx)
 
+	bill := billing.New(sqlDB)
+	// Reconciliation: give back reservations that were never settled (e.g. the instance crashed mid-request).
+	reconCtx, stopRecon := context.WithCancel(context.Background())
+	defer stopRecon()
+	go bill.RunReconciler(reconCtx, time.Minute, 10*time.Minute)
+
 	opt := api.DefaultOptions()
 	h := &api.Handler{
 		Cfg:      holder,
 		Limiter:  ratelimit.New(rdb),
 		Idem:     idempotency.New(rdb),
+		Billing:  bill,
+		Budget:   budget.New(rdb),
+		Cache:    cache.New(rdb, 7*24*time.Hour),
 		Usage:    uw,
 		Metrics:  metrics,
 		Breakers: resilience.NewRegistry(resilience.DefaultBreakerConfig()),

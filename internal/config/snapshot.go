@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"sort"
 	"sync/atomic"
+
+	"github.com/ssliu1/llm-gateway/internal/billing"
 )
 
 type APIKey struct {
@@ -55,6 +57,13 @@ type Snapshot struct {
 	Keys      map[string]*APIKey  // key_hash -> Key
 	Providers map[int64]*Provider // provider_id -> Provider (enabled ones only)
 	Routes    map[string][]Route  // model alias -> routes, ascending by priority
+	Prices    map[PriceKey]billing.Price
+}
+
+// PriceKey identifies the price of one upstream model at one provider.
+type PriceKey struct {
+	ProviderID    int64
+	UpstreamModel string
 }
 
 // Holder stores the current snapshot.
@@ -77,6 +86,7 @@ func Load(ctx context.Context, db *sql.DB) (*Snapshot, error) {
 		Keys:      map[string]*APIKey{},
 		Providers: map[int64]*Provider{},
 		Routes:    map[string][]Route{},
+		Prices:    map[PriceKey]billing.Price{},
 	}
 	if err := db.QueryRowContext(ctx, "SELECT version FROM config_version WHERE id = 1").Scan(&s.Version); err != nil {
 		return nil, fmt.Errorf("read config version: %w", err)
@@ -150,6 +160,24 @@ func Load(ctx context.Context, db *sql.DB) (*Snapshot, error) {
 			continue // provider is disabled, skip the route
 		}
 		s.Routes[alias] = append(s.Routes[alias], r)
+	}
+	// Prices: rows are read oldest first so a newer effective_from overrides an older one; future prices are ignored.
+	pricerows, err := db.QueryContext(ctx, `SELECT provider_id, upstream_model, input_per_mtok_micros, output_per_mtok_micros
+		FROM prices WHERE effective_from <= UTC_TIMESTAMP(3) ORDER BY effective_from, id`)
+	if err != nil {
+		return nil, fmt.Errorf("read prices: %w", err)
+	}
+	defer pricerows.Close()
+	for pricerows.Next() {
+		var k PriceKey
+		var pr billing.Price
+		if err := pricerows.Scan(&k.ProviderID, &k.UpstreamModel, &pr.InputPerMtok, &pr.OutputPerMtok); err != nil {
+			return nil, fmt.Errorf("scan prices: %w", err)
+		}
+		s.Prices[k] = pr
+	}
+	if err := pricerows.Err(); err != nil {
+		return nil, err
 	}
 	for alias := range s.Routes {
 		rs := s.Routes[alias]

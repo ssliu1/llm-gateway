@@ -68,9 +68,10 @@ func (b ChatBody) Bool(key string) bool {
 	return v
 }
 
-// OpenAIChat sends a chat request to an OpenAI-compatible upstream and returns the *http.Response once headers arrive (the caller closes Body).
+// OpenAIPost sends a request (chat completions, embeddings or rerank, selected by path) to an OpenAI-compatible
+// upstream and returns the *http.Response once headers arrive (the caller closes Body).
 // It replaces model with the real upstream model name; for streaming it forces include_usage so the last chunk carries token usage.
-func OpenAIChat(ctx context.Context, client *http.Client, p *config.Provider, upstreamModel string, body ChatBody) (*http.Response, error) {
+func OpenAIPost(ctx context.Context, client *http.Client, p *config.Provider, path, upstreamModel string, body ChatBody) (*http.Response, error) {
 	out := make(ChatBody, len(body)+1)
 	for k, v := range body {
 		out[k] = v
@@ -83,7 +84,7 @@ func OpenAIChat(ctx context.Context, client *http.Client, p *config.Provider, up
 	if err != nil {
 		return nil, fmt.Errorf("marshal upstream request: %w", err)
 	}
-	url := strings.TrimRight(p.BaseURL, "/") + "/v1/chat/completions"
+	url := strings.TrimRight(p.BaseURL, "/") + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
 	if err != nil {
 		return nil, fmt.Errorf("build upstream request: %w", err)

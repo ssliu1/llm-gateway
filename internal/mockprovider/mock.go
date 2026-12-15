@@ -3,11 +3,13 @@
 package mockprovider
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"math/rand"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -63,6 +65,8 @@ func (s *Server) getFaults() Faults {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/chat/completions", s.chat)
+	mux.HandleFunc("POST /v1/embeddings", s.embeddings)
+	mux.HandleFunc("POST /v1/rerank", s.rerank)
 	mux.HandleFunc("POST /admin/faults", s.setFaults)
 	mux.HandleFunc("GET /admin/faults", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, s.getFaults())
@@ -101,24 +105,26 @@ type chatRequest struct {
 // Fixed word list; N words output means N completion tokens, which makes exact assertions in tests easy.
 var words = strings.Fields("this is a reply from the mock provider used for load tests and fault injection drills in the gateway project")
 
-func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
+// begin counts the request and applies the injected faults. It returns false when the request has already been answered
+// (outage, hang, injected error). The returned done func must be called when the handler finishes.
+func (s *Server) begin(w http.ResponseWriter, r *http.Request) (f Faults, done func(), ok bool) {
 	s.reqMu.Lock()
 	s.requests++
 	s.reqMu.Unlock()
 	s.active.Add(1)
-	defer s.active.Add(-1)
+	done = func() { s.active.Add(-1) }
 
-	f := s.getFaults()
+	f = s.getFaults()
 	if f.Down {
 		writeErr(w, http.StatusServiceUnavailable, "mock provider is down")
-		return
+		return f, done, false
 	}
 	if f.Hang {
 		// Net/http only detects a closed connection (and cancels r.Context()) after the request body
 		// has been fully read, so drain it first, then block until the gateway gives up.
 		io.Copy(io.Discard, r.Body)
 		<-r.Context().Done()
-		return
+		return f, done, false
 	}
 	if f.ErrorRate > 0 && rand.Float64() < f.ErrorRate {
 		status := f.ErrorStatus
@@ -126,6 +132,15 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusInternalServerError
 		}
 		writeErr(w, status, "mock injected error")
+		return f, done, false
+	}
+	return f, done, true
+}
+
+func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
+	f, done, ok := s.begin(w, r)
+	defer done()
+	if !ok {
 		return
 	}
 
@@ -249,4 +264,84 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeErr(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]any{"error": map[string]any{"message": msg, "type": "mock_error"}})
+}
+
+// embeddings returns a deterministic 8-dimensional vector per input text (derived from its SHA-256),
+// so the same text always yields the same vector. usage.prompt_tokens is len/4+1 per input.
+func (s *Server) embeddings(w http.ResponseWriter, r *http.Request) {
+	_, done, ok := s.begin(w, r)
+	defer done()
+	if !ok {
+		return
+	}
+	var req struct {
+		Model string          `json:"model"`
+		Input json.RawMessage `json:"input"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Model == "" {
+		writeErr(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	var inputs []string
+	if err := json.Unmarshal(req.Input, &inputs); err != nil {
+		var one string
+		if err := json.Unmarshal(req.Input, &one); err != nil {
+			writeErr(w, http.StatusBadRequest, "input must be a string or an array of strings")
+			return
+		}
+		inputs = []string{one}
+	}
+	tokens := 0
+	data := make([]any, 0, len(inputs))
+	for i, in := range inputs {
+		tokens += len(in)/4 + 1
+		sum := sha256.Sum256([]byte(in))
+		vec := make([]float64, 8)
+		for j := range vec {
+			vec[j] = float64(sum[j]) / 255
+		}
+		data = append(data, map[string]any{"object": "embedding", "index": i, "embedding": vec})
+	}
+	writeJSON(w, 200, map[string]any{
+		"object": "list", "model": req.Model, "data": data,
+		"usage": map[string]any{"prompt_tokens": tokens, "total_tokens": tokens},
+	})
+}
+
+// rerank scores each document with a hash of query+document and returns them sorted by score (Jina/Cohere style).
+func (s *Server) rerank(w http.ResponseWriter, r *http.Request) {
+	_, done, ok := s.begin(w, r)
+	defer done()
+	if !ok {
+		return
+	}
+	var req struct {
+		Model     string   `json:"model"`
+		Query     string   `json:"query"`
+		Documents []string `json:"documents"`
+		TopN      int      `json:"top_n"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Model == "" {
+		writeErr(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	type result struct {
+		Index int     `json:"index"`
+		Score float64 `json:"relevance_score"`
+	}
+	results := make([]result, 0, len(req.Documents))
+	tokens := len(req.Query)/4 + 1
+	for i, d := range req.Documents {
+		sum := sha256.Sum256([]byte(req.Query + "\x00" + d))
+		results = append(results, result{Index: i, Score: float64(sum[0]) / 255})
+		tokens += len(d)/4 + 1
+	}
+	sort.SliceStable(results, func(a, b int) bool { return results[a].Score > results[b].Score })
+	if req.TopN > 0 && req.TopN < len(results) {
+		results = results[:req.TopN]
+	}
+	writeJSON(w, 200, map[string]any{
+		"model": req.Model, "results": results,
+		"usage": map[string]any{"total_tokens": tokens},
+	})
 }

@@ -33,3 +33,13 @@ go build ./... && go vet ./... && go test -race ./...   # integration tests need
 - Prometheus metrics; mock provider with fault injection (`POST /admin/faults`); basic k6 script in `loadtest/chat.js`.
 
 How to verify: run the quick start above, then `go test -race ./...`.
+
+### v0.2 - billing
+- Pricing: `prices` table (per provider and upstream model, micro-units per million tokens), loaded into the config snapshot; cost is computed from actual token usage and rounded up.
+- Org balance: reservation before the upstream call with one conditional `UPDATE ... WHERE balance_micros >= ?` (never negative, exactly N successes when the balance covers N reservations), settlement returns the unused part. Ledger in `balance_txns` with `UNIQUE(request_id, type)`; a reconciliation task releases reservations that were never settled. Insufficient balance returns `402`.
+- Per-key daily/monthly budgets in Redis (soft limit, `429` with `budget_daily_exceeded` / `budget_monthly_exceeded`).
+- New endpoints: `POST /v1/embeddings`, `POST /v1/rerank`; exact-match response cache for embeddings (`X-Cache: HIT`, cache hits are free and still recorded in usage).
+- `X-Balance-Remaining-Micros` response header; cost and cache metrics.
+- The dev seed credits the demo org (`SEED_BALANCE_MICROS`, default 100,000,000 micros) and creates demo prices for the mock models.
+
+How to verify: `docker compose -f deploy/docker-compose.yml up --build`, call `/v1/chat/completions`, `/v1/embeddings` (twice, the second is a cache hit) and `/v1/rerank` with the seed key, then `go test -race ./...`.

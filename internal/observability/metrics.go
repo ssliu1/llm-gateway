@@ -20,7 +20,9 @@ type Metrics struct {
 	BreakerState   *prometheus.GaugeVec     // provider: 0 closed 1 open 2 half_open
 	UsageDropped   prometheus.Counter
 	IdemReplays    prometheus.Counter
-	LimiterDegrade prometheus.Counter // times the local fallback limiter was used because Redis was down
+	CacheHits      prometheus.Counter
+	Cost           *prometheus.CounterVec // model; micro-units charged
+	LimiterDegrade prometheus.Counter     // times the local fallback limiter was used because Redis was down
 }
 
 func NewMetrics() *Metrics {
@@ -46,13 +48,17 @@ func NewMetrics() *Metrics {
 			Name: "gw_usage_events_dropped_total", Help: "Usage events dropped because the queue was full"}),
 		IdemReplays: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "gw_idempotent_replays_total", Help: "Idempotent replays"}),
+		CacheHits: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "gw_cache_hits_total", Help: "Responses served from the exact-match cache"}),
+		Cost: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "gw_cost_micros_total", Help: "Money charged, in micro-units"}, []string{"model"}),
 		LimiterDegrade: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "gw_ratelimit_degraded_total", Help: "Times the local fallback limiter was used because Redis was unavailable"}),
 	}
 	// Go runtime metrics (goroutines, memory, GC) are needed for the concurrent-stream load test.
 	m.Reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	m.Reg.MustRegister(m.Requests, m.Duration, m.TTFT, m.Tokens, m.RateLimited, m.Failover,
-		m.BreakerState, m.UsageDropped, m.IdemReplays, m.LimiterDegrade)
+		m.BreakerState, m.UsageDropped, m.IdemReplays, m.CacheHits, m.Cost, m.LimiterDegrade)
 	return m
 }
 

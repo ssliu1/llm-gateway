@@ -8,12 +8,14 @@ import (
 	"fmt"
 
 	"github.com/ssliu1/llm-gateway/internal/auth"
+	"github.com/ssliu1/llm-gateway/internal/billing"
 )
 
 type Options struct {
-	APIKey      string // plaintext key; if empty no key is created
-	MockBaseURL string // mock provider address
-	RPM, TPM    int
+	APIKey        string // plaintext key; if empty no key is created
+	MockBaseURL   string // mock provider address
+	RPM, TPM      int
+	BalanceMicros int64 // initial balance credited to the demo org (once)
 }
 
 // Run is idempotent: running it repeatedly does not create duplicate data.
@@ -51,13 +53,37 @@ func Run(ctx context.Context, db *sql.DB, o Options) error {
 		if _, err := db.ExecContext(ctx, "INSERT IGNORE INTO models (alias, description) VALUES ('chat-default', 'Default chat model (mock)')"); err != nil {
 			return fmt.Errorf("seed models: %w", err)
 		}
-		var n int
-		db.QueryRowContext(ctx, "SELECT COUNT(*) FROM model_routes").Scan(&n)
-		if n == 0 {
+		aliases := []struct{ alias, desc, upstream string }{
+			{"chat-default", "Default chat model (mock)", "mock-chat"},
+			{"embed-default", "Default embedding model (mock)", "mock-embed"},
+			{"rerank-default", "Default rerank model (mock)", "mock-rerank"},
+		}
+		for _, a := range aliases {
+			if _, err := db.ExecContext(ctx, "INSERT IGNORE INTO models (alias, description) VALUES (?, ?)", a.alias, a.desc); err != nil {
+				return fmt.Errorf("seed models: %w", err)
+			}
 			if _, err := db.ExecContext(ctx, `INSERT INTO model_routes (model_id, provider_id, upstream_model, priority, weight)
-				SELECT m.id, p.id, 'mock-chat', 0, 1 FROM models m, providers p WHERE m.alias='chat-default' AND p.name='mock-a'`); err != nil {
+				SELECT m.id, p.id, ?, 0, 1 FROM models m, providers p
+				WHERE m.alias = ? AND p.name = 'mock-a'
+				  AND NOT EXISTS (SELECT 1 FROM model_routes r WHERE r.model_id = m.id)`, a.upstream, a.alias); err != nil {
 				return fmt.Errorf("seed model_routes: %w", err)
 			}
+		}
+		// Demo prices (micro-units per million tokens); only inserted once per provider.
+		var np int
+		db.QueryRowContext(ctx, "SELECT COUNT(*) FROM prices").Scan(&np)
+		if np == 0 {
+			if _, err := db.ExecContext(ctx, `INSERT INTO prices (provider_id, upstream_model, input_per_mtok_micros, output_per_mtok_micros)
+				SELECT p.id, v.m, v.i, v.o FROM providers p,
+				  (SELECT 'mock-chat' m, 500000 i, 1500000 o UNION ALL SELECT 'mock-embed', 100000, 0 UNION ALL SELECT 'mock-rerank', 100000, 0) v
+				WHERE p.name = 'mock-a'`); err != nil {
+				return fmt.Errorf("seed prices: %w", err)
+			}
+		}
+	}
+	if o.BalanceMicros > 0 {
+		if err := billing.New(db).TopUp(ctx, orgID, o.BalanceMicros, "seed"); err != nil {
+			return fmt.Errorf("seed balance: %w", err)
 		}
 	}
 	return nil

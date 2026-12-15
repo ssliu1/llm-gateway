@@ -3,6 +3,7 @@ package api_test
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,6 +16,9 @@ import (
 
 	"github.com/ssliu1/llm-gateway/internal/api"
 	"github.com/ssliu1/llm-gateway/internal/auth"
+	"github.com/ssliu1/llm-gateway/internal/billing"
+	"github.com/ssliu1/llm-gateway/internal/budget"
+	"github.com/ssliu1/llm-gateway/internal/cache"
 	"github.com/ssliu1/llm-gateway/internal/config"
 	"github.com/ssliu1/llm-gateway/internal/idempotency"
 	"github.com/ssliu1/llm-gateway/internal/mockprovider"
@@ -33,6 +37,8 @@ type env struct {
 	gw    *httptest.Server
 	mocks []*mockprovider.Server
 	h     *api.Handler
+	db    *sql.DB
+	bill  *billing.Service
 }
 
 type setup struct {
@@ -41,6 +47,10 @@ type setup struct {
 	allowlist string
 	idem      bool
 	header    time.Duration
+
+	billing     bool  // enable billing, budget and cache with mock prices
+	balance     int64 // initial org balance in micro-units
+	dailyBudget int64
 }
 
 func newEnv(t *testing.T, s setup) (*env, func(path, body string, hdr map[string]string) *http.Response) {
@@ -54,15 +64,15 @@ func newEnv(t *testing.T, s setup) (*env, func(path, body string, hdr map[string
 	d := testutil.NewMySQL(t)
 	rdb := testutil.NewRedis(t)
 
-	e := &env{}
+	e := &env{db: d}
 	d.Exec("INSERT INTO orgs (name) VALUES ('o')")
 	d.Exec("INSERT INTO projects (org_id, name) VALUES (1, 'p')")
 	var allow any
 	if s.allowlist != "" {
 		allow = s.allowlist
 	}
-	if _, err := d.Exec(`INSERT INTO api_keys (project_id, key_hash, prefix, rpm, model_allowlist) VALUES (1, ?, 'sk-gw-inte', ?, ?)`,
-		auth.Hash(testKey), s.rpm, allow); err != nil {
+	if _, err := d.Exec(`INSERT INTO api_keys (project_id, key_hash, prefix, rpm, daily_budget_micros, model_allowlist) VALUES (1, ?, 'sk-gw-inte', ?, ?, ?)`,
+		auth.Hash(testKey), s.rpm, s.dailyBudget, allow); err != nil {
 		t.Fatal(err)
 	}
 	d.Exec("INSERT INTO models (alias) VALUES ('chat-default')")
@@ -73,6 +83,19 @@ func newEnv(t *testing.T, s setup) (*env, func(path, body string, hdr map[string
 		e.mocks = append(e.mocks, m)
 		d.Exec("INSERT INTO providers (name, kind, base_url) VALUES (?, 'mock', ?)", fmt.Sprintf("mock-%d", i), ms.URL)
 		d.Exec("INSERT INTO model_routes (model_id, provider_id, upstream_model, priority) VALUES (1, ?, 'mock-chat', ?)", i+1, i)
+	}
+	if s.billing {
+		// two more aliases routed to provider 1, and prices for everything it serves
+		d.Exec("INSERT INTO models (alias) VALUES ('embed-default'), ('rerank-default')")
+		d.Exec("INSERT INTO model_routes (model_id, provider_id, upstream_model, priority) VALUES (2, 1, 'mock-embed', 0), (3, 1, 'mock-rerank', 0)")
+		d.Exec(`INSERT INTO prices (provider_id, upstream_model, input_per_mtok_micros, output_per_mtok_micros) VALUES
+			(1, 'mock-chat', 1000000, 2000000), (1, 'mock-embed', 100000, 0), (1, 'mock-rerank', 100000, 0)`)
+		e.bill = billing.New(d)
+		if s.balance > 0 {
+			if err := e.bill.TopUp(context.Background(), 1, s.balance, "init"); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	snap, err := config.Load(context.Background(), d)
 	if err != nil {
@@ -92,6 +115,9 @@ func newEnv(t *testing.T, s setup) (*env, func(path, body string, hdr map[string
 	}
 	if s.idem {
 		h.Idem = idempotency.New(rdb)
+	}
+	if s.billing {
+		h.Billing, h.Budget, h.Cache = e.bill, budget.New(rdb), cache.New(rdb, time.Minute)
 	}
 	e.h = h
 	e.gw = httptest.NewServer(h.Routes())
@@ -357,4 +383,30 @@ func TestModelsAndMetrics(t *testing.T) {
 	if b := readAll(t, resp); !strings.Contains(b, "gw_requests_total") && !strings.Contains(b, "go_goroutines") {
 		t.Fatal("metrics output is empty")
 	}
+}
+
+// reloadConfig rebuilds the config snapshot from MySQL (the hot-reload mechanism arrives in v0.3).
+func (e *env) reloadConfig(t *testing.T) {
+	t.Helper()
+	snap, err := config.Load(context.Background(), e.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.h.Cfg.Store(snap)
+}
+
+// cancelAfterFirstLine sends a streaming request and disconnects right after the first line arrives.
+func cancelAfterFirstLine(t *testing.T, e *env, body string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	req, _ := http.NewRequestWithContext(ctx, "POST", e.gw.URL+"/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+testKey)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := bufio.NewScanner(resp.Body)
+	sc.Scan()
+	cancel()
+	resp.Body.Close()
 }

@@ -18,6 +18,9 @@ import (
 	"time"
 
 	"github.com/ssliu1/llm-gateway/internal/auth"
+	"github.com/ssliu1/llm-gateway/internal/billing"
+	"github.com/ssliu1/llm-gateway/internal/budget"
+	"github.com/ssliu1/llm-gateway/internal/cache"
 	"github.com/ssliu1/llm-gateway/internal/config"
 	"github.com/ssliu1/llm-gateway/internal/idempotency"
 	"github.com/ssliu1/llm-gateway/internal/observability"
@@ -58,6 +61,9 @@ type Handler struct {
 	Cfg      *config.Holder
 	Limiter  *ratelimit.Limiter
 	Idem     *idempotency.Store // may be nil (idempotency disabled)
+	Billing  *billing.Service   // may be nil (billing disabled: no balance check, no cost)
+	Budget   *budget.Store      // may be nil (budgets not enforced)
+	Cache    *cache.Store       // may be nil (no response cache)
 	Usage    *usage.Writer
 	Metrics  *observability.Metrics
 	Breakers *resilience.Registry
@@ -68,7 +74,9 @@ type Handler struct {
 // Routes returns the public routes.
 func (h *Handler) Routes() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/chat/completions", h.chat)
+	mux.HandleFunc("POST /v1/chat/completions", h.proxy(epChat))
+	mux.HandleFunc("POST /v1/embeddings", h.proxy(epEmbeddings))
+	mux.HandleFunc("POST /v1/rerank", h.proxy(epRerank))
 	mux.HandleFunc("GET /v1/models", h.models)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
 	mux.Handle("GET /metrics", h.Metrics.Handler())
@@ -80,6 +88,19 @@ func newRequestID() string {
 	rand.Read(b)
 	return "req_" + hex.EncodeToString(b)
 }
+
+// endpoint describes one proxied API. All of them share the same pipeline and differ only in these details.
+type endpoint struct {
+	kind   string // "chat", "embeddings" or "rerank"
+	path   string // upstream path
+	stream bool   // whether the request may ask for streaming
+}
+
+var (
+	epChat       = endpoint{kind: "chat", path: "/v1/chat/completions", stream: true}
+	epEmbeddings = endpoint{kind: "embeddings", path: "/v1/embeddings"}
+	epRerank     = endpoint{kind: "rerank", path: "/v1/rerank"}
+)
 
 // reqState collects the outcome of one request; the deferred finish step uses it for settlement, accounting, metrics and idempotency,
 // so no return branch can forget the wrap-up logic.
@@ -98,12 +119,26 @@ type reqState struct {
 	completed int
 	ttft      time.Duration
 
+	estInput  int   // estimated input tokens
+	frozen    int64 // amount reserved from the org balance (0 = nothing reserved)
+	price     billing.Price
+	cached    bool   // served from the response cache
+	cacheKey  string // set when a fresh successful response should be written to the cache
+	cacheBody []byte
+	cost      int64 // amount actually charged
+
 	idemKey string
 	idemFP  string
 	idemRec *idempotency.Record // non-nil means there is a successful response that can be replayed
 }
 
-func (h *Handler) chat(w http.ResponseWriter, r *http.Request) {
+// proxy returns the HTTP handler of one endpoint. The pipeline is:
+// auth -> parse -> idempotency -> rate limit -> budget -> cache -> route -> reserve balance -> upstream -> settle.
+func (h *Handler) proxy(ep endpoint) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { h.serve(ep, w, r) }
+}
+
+func (h *Handler) serve(ep endpoint, w http.ResponseWriter, r *http.Request) {
 	st := &reqState{id: newRequestID(), start: time.Now(), status: http.StatusOK}
 	w.Header().Set("X-Request-Id", st.id)
 	ctx := r.Context()
@@ -145,15 +180,21 @@ func (h *Handler) chat(w http.ResponseWriter, r *http.Request) {
 		reject(http.StatusBadRequest, "invalid_request_error", "missing_model", "missing model field")
 		return
 	}
-	isStream := body.Bool("stream")
-	maxTokens := body.Int("max_tokens")
-	if v := body.Int("max_completion_tokens"); v > 0 {
-		maxTokens = v
-	}
-	if maxTokens > h.Opt.MaxTokensLimit {
-		reject(http.StatusBadRequest, "invalid_request_error", "max_tokens_too_large",
-			fmt.Sprintf("max_tokens must not exceed %d", h.Opt.MaxTokensLimit))
-		return
+	isStream := ep.stream && body.Bool("stream")
+	maxTokens := 0 // output tokens we must budget for; only chat generates a variable amount
+	if ep.kind == "chat" {
+		maxTokens = body.Int("max_tokens")
+		if v := body.Int("max_completion_tokens"); v > 0 {
+			maxTokens = v
+		}
+		if maxTokens > h.Opt.MaxTokensLimit {
+			reject(http.StatusBadRequest, "invalid_request_error", "max_tokens_too_large",
+				fmt.Sprintf("max_tokens must not exceed %d", h.Opt.MaxTokensLimit))
+			return
+		}
+		if maxTokens == 0 {
+			maxTokens = h.Opt.DefaultMaxTokens
+		}
 	}
 	if !key.ModelAllowed(st.alias) {
 		reject(http.StatusForbidden, "permission_error", "model_not_allowed", "this API key may not use model "+st.alias)
@@ -164,6 +205,7 @@ func (h *Handler) chat(w http.ResponseWriter, r *http.Request) {
 		reject(http.StatusNotFound, "invalid_request_error", "model_not_found", "unknown model "+st.alias)
 		return
 	}
+	st.estInput = len(raw) / 4
 
 	// 2. Idempotency: fail-open when Redis errors (keep going; the usage_events primary key still prevents double accounting)
 	if idk := r.Header.Get("Idempotency-Key"); idk != "" && h.Idem != nil {
@@ -191,11 +233,8 @@ func (h *Handler) chat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 3. Rate limiting: reservation = estimated input tokens + max_tokens
-	if maxTokens == 0 {
-		maxTokens = h.Opt.DefaultMaxTokens
-	}
-	est := len(raw)/4 + maxTokens
+	// 3. Rate limiting: reservation = estimated input tokens + max output tokens
+	est := st.estInput + maxTokens
 	st.limit = ratelimit.Limit{RPM: key.RPM, TPM: key.TPM}
 	res := h.Limiter.Allow(ctx, key.ID, st.limit, est)
 	if res.Degraded {
@@ -216,9 +255,58 @@ func (h *Handler) chat(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-RateLimit-Remaining-Tokens", strconv.Itoa(res.TPMLeft))
 	}
 
-	// 4. Call upstream (circuit breaking, retry, failover)
+	// 4. Budget (soft limit, per key). Redis errors fail open.
+	if h.Budget != nil {
+		which, err := h.Budget.Exceeded(ctx, key.ID, key.DailyBudgetMicros, key.MonthlyBudgetMicros, time.Now())
+		if err != nil {
+			slog.Warn("budget check failed, continuing", "err", err, "request_id", st.id)
+		} else if which != "" {
+			h.Metrics.RateLimited.WithLabelValues("budget_" + which).Inc()
+			reject(http.StatusTooManyRequests, "budget_error", "budget_"+which+"_exceeded",
+				"the "+which+" budget of this API key is used up")
+			return
+		}
+	}
+
+	// 5. Cache: a hit needs no reservation and no upstream call. (The design doc checks the cache after the
+	// reservation; looking first avoids two MySQL writes for every hit, see docs/开发过程.md.)
+	if h.Cache != nil && ep.kind == "embeddings" {
+		if ck, err := cache.Key(key.OrgID, ep.kind, st.alias, body); err == nil {
+			if hit, ok := h.Cache.Get(ctx, ck); ok {
+				h.replyCached(w, st, hit)
+				return
+			}
+			st.cacheKey = ck
+		}
+	}
+
+	// 6. Reserve balance: the worst case over all candidate routes (we do not know yet which one will be used).
+	var maxCost int64
+	for _, rt := range routes {
+		if c := snap.Prices[config.PriceKey{ProviderID: rt.ProviderID, UpstreamModel: rt.UpstreamModel}].Cost(st.estInput, maxTokens); c > maxCost {
+			maxCost = c
+		}
+	}
+	if h.Billing != nil && maxCost > 0 {
+		balance, err := h.Billing.Freeze(ctx, key.OrgID, st.id, maxCost)
+		switch {
+		case errors.Is(err, billing.ErrInsufficient):
+			h.Metrics.RateLimited.WithLabelValues("balance").Inc()
+			reject(http.StatusPaymentRequired, "billing_error", "insufficient_balance", "insufficient balance")
+			return
+		case err != nil:
+			// Money is involved, so fail closed: never serve a request we could not reserve for.
+			slog.Error("balance reservation failed", "err", err, "request_id", st.id)
+			reject(http.StatusServiceUnavailable, "billing_error", "billing_unavailable", "billing is temporarily unavailable")
+			return
+		}
+		st.frozen = maxCost
+		w.Header().Set("X-Balance-Remaining-Micros", strconv.FormatInt(balance, 10))
+	}
+
+	// 7. Call upstream (circuit breaking, retry, failover)
 	st.reachedUp = true
-	up, fail := h.callUpstream(ctx, snap, routes, body, isStream)
+	up, fail := h.callUpstream(ctx, snap, ep.path, routes, body, isStream)
 	if fail != nil {
 		switch {
 		case fail.clientGone:
@@ -236,30 +324,60 @@ func (h *Handler) chat(w http.ResponseWriter, r *http.Request) {
 	defer up.cancel()
 	defer up.resp.Body.Close()
 	st.provider, st.upModel = up.prov, up.route.UpstreamModel
+	st.price = snap.Prices[config.PriceKey{ProviderID: up.prov.ID, UpstreamModel: up.route.UpstreamModel}]
 	w.Header().Set("X-Gateway-Provider", up.prov.Name)
 
 	if !isStream {
-		h.replyNonStream(w, st, up, raw)
+		h.replyNonStream(w, st, up)
 		return
 	}
 	h.replyStream(w, ctx, st, up)
 }
 
-// replyNonStream writes the fully read upstream response to the client.
-func (h *Handler) replyNonStream(w http.ResponseWriter, st *reqState, up *upstreamOK, raw []byte) {
+// usageOf extracts token usage from an OpenAI-style (chat, embeddings) or rerank-style response body.
+func usageOf(body []byte) (prompt, completion int) {
 	var u struct {
 		Usage struct {
 			PromptTokens     int `json:"prompt_tokens"`
 			CompletionTokens int `json:"completion_tokens"`
+			TotalTokens      int `json:"total_tokens"`
 		} `json:"usage"`
 	}
-	if json.Unmarshal(up.body, &u) == nil {
-		st.prompt, st.completed = u.Usage.PromptTokens, u.Usage.CompletionTokens
+	if json.Unmarshal(body, &u) != nil {
+		return 0, 0
 	}
+	prompt, completion = u.Usage.PromptTokens, u.Usage.CompletionTokens
+	if prompt == 0 && u.Usage.TotalTokens > completion { // rerank only reports total_tokens
+		prompt = u.Usage.TotalTokens - completion
+	}
+	return prompt, completion
+}
+
+// replyCached answers from the cache: no upstream call, no charge.
+func (h *Handler) replyCached(w http.ResponseWriter, st *reqState, body []byte) {
+	st.cached, st.reachedUp = true, true
+	st.prompt, st.completed = usageOf(body)
+	st.ttft = time.Since(st.start)
+	h.Metrics.CacheHits.Inc()
+	w.Header().Set("X-Cache", "HIT")
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	w.Write(body)
+	if st.idemKey != "" {
+		st.idemRec = &idempotency.Record{Status: 200, ContentType: "application/json", Body: body}
+	}
+}
+
+// replyNonStream writes the fully read upstream response to the client.
+func (h *Handler) replyNonStream(w http.ResponseWriter, st *reqState, up *upstreamOK) {
+	st.prompt, st.completed = usageOf(up.body)
 	st.ttft = time.Since(st.start)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	w.Write(up.body)
+	if st.cacheKey != "" {
+		st.cacheBody = up.body
+	}
 	if st.idemKey != "" {
 		st.idemRec = &idempotency.Record{Status: 200, ContentType: "application/json", Body: up.body}
 	}
@@ -293,17 +411,61 @@ func (h *Handler) replyStream(w http.ResponseWriter, ctx context.Context, st *re
 	}
 }
 
-// finish is the common wrap-up run when a request ends.
+// finish is the common wrap-up run when a request ends: settle the limiter and the balance, record budget,
+// cache, idempotency, metrics and the usage event.
 func (h *Handler) finish(ctx context.Context, st *reqState) {
 	if st.status == -1 { // idempotent replay
 		return
 	}
 	// Wrap-up must not be skipped because the client disconnected (ctx cancelled), so use an independent ctx
-	bg, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	bg, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
+	// Token accounting. If the stream was cut before upstream reported usage, charge at least the estimated input.
+	prompt, completed := st.prompt, st.completed
+	if prompt == 0 && st.provider != nil && !st.cached && (st.status == 499 || st.status == http.StatusBadGateway) {
+		prompt = st.estInput
+	}
+
 	if st.reserved > 0 {
-		h.Limiter.Settle(bg, st.key.ID, st.limit, st.reserved, st.prompt+st.completed)
+		actual := prompt + completed
+		if st.cached {
+			actual = 0 // nothing was consumed upstream: give the whole reservation back
+		}
+		h.Limiter.Settle(bg, st.key.ID, st.limit, st.reserved, actual)
+	}
+
+	// Money: charge the real cost and return the rest of the reservation. A request that never reached a
+	// provider (or failed with no tokens) releases the whole reservation.
+	if st.frozen > 0 && h.Billing != nil {
+		var cost int64
+		if st.provider != nil {
+			cost = st.price.Cost(prompt, completed)
+		}
+		var err error
+		if cost == 0 {
+			err = h.Billing.Release(bg, st.key.OrgID, st.id)
+		} else {
+			st.cost, err = h.Billing.Settle(bg, st.key.OrgID, st.id, cost)
+		}
+		if err != nil {
+			// The reconciler will return the reservation later, so the customer is not overcharged.
+			slog.Error("balance settlement failed", "err", err, "request_id", st.id)
+		}
+	}
+	if st.cost > 0 {
+		h.Metrics.Cost.WithLabelValues(st.alias).Add(float64(st.cost))
+		if h.Budget != nil {
+			if err := h.Budget.Add(bg, st.key.ID, st.cost, time.Now()); err != nil {
+				slog.Warn("recording budget spend failed", "err", err, "request_id", st.id)
+			}
+		}
+	}
+
+	if st.cacheBody != nil && h.Cache != nil && st.status == http.StatusOK {
+		if err := h.Cache.Set(bg, st.cacheKey, st.cacheBody); err != nil {
+			slog.Warn("writing cache failed", "err", err, "request_id", st.id)
+		}
 	}
 	if st.idemKey != "" && h.Idem != nil {
 		if st.idemRec != nil {
@@ -322,17 +484,20 @@ func (h *Handler) finish(ctx context.Context, st *reqState) {
 	if st.provider != nil {
 		provName, provID = st.provider.Name, st.provider.ID
 	}
+	if st.cached {
+		provName = "cache"
+	}
 	h.Metrics.Requests.WithLabelValues(st.alias, provName, strconv.Itoa(st.status)).Inc()
 	h.Metrics.Duration.WithLabelValues(st.alias).Observe(latency.Seconds())
 	if st.ttft > 0 {
 		h.Metrics.TTFT.WithLabelValues(st.alias).Observe(st.ttft.Seconds())
 	}
-	h.Metrics.Tokens.WithLabelValues(st.alias, "prompt").Add(float64(st.prompt))
-	h.Metrics.Tokens.WithLabelValues(st.alias, "completion").Add(float64(st.completed))
+	h.Metrics.Tokens.WithLabelValues(st.alias, "prompt").Add(float64(prompt))
+	h.Metrics.Tokens.WithLabelValues(st.alias, "completion").Add(float64(completed))
 	h.Usage.Record(usage.Event{
 		RequestID: st.id, KeyID: st.key.ID, ProjectID: st.key.ProjectID, OrgID: st.key.OrgID,
 		ModelAlias: st.alias, ProviderID: provID, UpstreamModel: st.upModel,
-		PromptTokens: st.prompt, CompletionTokens: st.completed,
+		PromptTokens: prompt, CompletionTokens: completed, CostMicros: st.cost, Cached: st.cached,
 		LatencyMs: int(latency.Milliseconds()), TTFTMs: int(st.ttft.Milliseconds()), Status: st.status,
 	})
 }
@@ -383,7 +548,7 @@ func (h *Handler) pick(routes []config.Route, failed []bool) (int, *resilience.B
 //   - Retry and failover only happen before "the client has received any byte": a streaming request counts as successful only once Peek got the first byte,
 //     a non-streaming request only once the body has been read completely.
 //   - Backoff listens to ctx and stops immediately when the client disconnects.
-func (h *Handler) callUpstream(ctx context.Context, snap *config.Snapshot, routes []config.Route, body providers.ChatBody, isStream bool) (*upstreamOK, *upstreamFail) {
+func (h *Handler) callUpstream(ctx context.Context, snap *config.Snapshot, path string, routes []config.Route, body providers.ChatBody, isStream bool) (*upstreamOK, *upstreamFail) {
 	failed := make([]bool, len(routes))
 	lastMsg := ""
 	for attempt := 0; attempt <= h.Opt.MaxRetries; attempt++ {
@@ -403,7 +568,7 @@ func (h *Handler) callUpstream(ctx context.Context, snap *config.Snapshot, route
 		if !isStream {
 			reqCtx, cancel = context.WithTimeout(ctx, h.Opt.NonStreamTimeout)
 		}
-		ok, fail, retryable := h.tryOnce(reqCtx, cancel, prov, rt, br, body, isStream)
+		ok, fail, retryable := h.tryOnce(reqCtx, cancel, path, prov, rt, br, body, isStream)
 		if ok != nil {
 			return ok, nil
 		}
@@ -426,7 +591,7 @@ func (h *Handler) callUpstream(ctx context.Context, snap *config.Snapshot, route
 }
 
 // tryOnce makes one upstream attempt. It returns (success result, failure info, whether it may be retried).
-func (h *Handler) tryOnce(ctx context.Context, cancel context.CancelFunc, prov *config.Provider, rt config.Route,
+func (h *Handler) tryOnce(ctx context.Context, cancel context.CancelFunc, path string, prov *config.Provider, rt config.Route,
 	br *resilience.Breaker, body providers.ChatBody, isStream bool) (*upstreamOK, *upstreamFail, bool) {
 
 	markFail := func(msg string) (*upstreamOK, *upstreamFail, bool) {
@@ -437,7 +602,7 @@ func (h *Handler) tryOnce(ctx context.Context, cancel context.CancelFunc, prov *
 		return nil, &upstreamFail{msg: msg}, true
 	}
 
-	resp, err := providers.OpenAIChat(ctx, h.HTTP, prov, rt.UpstreamModel, body)
+	resp, err := providers.OpenAIPost(ctx, h.HTTP, prov, path, rt.UpstreamModel, body)
 	if err != nil {
 		return markFail(err.Error())
 	}
