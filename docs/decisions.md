@@ -8,6 +8,12 @@ Short records of choices that shaped the design. Each one was made while buildin
 **Decision.** Reserve with `UPDATE accounts SET balance = balance - ? WHERE org_id = ? AND balance >= ?` and check the affected rows. A `CHECK (balance >= 0)` constraint and a unique ledger key per request and type back it up.
 **Trade-off.** The check and the deduction are one atomic statement, so locks are short. All requests of one organization still serialize on one row, which limits a single organization to roughly 650-900 requests/s (see `loadtest/results.md`).
 
+## Idempotency survives a Redis outage through the balance ledger
+
+**Found** while reading the code, not in production. Each request had a random `request_id`, and when Redis failed the idempotency check logged a warning and let the request through. A retry with the same `Idempotency-Key` during a Redis outage was sent upstream and billed again. The primary key on `usage_events.request_id`, described as a second line of defense, could not help: the two attempts had different random ids.
+**Decision.** An idempotent request reserves balance under an id derived from the API key and the `Idempotency-Key` (hashed), so a repeat hits `UNIQUE(request_id, type)` on `balance_txns` and gets `409` before the upstream call. Attempts are numbered by how many earlier attempts were released without a charge, so a failed attempt can still be retried with the same key, as with Redis.
+**Trade-off.** Requests that reserve nothing (billing off, no price) are not covered. While Redis is down a repeat gets `409` instead of the stored response. A stream that broke after it started was charged, so retrying it needs a new key; and a key reused after its 24-hour Redis record expired is refused instead of being treated as new.
+
 ## First byte defines the point of no return
 
 **Problem.** Retrying a failed stream after the client received output would duplicate or corrupt it, but `http.Client.Do` returns as soon as headers arrive.
