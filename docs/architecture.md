@@ -66,6 +66,8 @@ Every step that must be undone (limiter tokens, concurrency slot, balance reserv
 
 **Hot reload.** Keys, providers, routes and prices are loaded into an immutable snapshot held in an atomic pointer, so the request path never touches MySQL for configuration. Any change increments a version in MySQL and publishes a Redis message; every instance reloads on the message and also polls the version every 30 s in case a message is lost. The version is read before the data so a reload can never mark old data as new.
 
+Authentication reads only this snapshot: the key is hashed and looked up in memory, with no fallback to Redis or MySQL on a miss. So a newly created key, or a change to one (disabled, new limits), takes effect on each instance after its next reload: normally within a second of the change through the pub/sub message, and at most about 30 s if that message is lost. Until then the new key gets `401`. Keeping MySQL off the request path is the point: a database lookup on every unknown key would let anyone with random keys load the database.
+
 **Credentials and admin access.** Provider credentials are encrypted with AES-256-GCM (`enc:v1:` prefix) and decrypted only into the in-memory snapshot. Admin API calls use a separate HS256 token, and every change writes an audit row with before and after state (never secrets).
 
 **Observability.** Prometheus metrics at `/metrics`; OpenTelemetry traces with a span per pipeline stage and per upstream attempt, W3C `traceparent` accepted and forwarded; JSON logs carry `request_id` and `trace_id`.
