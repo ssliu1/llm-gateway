@@ -83,13 +83,14 @@ func (h *Handler) callUpstream(ctx context.Context, snap *config.Snapshot, path 
 		if !isStream {
 			reqCtx, cancel = context.WithTimeout(ctx, h.Opt.NonStreamTimeout)
 		}
-		ok, fail, retryable := h.tryOnce(reqCtx, cancel, path, prov, rt, br, body, isStream)
+		ok, fail, retryable := h.tryOnce(ctx, reqCtx, cancel, path, prov, rt, br, body, isStream)
 		if ok != nil {
 			return ok, nil
 		}
 		cancel()
 		if ctx.Err() != nil {
-			br.Release()
+			// tryOnce has already returned the breaker slot (Release); releasing again here could free a trial
+			// slot that another request has taken in the meantime.
 			return nil, &upstreamFail{clientGone: true}
 		}
 		if !retryable {
@@ -106,11 +107,21 @@ func (h *Handler) callUpstream(ctx context.Context, snap *config.Snapshot, path 
 }
 
 // tryOnce makes one upstream attempt. It returns (success result, failure info, whether it may be retried).
-func (h *Handler) tryOnce(ctx context.Context, cancel context.CancelFunc, path string, prov *config.Provider, rt config.Route,
+//
+// clientCtx is the client's request context; ctx is this attempt's context, which may also carry the per-attempt
+// timeout of non-streaming calls. Every path out of tryOnce reports to the breaker exactly once, with Record or
+// Release, so a half-open trial slot can never be left taken.
+func (h *Handler) tryOnce(clientCtx, ctx context.Context, cancel context.CancelFunc, path string, prov *config.Provider, rt config.Route,
 	br *resilience.Breaker, body providers.ChatBody, isStream bool) (*upstreamOK, *upstreamFail, bool) {
 
 	markFail := func(msg string) (*upstreamOK, *upstreamFail, bool) {
-		if ctx.Err() == nil { // a client cancellation is not the provider's fault
+		if clientCtx.Err() != nil {
+			// The client went away: says nothing about the provider. Only give back the trial slot, if this was one.
+			br.Release()
+		} else {
+			// Anything else is the provider's failure, including this attempt's own timeout (NonStreamTimeout
+			// expired while the body was still being read). Before, that timeout looked like a client cancellation
+			// because only ctx.Err() was checked, so it was never counted and a half-open trial slot leaked.
 			br.Record(false)
 		}
 		h.setBreakerGauge(prov, br)
