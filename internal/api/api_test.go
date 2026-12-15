@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"github.com/redis/go-redis/v9"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -39,6 +40,7 @@ type env struct {
 	h     *api.Handler
 	db    *sql.DB
 	bill  *billing.Service
+	rdb   *redis.Client
 }
 
 type setup struct {
@@ -49,6 +51,7 @@ type setup struct {
 	header    time.Duration
 
 	maxConc      int   // per-key concurrency limit
+	reload       bool  // run the config hot-reloader
 	samePriority bool  // all providers in one priority group (load is spread by weight)
 	billing      bool  // enable billing, budget and cache with mock prices
 	balance      int64 // initial org balance in micro-units
@@ -129,6 +132,13 @@ func newEnv(t *testing.T, s setup) (*env, func(path, body string, hdr map[string
 		h.Billing, h.Budget, h.Cache = e.bill, budget.New(rdb), cache.New(rdb, time.Minute)
 	}
 	e.h = h
+	e.rdb = rdb
+	if s.reload {
+		rctx, rcancel := context.WithCancel(context.Background())
+		t.Cleanup(rcancel)
+		go (&config.Reloader{DB: d, Holder: h.Cfg, RDB: rdb, PollEvery: time.Hour}).Run(rctx)
+		time.Sleep(200 * time.Millisecond)
+	}
 	e.gw = httptest.NewServer(h.Routes())
 	t.Cleanup(e.gw.Close)
 

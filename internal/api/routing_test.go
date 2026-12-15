@@ -1,8 +1,10 @@
 package api_test
 
 import (
+	"github.com/ssliu1/llm-gateway/internal/config"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ssliu1/llm-gateway/internal/mockprovider"
 )
@@ -57,5 +59,31 @@ func TestConcurrencyLimit(t *testing.T) {
 	e.mocks[0].SetFaults(mockprovider.Faults{})
 	if r := do("/v1/chat/completions", chatBody, nil); r.StatusCode != 200 {
 		t.Fatalf("slots must be released after the requests end, got %d", r.StatusCode)
+	}
+}
+
+// Changing routes in MySQL and bumping the config version takes effect on a running gateway without a restart.
+func TestConfigHotReloadChangesRouting(t *testing.T) {
+	e, do := newEnv(t, setup{providers: 2, reload: true})
+	provider := func() string {
+		resp := do("/v1/chat/completions", chatBody, nil)
+		readAll(t, resp)
+		return resp.Header.Get("X-Gateway-Provider")
+	}
+	if p := provider(); p != "mock-0" {
+		t.Fatalf("before the change the primary must be mock-0, got %s", p)
+	}
+	// make provider 2 the primary
+	e.db.Exec("UPDATE model_routes SET priority = 5 WHERE provider_id = 1")
+	e.db.Exec("UPDATE model_routes SET priority = 0 WHERE provider_id = 2")
+	if _, err := config.Bump(t.Context(), e.db, e.rdb); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for provider() != "mock-1" {
+		if time.Now().After(deadline) {
+			t.Fatal("route change did not take effect")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
