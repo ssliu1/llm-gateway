@@ -20,6 +20,12 @@ Short records of choices that shaped the design. Each one was made while buildin
 **Decision.** The breaker also opens after 3 consecutive failed health probes, independent of the call window.
 **Trade-off.** Detection takes about three probe intervals (about 30 s by default, about 10 s with 2 s probes). Shortening upstream timeouts instead would break slow models; counting client cancellations as failures would let users trip the breaker.
 
+## Authentication reads only the in-memory snapshot
+
+**Found** while reading the code: the private design notes said a key missing from the snapshot was looked up in Redis and then MySQL, but `auth.Authenticate` only checks the snapshot. The code is the intended behaviour, so the docs were corrected.
+**Decision.** No fallback. Every admin change to keys bumps the config version, and every instance reloads on the pub/sub message (with a 30 s version poll as backup), so a new key works within seconds.
+**Trade-off.** A brand-new key can get `401` for a moment after it is created (up to about 30 s if the reload message is lost). In return, unknown keys never reach the database, so random keys cannot be used to load MySQL, and the request path has no database dependency for authentication.
+
 ## Weighted random permutation for routing
 
 **Problem.** Picking one provider by weight does not say where a retry should go.
