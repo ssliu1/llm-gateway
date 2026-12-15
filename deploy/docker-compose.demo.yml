@@ -16,3 +16,16 @@ services:
       UPSTREAM_HEADER_TIMEOUT_SEC: "8"
     depends_on:
       mockprovider-b: { condition: service_started }
+
+  # Keeps a varied stream of requests flowing so the console always has something to show. Display only.
+  trafficgen:
+    build:
+      context: ..
+      args: { TARGET: trafficgen }
+    environment:
+      TARGET_URL: http://gateway:8080
+      API_KEY: ${SEED_API_KEY:-sk-gw-dev-local-key}
+      RATE: ${DEMO_RATE:-4}
+    depends_on:
+      gateway: { condition: service_started }
+    restart: unless-stopped
