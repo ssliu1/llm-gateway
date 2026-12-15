@@ -26,6 +26,12 @@ Short records of choices that shaped the design. Each one was made while buildin
 **Decision.** The breaker also opens after 3 consecutive failed health probes, independent of the call window.
 **Trade-off.** Detection takes about three probe intervals (about 30 s by default, about 10 s with 2 s probes). Shortening upstream timeouts instead would break slow models; counting client cancellations as failures would let users trip the breaker.
 
+## Every exit path returns the half-open trial slot
+
+**Found** while reading the code. A non-streaming attempt has its own 120 s timeout. When the headers arrived but the body read timed out, the attempt's context was done, so the code took it for a client cancellation and recorded nothing; the caller saw the client still connected and did not release the slot either. If that attempt was the half-open trial, the breaker refused every request from then on, and health probes could not help because `ReportProbe` ignored the half-open state. In the closed state the same timeout was never counted as a failure.
+**Decision.** Tell the two cases apart by the client's context, not the attempt's: client gone means `Release` (no verdict on the provider), anything else, including the attempt's own timeout, means `Record(false)`. `tryOnce` reports exactly once on every path and the caller no longer releases a second time (that could free a slot another request had just taken). A failed probe in half-open reopens the breaker. As a safety net, a trial slot older than `TrialTimeout` (3 minutes, longer than any attempt) is taken back by the next `Allow`.
+**Trade-off.** A slow but healthy provider whose responses exceed 120 s now counts as failing, which is the intent of that timeout. The safety net means a genuinely stuck trial blocks the provider for up to 3 minutes instead of forever.
+
 ## Weighted random permutation for routing
 
 **Problem.** Picking one provider by weight does not say where a retry should go.

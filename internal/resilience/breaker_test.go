@@ -159,3 +159,51 @@ func TestBreakerReportsEveryStateChange(t *testing.T) {
 		}
 	}
 }
+
+// In half-open, a failed health probe means the provider is still down: back to open, and a late result of the
+// trial request is ignored. Before, ReportProbe did nothing in half-open.
+func TestReportProbeInHalfOpen(t *testing.T) {
+	cfg := BreakerConfig{WindowSize: 4, MinCalls: 1, FailureRatio: 0.5, OpenFor: time.Second, TrialTimeout: time.Minute}
+	b := NewBreaker(cfg)
+	now := time.Now()
+	b.now = func() time.Time { return now }
+	b.Allow()
+	b.Record(false) // open
+	now = now.Add(2 * time.Second)
+	if !b.Allow() || b.State() != HalfOpen { // this request holds the trial slot
+		t.Fatal("setup: expected a half-open trial")
+	}
+	b.ReportProbe(true)
+	if b.State() != HalfOpen || b.Allow() {
+		t.Fatal("a good probe leaves the running trial in charge")
+	}
+	b.ReportProbe(false)
+	if b.State() != Open {
+		t.Fatalf("a failed probe in half-open must reopen, got %v", b.State())
+	}
+	b.Record(true) // the trial finishes late: ignored while open
+	if b.State() != Open {
+		t.Fatal("a late trial result must not close an open breaker")
+	}
+}
+
+// Safety net: a trial slot that was never returned (a bug on some exit path) is taken back after TrialTimeout, so
+// the breaker can never be stuck in half-open for good.
+func TestStaleTrialSlotIsReclaimed(t *testing.T) {
+	cfg := BreakerConfig{WindowSize: 4, MinCalls: 1, FailureRatio: 0.5, OpenFor: time.Second, TrialTimeout: 10 * time.Second}
+	b := NewBreaker(cfg)
+	now := time.Now()
+	b.now = func() time.Time { return now }
+	b.Allow()
+	b.Record(false)
+	now = now.Add(2 * time.Second)
+	b.Allow() // trial taken and never finished
+	now = now.Add(5 * time.Second)
+	if b.Allow() {
+		t.Fatal("the trial is still within TrialTimeout, nobody else may try")
+	}
+	now = now.Add(6 * time.Second)
+	if !b.Allow() {
+		t.Fatal("a trial older than TrialTimeout must be reclaimed")
+	}
+}
