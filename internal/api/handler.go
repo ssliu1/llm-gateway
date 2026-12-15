@@ -27,6 +27,7 @@ import (
 	"github.com/ssliu1/llm-gateway/internal/providers"
 	"github.com/ssliu1/llm-gateway/internal/ratelimit"
 	"github.com/ssliu1/llm-gateway/internal/resilience"
+	"github.com/ssliu1/llm-gateway/internal/routing"
 	"github.com/ssliu1/llm-gateway/internal/stream"
 	"github.com/ssliu1/llm-gateway/internal/usage"
 )
@@ -200,7 +201,8 @@ func (h *Handler) serve(ep endpoint, w http.ResponseWriter, r *http.Request) {
 		reject(http.StatusForbidden, "permission_error", "model_not_allowed", "this API key may not use model "+st.alias)
 		return
 	}
-	routes := snap.Routes[st.alias]
+	// Routes are ordered per request: priority groups first, weighted random inside a group.
+	routes := routing.Order(snap.Routes[st.alias], nil)
 	if len(routes) == 0 {
 		reject(http.StatusNotFound, "invalid_request_error", "model_not_found", "unknown model "+st.alias)
 		return

@@ -48,9 +48,10 @@ type setup struct {
 	idem      bool
 	header    time.Duration
 
-	billing     bool  // enable billing, budget and cache with mock prices
-	balance     int64 // initial org balance in micro-units
-	dailyBudget int64
+	samePriority bool  // all providers in one priority group (load is spread by weight)
+	billing      bool  // enable billing, budget and cache with mock prices
+	balance      int64 // initial org balance in micro-units
+	dailyBudget  int64
 }
 
 func newEnv(t *testing.T, s setup) (*env, func(path, body string, hdr map[string]string) *http.Response) {
@@ -82,7 +83,11 @@ func newEnv(t *testing.T, s setup) (*env, func(path, body string, hdr map[string
 		t.Cleanup(ms.Close)
 		e.mocks = append(e.mocks, m)
 		d.Exec("INSERT INTO providers (name, kind, base_url) VALUES (?, 'mock', ?)", fmt.Sprintf("mock-%d", i), ms.URL)
-		d.Exec("INSERT INTO model_routes (model_id, provider_id, upstream_model, priority) VALUES (1, ?, 'mock-chat', ?)", i+1, i)
+		priority := i
+		if s.samePriority {
+			priority = 0
+		}
+		d.Exec("INSERT INTO model_routes (model_id, provider_id, upstream_model, priority) VALUES (1, ?, 'mock-chat', ?)", i+1, priority)
 	}
 	if s.billing {
 		// two more aliases routed to provider 1, and prices for everything it serves
