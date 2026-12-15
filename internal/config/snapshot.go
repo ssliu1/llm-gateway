@@ -80,8 +80,15 @@ func NewHolder(s *Snapshot) *Holder {
 func (h *Holder) Load() *Snapshot   { return h.p.Load() }
 func (h *Holder) Store(s *Snapshot) { h.p.Store(s) }
 
-// Load reads all configuration from MySQL and builds a new snapshot.
-func Load(ctx context.Context, db *sql.DB) (*Snapshot, error) {
+// Decrypter turns a stored credential into the plaintext used for upstream calls.
+type Decrypter func(stored string) (string, error)
+
+// Load reads all configuration from MySQL and builds a new snapshot. Credentials are taken as stored
+// (plaintext); production code uses LoadWith to decrypt them.
+func Load(ctx context.Context, db *sql.DB) (*Snapshot, error) { return LoadWith(ctx, db, nil) }
+
+// LoadWith is Load with credential decryption. The plaintext only ever lives in the in-memory snapshot.
+func LoadWith(ctx context.Context, db *sql.DB, dec Decrypter) (*Snapshot, error) {
 	s := &Snapshot{
 		Keys:      map[string]*APIKey{},
 		Providers: map[int64]*Provider{},
@@ -135,6 +142,13 @@ func Load(ctx context.Context, db *sql.DB) (*Snapshot, error) {
 		var p Provider
 		if err := prows.Scan(&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.Secret, &p.Enabled); err != nil {
 			return nil, fmt.Errorf("scan providers: %w", err)
+		}
+		if dec != nil {
+			plain, err := dec(p.Secret)
+			if err != nil {
+				return nil, fmt.Errorf("decrypt credential of provider %q: %w", p.Name, err)
+			}
+			p.Secret = plain
 		}
 		s.Providers[p.ID] = &p
 	}

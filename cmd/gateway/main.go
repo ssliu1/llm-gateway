@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/ssliu1/llm-gateway/internal/budget"
 	"github.com/ssliu1/llm-gateway/internal/cache"
 	"github.com/ssliu1/llm-gateway/internal/config"
+	"github.com/ssliu1/llm-gateway/internal/crypto"
 	"github.com/ssliu1/llm-gateway/internal/db"
 	"github.com/ssliu1/llm-gateway/internal/idempotency"
 	"github.com/ssliu1/llm-gateway/internal/observability"
@@ -82,7 +84,22 @@ func run() error {
 		}
 	}
 
-	snap, err := config.Load(ctx, sqlDB)
+	// Provider credentials are encrypted at rest; the master key comes from the environment, never from the database.
+	masterKey := env("MASTER_KEY", "")
+	if masterKey == "" {
+		return errors.New("MASTER_KEY is required (generate one with: openssl rand -base64 32)")
+	}
+	cph, err := crypto.New(masterKey)
+	if err != nil {
+		return fmt.Errorf("invalid MASTER_KEY: %w", err)
+	}
+	if n, err := config.EncryptLegacySecrets(ctx, sqlDB, cph); err != nil {
+		return err
+	} else if n > 0 {
+		slog.Info("encrypted legacy plaintext provider credentials", "count", n)
+	}
+
+	snap, err := config.LoadWith(ctx, sqlDB, cph.Decrypt)
 	if err != nil {
 		return err
 	}
@@ -108,7 +125,7 @@ func run() error {
 	defer stopReload()
 	metrics.ConfigVersion.Set(float64(snap.Version))
 	go (&config.Reloader{
-		DB: sqlDB, Holder: holder, RDB: rdb, PollEvery: 30 * time.Second,
+		DB: sqlDB, Holder: holder, RDB: rdb, PollEvery: 30 * time.Second, Decrypt: cph.Decrypt,
 		OnReload: func(v int64) { metrics.ConfigVersion.Set(float64(v)) },
 	}).Run(reloadCtx)
 

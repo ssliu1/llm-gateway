@@ -52,6 +52,7 @@ type Reloader struct {
 	Holder    *Holder
 	RDB       redis.UniversalClient
 	PollEvery time.Duration // how often to compare versions as a fallback (30s in production)
+	Decrypt   Decrypter     // optional: decrypts provider credentials
 	OnReload  func(v int64) // optional: called after each successful reload
 }
 
@@ -83,7 +84,7 @@ func (r *Reloader) Run(ctx context.Context) {
 
 // reload builds a new snapshot; on failure the old snapshot stays in use.
 func (r *Reloader) reload(ctx context.Context) {
-	snap, err := Load(ctx, r.DB)
+	snap, err := LoadWith(ctx, r.DB, r.Decrypt)
 	if err != nil {
 		slog.Error("config reload failed, keeping the previous snapshot", "err", err)
 		return
