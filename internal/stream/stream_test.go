@@ -20,7 +20,7 @@ func TestForwardNormalWithUsage(t *testing.T) {
 		t.Fatalf("%+v", st)
 	}
 	if rec.Body.String() != src || cp.Buf.String() != src {
-		t.Fatalf("转发内容应与上游一致:\n%q", rec.Body.String())
+		t.Fatalf("forwarded content should equal upstream:\n%q", rec.Body.String())
 	}
 }
 
@@ -32,7 +32,7 @@ func TestForwardWithoutUsageEstimates(t *testing.T) {
 	}
 }
 
-// 上游在 [DONE] 之前断开：客户端应收到错误事件，Stats 标记上游错误。
+// Upstream disconnects before [DONE]: the client should get an error event and Stats should flag the upstream error.
 func TestForwardUpstreamCutOff(t *testing.T) {
 	src := "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n"
 	rec := httptest.NewRecorder()
@@ -41,11 +41,11 @@ func TestForwardUpstreamCutOff(t *testing.T) {
 		t.Fatalf("%+v", st)
 	}
 	if !strings.Contains(rec.Body.String(), `"type":"upstream_error"`) || !strings.HasSuffix(rec.Body.String(), "data: [DONE]\n\n") {
-		t.Fatalf("应追加错误事件: %q", rec.Body.String())
+		t.Fatalf("an error event should be appended: %q", rec.Body.String())
 	}
 }
 
-// 超长行（超过默认 64KB 的 Scanner 上限）也要能转发。
+// Very long lines (above the default 64KB Scanner limit) must also be forwarded.
 func TestForwardLongLine(t *testing.T) {
 	big := strings.Repeat("x", 200*1024)
 	src := "data: {\"choices\":[{\"delta\":{\"content\":\"" + big + "\"}}]}\n\ndata: [DONE]\n\n"
@@ -63,7 +63,7 @@ func TestForwardClientGone(t *testing.T) {
 	src := "data: {}\n\ndata: [DONE]\n\n"
 	st := Forward(failWriter{httptest.NewRecorder()}, bufio.NewReader(strings.NewReader(src)), time.Now(), nil)
 	if st.ClientErr == nil {
-		t.Fatal("应报告客户端写失败")
+		t.Fatal("should report the client write failure")
 	}
 }
 

@@ -1,4 +1,4 @@
-// Package stream 负责把上游的 SSE 流逐行转发给客户端，同时统计 token 和首字节时间。
+// Package stream forwards the upstream SSE stream to the client line by line while counting tokens and measuring time to first byte.
 package stream
 
 import (
@@ -13,18 +13,18 @@ import (
 	"time"
 )
 
-// Stats 是一次流式转发的结果。
+// Stats is the result of one streaming forward.
 type Stats struct {
 	PromptTokens     int
 	CompletionTokens int
-	UsageReported    bool          // 上游是否给了 usage；没给的话 CompletionTokens 是按 chunk 数估算的
-	TTFT             time.Duration // 请求开始到第一行数据写给客户端
-	Done             bool          // 是否收到 [DONE]（正常结束）
-	UpstreamErr      error         // 流中途上游出错或提前断开
-	ClientErr        error         // 写给客户端失败（客户端断开）
+	UsageReported    bool          // whether upstream reported usage; if not, CompletionTokens is estimated from the chunk count
+	TTFT             time.Duration // from request start to the first line written to the client
+	Done             bool          // whether [DONE] was received (normal end)
+	UpstreamErr      error         // upstream failed or disconnected mid-stream
+	ClientErr        error         // writing to the client failed (client disconnected)
 }
 
-// Capture 在转发的同时保存一份响应副本（给幂等重放用），超过上限就放弃保存。
+// Capture keeps a copy of the response while forwarding (for idempotent replay); it gives up once the limit is exceeded.
 type Capture struct {
 	Max       int
 	Buf       bytes.Buffer
@@ -55,18 +55,18 @@ type chunk struct {
 	} `json:"usage"`
 }
 
-// Forward 从 src 读 SSE，逐行写到 w 并 Flush。
+// Forward reads SSE from src and writes it to w line by line, flushing as it goes.
 //
-// 调用方在此之前已经 Peek 过首字节并写好了响应头，所以走到这里就已经"首字节之后"，
-// 出错不能再重试或切换供应商（客户端已经收到了部分内容，换一家重来会让内容错乱），
-// 只能给客户端发一个错误事件然后结束。
+// The caller has already peeked the first byte and written the response headers, so we are "after the first byte":
+// errors can no longer trigger a retry or provider switch (the client already got partial content and starting over elsewhere would garble it),
+// so we can only send the client an error event and finish.
 //
-// 背压：w.Write 在客户端读得慢时会阻塞，于是循环停止读上游，TCP 窗口把压力传给上游，不会无限堆内存。
+// Backpressure: w.Write blocks when the client reads slowly, so the loop stops reading upstream, the TCP window pushes the pressure back, and memory does not grow without bound.
 func Forward(w http.ResponseWriter, src *bufio.Reader, start time.Time, cp *Capture) Stats {
 	var st Stats
 	fl, _ := w.(http.Flusher)
 	sc := bufio.NewScanner(src)
-	// 默认单行上限 64KB，工具调用等场景的 chunk 可能更长，调到 1MB 避免 ErrTooLong
+	// The default per-line limit is 64KB; chunks with tool calls etc. can be longer, so raise it to 1MB to avoid ErrTooLong
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 
 	contentChunks := 0
@@ -101,7 +101,7 @@ func Forward(w http.ResponseWriter, src *bufio.Reader, start time.Time, cp *Capt
 			return st
 		}
 		cp.write(out)
-		if len(line) == 0 && fl != nil { // 空行是 SSE 事件分隔，此时 flush 一次
+		if len(line) == 0 && fl != nil { // an empty line separates SSE events, so flush here
 			fl.Flush()
 		}
 	}
@@ -111,13 +111,13 @@ func Forward(w http.ResponseWriter, src *bufio.Reader, start time.Time, cp *Capt
 	if err := sc.Err(); err != nil {
 		st.UpstreamErr = err
 	} else if !st.Done {
-		st.UpstreamErr = errors.New("上游在发送 [DONE] 前断开")
+		st.UpstreamErr = errors.New("upstream disconnected before sending [DONE]")
 	}
 	if !st.UsageReported {
-		st.CompletionTokens = contentChunks // 上游没给 usage 时的粗略估计：一个内容 chunk 约一个 token
+		st.CompletionTokens = contentChunks // rough estimate when upstream gives no usage: about one token per content chunk
 	}
 	if st.UpstreamErr != nil && !errors.Is(st.UpstreamErr, io.EOF) {
-		// 告诉客户端流异常结束了（OpenAI 风格的错误事件），然后以 [DONE] 收尾
+		// tell the client the stream ended abnormally (OpenAI-style error event), then close with [DONE]
 		msg := fmt.Sprintf("data: {\"error\":{\"message\":%q,\"type\":\"upstream_error\"}}\n\ndata: [DONE]\n\n",
 			strings.ReplaceAll(st.UpstreamErr.Error(), "\n", " "))
 		if _, err := io.WriteString(w, msg); err == nil && fl != nil {

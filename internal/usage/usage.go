@@ -1,4 +1,4 @@
-// Package usage 异步记录用量明细：请求路径只把事件放进 channel，由后台 goroutine 批量写库。
+// Package usage records usage details asynchronously: the request path only puts an event on a channel and a background goroutine writes batches to the database.
 package usage
 
 import (
@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// Event 对应 usage_events 表的一行。
+// Event maps to one row of the usage_events table.
 type Event struct {
 	RequestID        string
 	KeyID            int64
@@ -29,22 +29,22 @@ type Event struct {
 	CreatedAt        time.Time
 }
 
-// Writer 批量写入器。
+// Writer is the batch writer.
 type Writer struct {
 	db        *sql.DB
 	ch        chan Event
 	batchSize int
 	interval  time.Duration
-	onDrop    func() // 队列满丢弃时回调（用来累加指标）
+	onDrop    func() // called when an event is dropped because the queue is full (used to bump a metric)
 	wg        sync.WaitGroup
 }
 
-// NewWriter 创建写入器，queue 是 channel 容量。
+// NewWriter creates a writer; queue is the channel capacity.
 func NewWriter(db *sql.DB, queue, batchSize int, interval time.Duration, onDrop func()) *Writer {
 	return &Writer{db: db, ch: make(chan Event, queue), batchSize: batchSize, interval: interval, onDrop: onDrop}
 }
 
-// Start 启动后台写入 goroutine。ctx 取消后会先把队列里剩下的写完再退出（优雅关闭）。
+// Start launches the background writer goroutine. After ctx is cancelled it writes what is left in the queue before exiting (graceful shutdown).
 func (w *Writer) Start(ctx context.Context) {
 	w.wg.Add(1)
 	go func() {
@@ -53,11 +53,11 @@ func (w *Writer) Start(ctx context.Context) {
 	}()
 }
 
-// Wait 等待后台写入结束（在取消 ctx 之后调用）。
+// Wait blocks until the background writer has finished (call it after cancelling ctx).
 func (w *Writer) Wait() { w.wg.Wait() }
 
-// Record 非阻塞入队。队列满时丢弃并计数：用量记账不能拖慢甚至卡住用户请求，
-// 这是"可用性优先"的取舍；丢弃数量通过指标暴露，可以据此告警。
+// Record enqueues without blocking. When the queue is full the event is dropped and counted: usage accounting must never slow down or block user requests,
+// which is an availability-first trade-off; the drop count is exposed as a metric so it can be alerted on.
 func (w *Writer) Record(e Event) {
 	if e.CreatedAt.IsZero() {
 		e.CreatedAt = time.Now()
@@ -68,7 +68,7 @@ func (w *Writer) Record(e Event) {
 		if w.onDrop != nil {
 			w.onDrop()
 		}
-		slog.Warn("用量队列已满，丢弃一条事件", "request_id", e.RequestID)
+		slog.Warn("usage queue full, dropping event", "request_id", e.RequestID)
 	}
 }
 
@@ -80,11 +80,11 @@ func (w *Writer) loop(ctx context.Context) {
 		if len(batch) == 0 {
 			return
 		}
-		// 关闭阶段 ctx 已取消，写库用独立的 ctx，保证能写完
+		// ctx is already cancelled during shutdown, so write with an independent ctx to make sure the flush completes
 		fctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := w.insert(fctx, batch); err != nil {
-			slog.Error("写入用量明细失败", "err", err, "count", len(batch))
+			slog.Error("failed to write usage events", "err", err, "count", len(batch))
 		}
 		batch = batch[:0]
 	}
@@ -98,7 +98,7 @@ func (w *Writer) loop(ctx context.Context) {
 		case <-ticker.C:
 			flush()
 		case <-ctx.Done():
-			// 把队列里剩下的取干净再退出
+			// drain whatever is left in the queue before exiting
 			for {
 				select {
 				case e := <-w.ch:
@@ -115,8 +115,8 @@ func (w *Writer) loop(ctx context.Context) {
 	}
 }
 
-// insert 用 INSERT IGNORE：request_id 是主键，同一请求重复写入只会留下第一条，
-// 这是幂等的第二道防线（Redis 里的幂等键失效时也不会重复记账）。
+// insert uses INSERT IGNORE: request_id is the primary key, so writing the same request twice keeps only the first row.
+// This is the second line of defense for idempotency (no double accounting even if the Redis idempotency key is lost).
 func (w *Writer) insert(ctx context.Context, evs []Event) error {
 	var sb strings.Builder
 	sb.WriteString(`INSERT IGNORE INTO usage_events (request_id, key_id, project_id, org_id, model_alias, provider_id,

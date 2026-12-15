@@ -1,4 +1,4 @@
-// Package providers 负责向上游供应商发请求。v0.1 只有 OpenAI 兼容协议（含 mock）。
+// Package providers sends requests to upstream providers. v0.1 only speaks the OpenAI-compatible protocol (including mock).
 package providers
 
 import (
@@ -14,12 +14,12 @@ import (
 	"github.com/ssliu1/llm-gateway/internal/config"
 )
 
-// NewHTTPClient 创建复用的上游客户端。
+// NewHTTPClient creates the shared upstream client.
 //
-// 为什么要调 Transport：默认 MaxIdleConnsPerHost 只有 2，网关到同一个供应商的并发很高时，
-// 大部分连接用完就关，每个请求都要重新 TCP/TLS 握手。调大以后连接可以复用。
-// 不设置整体 Timeout（流式响应可能持续很久，整体超时会把正常的流砍断），
-// 只设置"等响应头"的超时，上游挂住时能及时失败并触发重试/切换。
+// Why tune the Transport: the default MaxIdleConnsPerHost is only 2, so under high concurrency to one provider
+// most connections are closed after use and every request pays a new TCP/TLS handshake. Raising it lets connections be reused.
+// No overall Timeout is set (streams can run for a long time and an overall timeout would cut healthy streams),
+// only a response-header timeout, so a hung upstream fails fast and triggers retry/failover.
 func NewHTTPClient(headerTimeout time.Duration) *http.Client {
 	return &http.Client{Transport: &http.Transport{
 		DialContext:           (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
@@ -31,15 +31,15 @@ func NewHTTPClient(headerTimeout time.Duration) *http.Client {
 	}}
 }
 
-// ChatBody 是客户端请求体的"半解析"形式：只关心几个字段，其余原样透传，
-// 这样客户端传的 tools、response_format 等任何新字段都不会被网关悄悄丢掉。
+// ChatBody is a "half-parsed" client request body: we only look at a few fields and pass the rest through untouched,
+// so new fields such as tools or response_format are never silently dropped by the gateway.
 type ChatBody map[string]json.RawMessage
 
-// ParseChatBody 解析请求体。
+// ParseChatBody parses the request body.
 func ParseChatBody(b []byte) (ChatBody, error) {
 	var m ChatBody
 	if err := json.Unmarshal(b, &m); err != nil {
-		return nil, fmt.Errorf("请求体不是合法 JSON: %w", err)
+		return nil, fmt.Errorf("request body is not valid JSON: %w", err)
 	}
 	return m, nil
 }
@@ -68,8 +68,8 @@ func (b ChatBody) Bool(key string) bool {
 	return v
 }
 
-// OpenAIChat 向 OpenAI 兼容的上游发送对话请求，返回收到响应头后的 *http.Response（调用方负责关闭 Body）。
-// 把 model 换成上游真实模型名；流式请求强制打开 include_usage，这样最后一个 chunk 带 token 用量。
+// OpenAIChat sends a chat request to an OpenAI-compatible upstream and returns the *http.Response once headers arrive (the caller closes Body).
+// It replaces model with the real upstream model name; for streaming it forces include_usage so the last chunk carries token usage.
 func OpenAIChat(ctx context.Context, client *http.Client, p *config.Provider, upstreamModel string, body ChatBody) (*http.Response, error) {
 	out := make(ChatBody, len(body)+1)
 	for k, v := range body {
@@ -81,12 +81,12 @@ func OpenAIChat(ctx context.Context, client *http.Client, p *config.Provider, up
 	}
 	payload, err := json.Marshal(out)
 	if err != nil {
-		return nil, fmt.Errorf("序列化上游请求: %w", err)
+		return nil, fmt.Errorf("marshal upstream request: %w", err)
 	}
 	url := strings.TrimRight(p.BaseURL, "/") + "/v1/chat/completions"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
 	if err != nil {
-		return nil, fmt.Errorf("构造上游请求: %w", err)
+		return nil, fmt.Errorf("build upstream request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if p.Secret != "" {

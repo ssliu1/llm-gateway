@@ -5,7 +5,7 @@ import (
 	"net/http"
 )
 
-// writeError 输出 OpenAI 风格的错误体，这样现有的 OpenAI SDK 能直接解析。
+// writeError writes an OpenAI-style error body so existing OpenAI SDKs can parse it.
 func writeError(w http.ResponseWriter, status int, errType, code, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

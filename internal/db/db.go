@@ -1,4 +1,4 @@
-// Package db 负责连接 MySQL 并执行迁移。
+// Package db connects to MySQL and runs migrations.
 package db
 
 import (
@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	_ "github.com/go-sql-driver/mysql" // 注册 mysql 驱动
+	_ "github.com/go-sql-driver/mysql" // registers the mysql driver
 )
 
-// Open 打开连接池并 Ping 确认可用。
-// DSN 里会自动补上 multiStatements=true（迁移文件里一个文件含多条语句）和 parseTime=true。
+// Open opens the connection pool and pings to confirm it works.
+// It appends multiStatements=true (a migration file holds several statements) and parseTime=true to the DSN.
 func Open(ctx context.Context, dsn string) (*sql.DB, error) {
 	sep := "?"
 	if strings.Contains(dsn, "?") {
@@ -23,63 +23,63 @@ func Open(ctx context.Context, dsn string) (*sql.DB, error) {
 	dsn += sep + "multiStatements=true&parseTime=true&loc=UTC"
 	d, err := sql.Open("mysql", dsn)
 	if err != nil {
-		return nil, fmt.Errorf("打开 MySQL: %w", err)
+		return nil, fmt.Errorf("open MySQL: %w", err)
 	}
 	d.SetMaxOpenConns(50)
 	d.SetMaxIdleConns(20)
 	d.SetConnMaxLifetime(30 * time.Minute)
 	if err := d.PingContext(ctx); err != nil {
 		d.Close()
-		return nil, fmt.Errorf("连接 MySQL: %w", err)
+		return nil, fmt.Errorf("connect to MySQL: %w", err)
 	}
 	return d, nil
 }
 
-// Migrate 按文件名顺序执行还没执行过的 .sql 文件。
-// 多个网关实例同时启动时，用 MySQL 的 GET_LOCK 互斥，保证迁移只被一个实例执行。
+// Migrate runs the .sql files that have not been applied yet, in file-name order.
+// When several gateway instances start at once, MySQL GET_LOCK makes sure only one of them runs the migrations.
 func Migrate(ctx context.Context, d *sql.DB, files fs.FS) error {
-	// 锁是绑在连接上的，所以必须固定用同一个连接。
+	// The lock is bound to a connection, so the same connection must be used throughout.
 	conn, err := d.Conn(ctx)
 	if err != nil {
-		return fmt.Errorf("获取迁移连接: %w", err)
+		return fmt.Errorf("get migration connection: %w", err)
 	}
 	defer conn.Close()
 
 	var got int
 	if err := conn.QueryRowContext(ctx, "SELECT GET_LOCK('llmgw_migrate', 60)").Scan(&got); err != nil || got != 1 {
-		return fmt.Errorf("获取迁移锁失败 (got=%d): %v", got, err)
+		return fmt.Errorf("acquire migration lock failed (got=%d): %v", got, err)
 	}
 	defer conn.ExecContext(context.Background(), "SELECT RELEASE_LOCK('llmgw_migrate')")
 
 	if _, err := conn.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		name VARCHAR(255) PRIMARY KEY,
 		applied_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3))`); err != nil {
-		return fmt.Errorf("创建 schema_migrations: %w", err)
+		return fmt.Errorf("create schema_migrations: %w", err)
 	}
 
 	entries, err := fs.Glob(files, "*.sql")
 	if err != nil {
-		return fmt.Errorf("列出迁移文件: %w", err)
+		return fmt.Errorf("list migration files: %w", err)
 	}
 	sort.Strings(entries)
 
 	for _, name := range entries {
 		var exists int
 		if err := conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations WHERE name = ?", name).Scan(&exists); err != nil {
-			return fmt.Errorf("查询迁移记录 %s: %w", name, err)
+			return fmt.Errorf("query migration record %s: %w", name, err)
 		}
 		if exists > 0 {
 			continue
 		}
 		body, err := fs.ReadFile(files, name)
 		if err != nil {
-			return fmt.Errorf("读取迁移 %s: %w", name, err)
+			return fmt.Errorf("read migration %s: %w", name, err)
 		}
 		if _, err := conn.ExecContext(ctx, string(body)); err != nil {
-			return fmt.Errorf("执行迁移 %s: %w", name, err)
+			return fmt.Errorf("run migration %s: %w", name, err)
 		}
 		if _, err := conn.ExecContext(ctx, "INSERT INTO schema_migrations (name) VALUES (?)", name); err != nil {
-			return fmt.Errorf("记录迁移 %s: %w", name, err)
+			return fmt.Errorf("record migration %s: %w", name, err)
 		}
 	}
 	return nil

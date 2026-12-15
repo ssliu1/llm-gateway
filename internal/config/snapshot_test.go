@@ -17,10 +17,10 @@ func TestLoadSnapshotAndAuth(t *testing.T) {
 	if err := seed.Run(ctx, d, opt); err != nil {
 		t.Fatal(err)
 	}
-	if err := seed.Run(ctx, d, opt); err != nil { // 幂等
+	if err := seed.Run(ctx, d, opt); err != nil { // idempotent
 		t.Fatal(err)
 	}
-	// 再加一个被禁用的 key 和一个有白名单的 key
+	// add a disabled key and a key with an allowlist
 	d.Exec(`INSERT INTO api_keys (project_id, key_hash, prefix, disabled) SELECT id, ?, 'sk-dis', 1 FROM projects LIMIT 1`, auth.Hash("sk-disabled"))
 	d.Exec(`INSERT INTO api_keys (project_id, key_hash, prefix, model_allowlist) SELECT id, ?, 'sk-allow', '["other"]' FROM projects LIMIT 1`, auth.Hash("sk-allow"))
 
@@ -29,7 +29,7 @@ func TestLoadSnapshotAndAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(snap.Routes["chat-default"]) != 1 || len(snap.Providers) != 1 {
-		t.Fatalf("路由/供应商加载不对: %+v %+v", snap.Routes, snap.Providers)
+		t.Fatalf("routes/providers loaded wrongly: %+v %+v", snap.Routes, snap.Providers)
 	}
 
 	k, err := auth.Authenticate(snap, "Bearer sk-gw-testkey0001")
@@ -37,20 +37,20 @@ func TestLoadSnapshotAndAuth(t *testing.T) {
 		t.Fatalf("k=%+v err=%v", k, err)
 	}
 	if _, err := auth.Authenticate(snap, "Bearer nope"); err != auth.ErrInvalidKey {
-		t.Fatalf("应 invalid: %v", err)
+		t.Fatalf("expected invalid: %v", err)
 	}
 	if _, err := auth.Authenticate(snap, ""); err != auth.ErrMissingKey {
-		t.Fatalf("应 missing: %v", err)
+		t.Fatalf("expected missing: %v", err)
 	}
 	if _, err := auth.Authenticate(snap, "Bearer sk-disabled"); err != auth.ErrDisabled {
-		t.Fatalf("应 disabled: %v", err)
+		t.Fatalf("expected disabled: %v", err)
 	}
 	ka, _ := auth.Authenticate(snap, "Bearer sk-allow")
 	if ka.ModelAllowed("chat-default") || !ka.ModelAllowed("other") {
-		t.Fatal("白名单判断错误")
+		t.Fatal("allowlist check is wrong")
 	}
 	if !k.ModelAllowed("anything") {
-		t.Fatal("无白名单应放行所有")
+		t.Fatal("a key without an allowlist should allow every model")
 	}
 }
 

@@ -2,7 +2,7 @@ package testutil
 
 import "strings"
 
-// sanitize 把测试名变成合法的库名片段。
+// sanitize turns a test name into a valid database-name fragment.
 func sanitize(s string) string {
 	var b strings.Builder
 	for _, r := range s {
@@ -19,7 +19,7 @@ func sanitize(s string) string {
 	return out
 }
 
-// replaceDB 把 DSN（user:pass@tcp(host:port)/db?params）里的库名换掉。
+// replaceDB swaps the database name in a DSN (user:pass@tcp(host:port)/db?params).
 func replaceDB(dsn, old, new string) string {
 	return strings.Replace(dsn, "/"+old, "/"+new, 1)
 }

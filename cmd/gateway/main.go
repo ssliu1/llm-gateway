@@ -1,4 +1,4 @@
-// gateway 是 LLM Gateway 的主程序。
+// gateway is the main program of LLM Gateway.
 package main
 
 import (
@@ -46,13 +46,13 @@ func envInt(key string, def int) int {
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 	if err := run(); err != nil {
-		slog.Error("网关退出", "err", err)
+		slog.Error("gateway exited", "err", err)
 		os.Exit(1)
 	}
 }
 
 func run() error {
-	// ctx 在收到 SIGINT/SIGTERM 时取消，触发优雅关闭
+	// ctx is cancelled on SIGINT/SIGTERM, which triggers graceful shutdown
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -83,7 +83,7 @@ func run() error {
 		return err
 	}
 	holder := config.NewHolder(snap)
-	slog.Info("配置已加载", "version", snap.Version, "keys", len(snap.Keys), "providers", len(snap.Providers), "models", len(snap.Routes))
+	slog.Info("config loaded", "version", snap.Version, "keys", len(snap.Keys), "providers", len(snap.Providers), "models", len(snap.Routes))
 
 	rdb := redis.NewClient(&redis.Options{Addr: env("REDIS_ADDR", "127.0.0.1:6379"), MaxRetries: 1, DialTimeout: time.Second, ReadTimeout: time.Second, WriteTimeout: time.Second})
 	defer rdb.Close()
@@ -109,11 +109,11 @@ func run() error {
 		Addr:              env("HTTP_ADDR", ":8080"),
 		Handler:           h.Routes(),
 		ReadHeaderTimeout: 10 * time.Second,
-		// 不设 WriteTimeout：流式响应可能持续很久
+		// no WriteTimeout: streaming responses can last a long time
 	}
 	errCh := make(chan error, 1)
 	go func() {
-		slog.Info("网关启动", "addr", srv.Addr)
+		slog.Info("gateway started", "addr", srv.Addr)
 		errCh <- srv.ListenAndServe()
 	}()
 
@@ -124,14 +124,14 @@ func run() error {
 		return err
 	case <-ctx.Done():
 	}
-	slog.Info("收到退出信号，开始优雅关闭")
-	// 先停止接收新连接并等进行中的请求（含流式）结束，最多 30 秒
+	slog.Info("shutdown signal received, shutting down gracefully")
+	// stop accepting new connections and wait for in-flight requests (including streams) to finish, for at most 30 seconds
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, context.DeadlineExceeded) {
-		slog.Error("关闭 HTTP 服务", "err", err)
+		slog.Error("shutting down HTTP server", "err", err)
 	}
-	// 请求都结束后再停用量写入，保证队列里的事件被写完
+	// stop the usage writer only after all requests are done, so queued events are flushed
 	stopUsage()
 	uw.Wait()
 	return nil

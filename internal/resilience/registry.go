@@ -2,7 +2,7 @@ package resilience
 
 import "sync"
 
-// Registry 按供应商 ID 管理熔断器，第一次用到时才创建。
+// Registry manages circuit breakers by provider ID, creating each one on first use.
 type Registry struct {
 	cfg BreakerConfig
 	mu  sync.Mutex

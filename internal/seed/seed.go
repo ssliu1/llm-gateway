@@ -1,5 +1,5 @@
-// Package seed 在开发/演示环境里写入一组最小数据：一个组织、项目、API Key、mock 供应商和模型别名。
-// 管理 API 在 v0.4 才有，在此之前用它让 docker compose 起来就能直接调用。
+// Package seed writes a minimal data set for dev/demo environments: an org, a project, an API key, a mock provider and a model alias.
+// The admin API only arrives in v0.4; until then this lets docker compose come up ready to call.
 package seed
 
 import (
@@ -11,26 +11,26 @@ import (
 )
 
 type Options struct {
-	APIKey      string // 明文 key；为空则不创建 key
-	MockBaseURL string // mock 供应商地址
+	APIKey      string // plaintext key; if empty no key is created
+	MockBaseURL string // mock provider address
 	RPM, TPM    int
 }
 
-// Run 是幂等的：重复执行不会产生重复数据。
+// Run is idempotent: running it repeatedly does not create duplicate data.
 func Run(ctx context.Context, db *sql.DB, o Options) error {
 	if _, err := db.ExecContext(ctx, "INSERT IGNORE INTO orgs (name) VALUES ('demo')"); err != nil {
 		return fmt.Errorf("seed orgs: %w", err)
 	}
 	var orgID int64
 	if err := db.QueryRowContext(ctx, "SELECT id FROM orgs WHERE name='demo'").Scan(&orgID); err != nil {
-		return fmt.Errorf("seed 查询 org: %w", err)
+		return fmt.Errorf("seed: query org: %w", err)
 	}
 	if _, err := db.ExecContext(ctx, "INSERT IGNORE INTO projects (org_id, name) VALUES (?, 'demo')", orgID); err != nil {
 		return fmt.Errorf("seed projects: %w", err)
 	}
 	var projectID int64
 	if err := db.QueryRowContext(ctx, "SELECT id FROM projects WHERE org_id=? AND name='demo'", orgID).Scan(&projectID); err != nil {
-		return fmt.Errorf("seed 查询 project: %w", err)
+		return fmt.Errorf("seed: query project: %w", err)
 	}
 	if o.APIKey != "" {
 		prefix := o.APIKey
@@ -48,7 +48,7 @@ func Run(ctx context.Context, db *sql.DB, o Options) error {
 			"INSERT IGNORE INTO providers (name, kind, base_url) VALUES ('mock-a', 'mock', ?)", o.MockBaseURL); err != nil {
 			return fmt.Errorf("seed providers: %w", err)
 		}
-		if _, err := db.ExecContext(ctx, "INSERT IGNORE INTO models (alias, description) VALUES ('chat-default', '默认对话模型（mock）')"); err != nil {
+		if _, err := db.ExecContext(ctx, "INSERT IGNORE INTO models (alias, description) VALUES ('chat-default', 'Default chat model (mock)')"); err != nil {
 			return fmt.Errorf("seed models: %w", err)
 		}
 		var n int

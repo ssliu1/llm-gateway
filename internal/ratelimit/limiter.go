@@ -1,4 +1,4 @@
-// Package ratelimit 实现分布式限流：Redis + Lua 令牌桶（RPM / TPM）。
+// Package ratelimit implements distributed rate limiting: Redis + Lua token buckets (RPM / TPM).
 package ratelimit
 
 import (
@@ -11,18 +11,18 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// takeScript 一次性检查并扣减两个令牌桶（请求数桶 + token 桶），要么都扣、要么都不扣。
+// takeScript checks and deducts two token buckets (request-count bucket + token bucket) in one step: either both are charged or neither is.
 //
-// 为什么用 Lua：令牌桶是"读当前令牌 → 按时间补充 → 判断 → 扣减 → 写回"，
-// 如果在 Go 里分几条命令做，多个网关实例并发时会读到同一份旧值而一起放行（超发）。
-// Redis 执行 Lua 脚本是原子的，整个过程不会被别的请求打断，所以多实例也不会超发。
+// Why Lua: a token bucket is "read tokens -> refill by elapsed time -> decide -> deduct -> write back".
+// If that is done with several Go commands, concurrent gateway instances read the same stale value and all let the request through (over-admission).
+// Redis runs a Lua script atomically, nothing can interleave with it, so multiple instances cannot over-admit.
 //
-// 为什么用 Redis TIME：用各实例本地时钟会有漂移，同一个桶被不同实例用不同时间补充会不准。
+// Why Redis TIME: local clocks drift between instances, so refilling the same bucket with different clocks would be inaccurate.
 //
-// KEYS[1]=请求桶 KEYS[2]=token 桶
-// ARGV: reqCap reqRate(每秒补充) tokCap tokRate tokCost
-// reqCap/tokCap 为 0 表示该维度不限流。请求桶每次固定扣 1。
-// 返回 {allowed(1/0), 被拒维度(0 无 1 rpm 2 tpm), 等待毫秒, 请求桶剩余, token 桶剩余}
+// KEYS[1]=request bucket KEYS[2]=token bucket
+// ARGV: reqCap reqRate(refill per second) tokCap tokRate tokCost
+// reqCap/tokCap of 0 means that dimension is unlimited. The request bucket is always charged 1.
+// Returns {allowed(1/0), denied dimension(0 none, 1 rpm, 2 tpm), wait ms, request bucket left, token bucket left}
 const takeScript = `
 local t = redis.call('TIME')
 local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
@@ -59,7 +59,7 @@ if reqCap > 0 and reqTokens < 1 then
   wait = math.ceil((1 - reqTokens) * 1000 / reqRate)
 end
 if tokCap > 0 then
-  -- 单次请求的预估超过桶容量时，只要求桶是满的，避免永远放不进去
+  -- if one request's estimate exceeds the bucket capacity, only require a full bucket, otherwise it could never get in
   local need = math.min(tokCost, tokCap)
   if tokTokens < need then
     local w = math.ceil((need - tokTokens) * 1000 / tokRate)
@@ -77,7 +77,7 @@ if denied == 0 then
   end
 end
 
--- 无论放行与否都写回补充后的状态；TTL 设为"补满所需时间"的两倍，空闲的桶会自动过期
+-- always write back the refilled state, allowed or not; TTL is twice the time to refill completely, so idle buckets expire on their own
 if reqCap > 0 then
   redis.call('HSET', KEYS[1], 'tokens', tostring(reqTokens), 'ts', reqTs)
   redis.call('PEXPIRE', KEYS[1], math.ceil(reqCap * 1000 / reqRate) * 2 + 1000)
@@ -92,8 +92,8 @@ if denied == 0 then allowed = 1 end
 return {allowed, denied, wait, math.floor(reqTokens or 0), math.floor(tokTokens or 0)}
 `
 
-// refundScript 把多预扣的 token 退回桶里（不超过容量）。
-// KEYS[1]=token 桶 ARGV: cap amount
+// refundScript returns over-reserved tokens to the bucket (not above capacity).
+// KEYS[1]=token bucket ARGV: cap amount
 const refundScript = `
 local d = redis.call('HGET', KEYS[1], 'tokens')
 if not d then return 0 end
@@ -103,24 +103,24 @@ redis.call('HSET', KEYS[1], 'tokens', tostring(tokens))
 return 1
 `
 
-// Limit 是一个 Key 的限流配置，0 表示该维度不限。
+// Limit is one key's rate-limit configuration; 0 means that dimension is unlimited.
 type Limit struct {
 	RPM int
 	TPM int
 }
 
-// Result 是一次检查的结果。
+// Result is the outcome of one check.
 type Result struct {
 	Allowed    bool
-	Reason     string        // 被拒时是 "rpm" 或 "tpm"
-	RetryAfter time.Duration // 被拒时建议多久后重试
+	Reason     string        // "rpm" or "tpm" when denied
+	RetryAfter time.Duration // suggested wait before retrying when denied
 	RPMLeft    int
 	TPMLeft    int
-	Degraded   bool // true 表示 Redis 不可用，用的是本地兜底限流
+	Degraded   bool // true means Redis was unavailable and the local fallback limiter was used
 }
 
-// Limiter 是分布式限流器。Redis 不可用时 fail-open（放行），并改用本机的令牌桶兜底，
-// 这样单个实例仍有基本保护，而不是完全不限流。
+// Limiter is the distributed rate limiter. When Redis is unavailable it fails open (lets requests through) and falls back to a local token bucket,
+// so a single instance still has basic protection instead of no limiting at all.
 type Limiter struct {
 	client redis.Scripter
 	take   *redis.Script
@@ -128,7 +128,7 @@ type Limiter struct {
 	local  *localLimiter
 }
 
-// New 创建限流器。go-redis 的 Script 会先用 EVALSHA，脚本不在服务端缓存时自动回退到 EVAL。
+// New creates a limiter. go-redis Script tries EVALSHA first and falls back to EVAL when the script is not cached on the server.
 func New(client redis.Scripter) *Limiter {
 	return &Limiter{
 		client: client,
@@ -139,13 +139,13 @@ func New(client redis.Scripter) *Limiter {
 }
 
 func bucketKeys(keyID int64) (string, string) {
-	// 花括号是 Redis Cluster 的 hash tag，保证同一个 Key 的两个桶落在同一个分片，Lua 才能同时操作。
+	// The braces are a Redis Cluster hash tag: they keep both buckets of one key on the same shard so the Lua script can touch both.
 	return fmt.Sprintf("rl:{%d}:rpm", keyID), fmt.Sprintf("rl:{%d}:tpm", keyID)
 }
 
 func rate(perMinute int) float64 { return float64(perMinute) / 60.0 }
 
-// Allow 检查并预扣：请求数扣 1，token 扣 estTokens（估算的输入 + max_tokens）。
+// Allow checks and pre-deducts: the request count is charged 1, tokens are charged estTokens (estimated input + max_tokens).
 func (l *Limiter) Allow(ctx context.Context, keyID int64, lim Limit, estTokens int) Result {
 	if lim.RPM <= 0 && lim.TPM <= 0 {
 		return Result{Allowed: true}
@@ -156,7 +156,7 @@ func (l *Limiter) Allow(ctx context.Context, keyID int64, lim Limit, estTokens i
 		lim.TPM, strconv.FormatFloat(rate(lim.TPM), 'f', 6, 64),
 		estTokens).Int64Slice()
 	if err != nil {
-		// fail-open：Redis 出问题时不要让所有请求失败，改用本地限流兜底
+		// fail-open: do not fail every request when Redis has problems; use the local limiter as a fallback
 		r := l.local.allow(keyID, lim, estTokens)
 		r.Degraded = true
 		return r
@@ -176,18 +176,18 @@ func (l *Limiter) Allow(ctx context.Context, keyID int64, lim Limit, estTokens i
 	return out
 }
 
-// Settle 在请求结束后多退少补：预扣了 reserved，实际用了 actual。
-// 多扣的退回；少扣的（actual > reserved）不再补扣——限流是软保护，不为补扣去拒绝已经完成的请求。
+// Settle refunds or tops up after the request ends: reserved was pre-deducted, actual was used.
+// Over-charged tokens are refunded; under-charged ones (actual > reserved) are not charged again: rate limiting is a soft guard and must not reject an already completed request over a top-up.
 func (l *Limiter) Settle(ctx context.Context, keyID int64, lim Limit, reserved, actual int) {
 	if lim.TPM <= 0 || reserved <= actual {
 		return
 	}
 	_, tk := bucketKeys(keyID)
-	// 退款失败只影响精度，不影响正确性，忽略错误
+	// A failed refund only affects precision, not correctness, so the error is ignored
 	_ = l.refund.Run(ctx, l.client, []string{tk}, lim.TPM, reserved-actual).Err()
 }
 
-// ---- 本地兜底限流 ----
+// ---- local fallback limiter ----
 
 type localBucket struct {
 	tokens float64
@@ -224,7 +224,7 @@ func (l *localLimiter) take(name string, cap int, perMin int, cost float64, now 
 	return true, 0, b.tokens
 }
 
-// allow 的语义和 Lua 脚本一致：两个桶都够才都扣。
+// allow has the same semantics as the Lua script: both buckets are charged only if both have enough.
 func (l *localLimiter) allow(keyID int64, lim Limit, est int) Result {
 	l.mu.Lock()
 	defer l.mu.Unlock()

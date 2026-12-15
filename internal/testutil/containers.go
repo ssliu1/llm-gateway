@@ -1,5 +1,5 @@
-// Package testutil 提供集成测试用的真实 Redis / MySQL 容器（testcontainers-go，需要 Docker 在运行）。
-// 同一个测试进程里每种容器只启动一次，各测试通过 FlushAll / 清表保持隔离。
+// Package testutil provides real Redis / MySQL containers for integration tests (testcontainers-go; Docker must be running).
+// Each container is started once per test process; tests stay isolated through FlushAll / a fresh database.
 package testutil
 
 import (
@@ -27,7 +27,7 @@ var (
 	mysqlErr  error
 )
 
-// RedisAddr 返回容器内 Redis 的地址，并清空数据。容器随测试进程结束由 ryuk 回收。
+// RedisAddr returns the address of the Redis container and flushes its data. The container is reclaimed by ryuk when the test process exits.
 func RedisAddr(t testing.TB) string {
 	t.Helper()
 	redisOnce.Do(func() {
@@ -40,17 +40,17 @@ func RedisAddr(t testing.TB) string {
 		redisAddr, redisErr = c.Endpoint(ctx, "")
 	})
 	if redisErr != nil {
-		t.Fatalf("启动 Redis 容器失败（Docker 是否在运行？）: %v", redisErr)
+		t.Fatalf("start Redis container failed (is Docker running?): %v", redisErr)
 	}
 	rdb := redis.NewClient(&redis.Options{Addr: redisAddr})
 	defer rdb.Close()
 	if err := rdb.FlushAll(context.Background()).Err(); err != nil {
-		t.Fatalf("清空 Redis: %v", err)
+		t.Fatalf("flush Redis: %v", err)
 	}
 	return redisAddr
 }
 
-// NewRedis 返回连到测试容器的客户端。
+// NewRedis returns a client connected to the test container.
 func NewRedis(t testing.TB) *redis.Client {
 	t.Helper()
 	rdb := redis.NewClient(&redis.Options{Addr: RedisAddr(t)})
@@ -58,7 +58,7 @@ func NewRedis(t testing.TB) *redis.Client {
 	return rdb
 }
 
-// NewMySQL 返回已迁移好的测试库连接；每次调用会重建一个全新的数据库，测试之间互不影响。
+// NewMySQL returns a connection to a freshly migrated database; every call creates a new database so tests do not affect each other.
 func NewMySQL(t testing.TB) *sql.DB {
 	t.Helper()
 	mysqlOnce.Do(func() {
@@ -76,12 +76,12 @@ func NewMySQL(t testing.TB) *sql.DB {
 		mysqlDSN, mysqlErr = c.ConnectionString(ctx)
 	})
 	if mysqlErr != nil {
-		t.Fatalf("启动 MySQL 容器失败（Docker 是否在运行？）: %v", mysqlErr)
+		t.Fatalf("start MySQL container failed (is Docker running?): %v", mysqlErr)
 	}
 	ctx := context.Background()
 	admin, err := db.Open(ctx, mysqlDSN)
 	if err != nil {
-		t.Fatalf("连接 MySQL: %v", err)
+		t.Fatalf("connect to MySQL: %v", err)
 	}
 	defer admin.Close()
 
@@ -92,14 +92,14 @@ func NewMySQL(t testing.TB) *sql.DB {
 	if _, err := admin.Exec("CREATE DATABASE `" + name + "`"); err != nil {
 		t.Fatal(err)
 	}
-	// 把 DSN 里的库名换成这个测试专属库
+	// Point the DSN at this test's own database
 	d, err := db.Open(ctx, replaceDB(mysqlDSN, "llmgw", name))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { d.Close() })
 	if err := db.Migrate(ctx, d, migrations.FS); err != nil {
-		t.Fatalf("迁移: %v", err)
+		t.Fatalf("migrate: %v", err)
 	}
 	return d
 }

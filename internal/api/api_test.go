@@ -28,7 +28,7 @@ import (
 
 const testKey = "sk-gw-integration-test"
 
-// env 是一套完整环境：真实 Redis/MySQL + 若干 mock 供应商 + 网关。
+// env is a complete environment: real Redis/MySQL + several mock providers + the gateway.
 type env struct {
 	gw    *httptest.Server
 	mocks []*mockprovider.Server
@@ -98,7 +98,7 @@ func newEnv(t *testing.T, s setup) (*env, func(path, body string, hdr map[string
 	t.Cleanup(e.gw.Close)
 
 	usageCount = func(where string) int {
-		time.Sleep(100 * time.Millisecond) // 等异步写入
+		time.Sleep(100 * time.Millisecond) // wait for the async write
 		var n int
 		d.QueryRow("SELECT COUNT(*) FROM usage_events " + where).Scan(&n)
 		return n
@@ -139,10 +139,10 @@ func TestChatNonStreamAndUsageRecorded(t *testing.T) {
 		t.Fatalf("status=%d body=%s", resp.StatusCode, body)
 	}
 	if resp.Header.Get("X-Request-Id") == "" || resp.Header.Get("X-Gateway-Provider") != "mock-0" {
-		t.Fatalf("响应头不对: %v", resp.Header)
+		t.Fatalf("unexpected response headers: %v", resp.Header)
 	}
 	if n := usageCount("WHERE status=200 AND completion_tokens=5 AND provider_id=1"); n != 1 {
-		t.Fatalf("应记录 1 条用量, got %d", n)
+		t.Fatalf("expected 1 usage record, got %d", n)
 	}
 }
 
@@ -157,7 +157,7 @@ func TestChatStream(t *testing.T) {
 		t.Fatalf("body=%s", body)
 	}
 	if n := usageCount("WHERE status=200 AND completion_tokens=5"); n != 1 {
-		t.Fatalf("流式用量应记录 1 条, got %d", n)
+		t.Fatalf("expected 1 streaming usage record, got %d", n)
 	}
 }
 
@@ -165,11 +165,11 @@ func TestAuthAndAllowlist(t *testing.T) {
 	_, do := newEnv(t, setup{allowlist: `["other-model"]`})
 	resp := do("/v1/chat/completions", chatBody, map[string]string{"Authorization": "Bearer wrong"})
 	if resp.StatusCode != 401 {
-		t.Fatalf("错误 key 应 401, got %d", resp.StatusCode)
+		t.Fatalf("wrong key should give 401, got %d", resp.StatusCode)
 	}
 	resp = do("/v1/chat/completions", chatBody, nil)
 	if resp.StatusCode != 403 {
-		t.Fatalf("不在白名单应 403, got %d", resp.StatusCode)
+		t.Fatalf("model outside the allowlist should give 403, got %d", resp.StatusCode)
 	}
 }
 
@@ -183,25 +183,25 @@ func TestRateLimit429(t *testing.T) {
 		readAll(t, last)
 	}
 	if codes[200] != 3 || codes[429] != 3 {
-		t.Fatalf("应 3 个 200 + 3 个 429: %v", codes)
+		t.Fatalf("expected 3x 200 + 3x 429: %v", codes)
 	}
 	if last.Header.Get("Retry-After") == "" {
-		t.Fatal("429 应带 Retry-After")
+		t.Fatal("429 should carry Retry-After")
 	}
 }
 
-// 主供应商宕机 -> 重试切换到备用，客户端无感知。
+// Primary provider down -> retry fails over to the backup; the client notices nothing.
 func TestFailoverToBackup(t *testing.T) {
 	e, do := newEnv(t, setup{providers: 2})
 	e.mocks[0].SetFaults(mockprovider.Faults{Down: true})
 	resp := do("/v1/chat/completions", chatBody, nil)
 	body := readAll(t, resp)
 	if resp.StatusCode != 200 || resp.Header.Get("X-Gateway-Provider") != "mock-1" {
-		t.Fatalf("应切换到 mock-1: status=%d provider=%s body=%s", resp.StatusCode, resp.Header.Get("X-Gateway-Provider"), body)
+		t.Fatalf("should fail over to mock-1: status=%d provider=%s body=%s", resp.StatusCode, resp.Header.Get("X-Gateway-Provider"), body)
 	}
 }
 
-// 连续失败后熔断器打开：主供应商不再被调用。
+// After consecutive failures the breaker opens: the primary provider is no longer called.
 func TestBreakerStopsCallingDownProvider(t *testing.T) {
 	e, do := newEnv(t, setup{providers: 2})
 	e.mocks[0].SetFaults(mockprovider.Faults{Down: true})
@@ -211,15 +211,15 @@ func TestBreakerStopsCallingDownProvider(t *testing.T) {
 	before := e.mocks[0].Requests()
 	for i := 0; i < 10; i++ {
 		if r := do("/v1/chat/completions", chatBody, nil); r.StatusCode != 200 {
-			t.Fatalf("熔断期间仍应成功（走备用）, got %d", r.StatusCode)
+			t.Fatalf("requests should still succeed while open (via the backup), got %d", r.StatusCode)
 		}
 	}
 	if after := e.mocks[0].Requests(); after != before {
-		t.Fatalf("熔断后不应再请求主供应商: before=%d after=%d", before, after)
+		t.Fatalf("primary provider must not be called after the breaker opened: before=%d after=%d", before, after)
 	}
 }
 
-// 上游挂住（不返回响应头）-> 超时 -> 切换备用。
+// Upstream hangs (no response headers) -> timeout -> fail over to the backup.
 func TestHangTriggersTimeoutAndFailover(t *testing.T) {
 	e, do := newEnv(t, setup{providers: 2, header: 200 * time.Millisecond})
 	e.mocks[0].SetFaults(mockprovider.Faults{Hang: true})
@@ -230,39 +230,39 @@ func TestHangTriggersTimeoutAndFailover(t *testing.T) {
 	}
 }
 
-// 所有供应商都失败 -> 502；4xx 原样透传且不重试。
+// All providers fail -> 502; 4xx is passed through unchanged and not retried.
 func TestAllFailAnd4xxPassthrough(t *testing.T) {
 	e, do := newEnv(t, setup{providers: 2})
 	e.mocks[0].SetFaults(mockprovider.Faults{Down: true})
 	e.mocks[1].SetFaults(mockprovider.Faults{Down: true})
 	if r := do("/v1/chat/completions", chatBody, nil); r.StatusCode != 502 {
-		t.Fatalf("全部失败应 502, got %d", r.StatusCode)
+		t.Fatalf("all failing should give 502, got %d", r.StatusCode)
 	}
 	e.mocks[0].SetFaults(mockprovider.Faults{ErrorRate: 1, ErrorStatus: 400})
 	r0 := e.mocks[0].Requests()
 	if r := do("/v1/chat/completions", chatBody, nil); r.StatusCode != 400 {
-		t.Fatalf("上游 400 应透传, got %d", r.StatusCode)
+		t.Fatalf("upstream 400 should be passed through, got %d", r.StatusCode)
 	}
 	if e.mocks[0].Requests() != r0+1 {
-		t.Fatal("4xx 不应重试")
+		t.Fatal("4xx must not be retried")
 	}
 }
 
-// 首字节之后上游断开：不重试、不切换，客户端收到错误事件，上游只被调用一次。
+// Upstream drops after the first byte: no retry and no failover, the client gets an error event, upstream is called exactly once.
 func TestNoRetryAfterFirstByte(t *testing.T) {
 	e, do := newEnv(t, setup{providers: 2})
 	e.mocks[0].SetFaults(mockprovider.Faults{BreakStreamAfter: 2})
 	resp := do("/v1/chat/completions", streamBody, nil)
 	body := readAll(t, resp)
 	if !strings.Contains(body, `"type":"upstream_error"`) {
-		t.Fatalf("应收到错误事件: %s", body)
+		t.Fatalf("expected an error event: %s", body)
 	}
 	if e.mocks[0].Requests() != 1 || e.mocks[1].Requests() != 0 {
-		t.Fatalf("首字节后不应重试/切换: a=%d b=%d", e.mocks[0].Requests(), e.mocks[1].Requests())
+		t.Fatalf("no retry/failover after the first byte: a=%d b=%d", e.mocks[0].Requests(), e.mocks[1].Requests())
 	}
 }
 
-// 10 个并发请求用同一个 Idempotency-Key：上游恰好被调用 1 次。
+// 10 concurrent requests with the same Idempotency-Key: upstream is called exactly once.
 func TestIdempotencyConcurrent(t *testing.T) {
 	e, do := newEnv(t, setup{idem: true})
 	e.mocks[0].SetFaults(mockprovider.Faults{FirstTokenDelayMs: 300})
@@ -282,39 +282,39 @@ func TestIdempotencyConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 	if e.mocks[0].Requests() != 1 || codes[200] != 1 || codes[409] != 9 {
-		t.Fatalf("上游调用=%d codes=%v", e.mocks[0].Requests(), codes)
+		t.Fatalf("upstream calls=%d codes=%v", e.mocks[0].Requests(), codes)
 	}
-	// 完成之后再来：直接重放，上游仍然只被调用 1 次
+	// Once finished, a later request is replayed directly and upstream is still called only once
 	resp := do("/v1/chat/completions", chatBody, map[string]string{"Idempotency-Key": "abc"})
 	body := readAll(t, resp)
 	if resp.StatusCode != 200 || resp.Header.Get("Idempotent-Replayed") != "true" || !strings.Contains(body, "completion_tokens") {
-		t.Fatalf("应重放: %d %v %s", resp.StatusCode, resp.Header, body)
+		t.Fatalf("expected replay: %d %v %s", resp.StatusCode, resp.Header, body)
 	}
 	if e.mocks[0].Requests() != 1 {
-		t.Fatal("重放不应再调上游")
+		t.Fatal("a replay must not call upstream again")
 	}
-	// 同一个 key 换内容 -> 422
+	// same key with different content -> 422
 	resp = do("/v1/chat/completions", strings.Replace(chatBody, "hello", "bye", 1), map[string]string{"Idempotency-Key": "abc"})
 	if resp.StatusCode != 422 {
-		t.Fatalf("内容不同应 422, got %d", resp.StatusCode)
+		t.Fatalf("different content should give 422, got %d", resp.StatusCode)
 	}
 }
 
-// 流式响应也能被幂等重放。
+// Streaming responses can also be replayed idempotently.
 func TestIdempotencyStreamReplay(t *testing.T) {
 	e, do := newEnv(t, setup{idem: true})
 	first := readAll(t, do("/v1/chat/completions", streamBody, map[string]string{"Idempotency-Key": "s1"}))
 	resp := do("/v1/chat/completions", streamBody, map[string]string{"Idempotency-Key": "s1"})
 	second := readAll(t, resp)
 	if resp.Header.Get("Idempotent-Replayed") != "true" || second != first || e.mocks[0].Requests() != 1 {
-		t.Fatalf("流式重放不一致 replayed=%s calls=%d", resp.Header.Get("Idempotent-Replayed"), e.mocks[0].Requests())
+		t.Fatalf("streaming replay mismatch replayed=%s calls=%d", resp.Header.Get("Idempotent-Replayed"), e.mocks[0].Requests())
 	}
 }
 
-// 客户端中途断开 -> 上游请求随之被取消（不再白白生成、白白付费）。
+// Client disconnects midway -> the upstream request is cancelled too (no more pointless generation or cost).
 func TestClientDisconnectCancelsUpstream(t *testing.T) {
 	e, _ := newEnv(t, setup{})
-	e.mocks[0].SetFaults(mockprovider.Faults{TokensPerSec: 5}) // 慢速输出，整条流约 3 秒
+	e.mocks[0].SetFaults(mockprovider.Faults{TokensPerSec: 5}) // slow output, about 3 seconds for the whole stream
 	ctx, cancel := context.WithCancel(context.Background())
 	req, _ := http.NewRequestWithContext(ctx, "POST", e.gw.URL+"/v1/chat/completions", strings.NewReader(streamBody))
 	req.Header.Set("Authorization", "Bearer "+testKey)
@@ -323,21 +323,21 @@ func TestClientDisconnectCancelsUpstream(t *testing.T) {
 		t.Fatal(err)
 	}
 	sc := bufio.NewScanner(resp.Body)
-	sc.Scan() // 读到第一行就断开
+	sc.Scan() // disconnect right after the first line
 	if e.mocks[0].Active() != 1 {
-		t.Fatalf("断开前上游应有 1 个进行中的请求, got %d", e.mocks[0].Active())
+		t.Fatalf("expected 1 in-flight upstream request before disconnect, got %d", e.mocks[0].Active())
 	}
 	cancel()
 	resp.Body.Close()
 	deadline := time.Now().Add(2 * time.Second)
 	for e.mocks[0].Active() != 0 {
 		if time.Now().After(deadline) {
-			t.Fatal("客户端断开后上游请求没有被取消")
+			t.Fatal("upstream request was not cancelled after the client disconnected")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	if n := usageCount("WHERE status=499"); n != 1 {
-		t.Fatalf("断开应记录 status=499 一条, got %d", n)
+		t.Fatalf("expected exactly one status=499 record after disconnect, got %d", n)
 	}
 }
 
@@ -355,6 +355,6 @@ func TestModelsAndMetrics(t *testing.T) {
 	}
 	resp, _ = http.Get(e.gw.URL + "/metrics")
 	if b := readAll(t, resp); !strings.Contains(b, "gw_requests_total") && !strings.Contains(b, "go_goroutines") {
-		t.Fatal("metrics 无内容")
+		t.Fatal("metrics output is empty")
 	}
 }

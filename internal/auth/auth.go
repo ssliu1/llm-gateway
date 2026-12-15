@@ -1,4 +1,4 @@
-// Package auth 负责 API Key 的生成、哈希和校验。
+// Package auth generates, hashes and verifies API keys.
 package auth
 
 import (
@@ -13,29 +13,30 @@ import (
 )
 
 var (
-	ErrMissingKey = errors.New("缺少 Authorization: Bearer <key>")
-	ErrInvalidKey = errors.New("API key 无效")
-	ErrDisabled   = errors.New("API key 已禁用")
+	ErrMissingKey = errors.New("missing Authorization: Bearer <key>")
+	ErrInvalidKey = errors.New("invalid API key")
+	ErrDisabled   = errors.New("API key is disabled")
 )
 
-// Hash 返回明文 key 的 SHA-256 十六进制。库里只存哈希，泄露数据库也拿不到可用的 key。
-// 这里不需要 bcrypt 这类慢哈希：key 是 128 位随机数，不是用户设的弱口令，没法被字典攻击。
+// Hash returns the hex SHA-256 of a plaintext key. Only the hash is stored, so a leaked database
+// does not expose usable keys. A slow hash such as bcrypt is unnecessary: the key is a 128-bit
+// random value, not a weak user-chosen password, so dictionary attacks do not apply.
 func Hash(plain string) string {
 	h := sha256.Sum256([]byte(plain))
 	return hex.EncodeToString(h[:])
 }
 
-// Generate 生成一个新 key，返回明文（只在创建时展示一次）、哈希和便于辨认的前缀。
+// Generate creates a new key and returns the plaintext (shown only once at creation), its hash, and a recognizable prefix.
 func Generate() (plain, hash, prefix string, err error) {
 	b := make([]byte, 16)
 	if _, err = rand.Read(b); err != nil {
-		return "", "", "", fmt.Errorf("生成随机数: %w", err)
+		return "", "", "", fmt.Errorf("generate random bytes: %w", err)
 	}
 	plain = "sk-gw-" + hex.EncodeToString(b)
 	return plain, Hash(plain), plain[:10], nil
 }
 
-// Authenticate 从 Authorization 头解析 key，并在内存快照里查找，不访问数据库。
+// Authenticate parses the key from the Authorization header and looks it up in the in-memory snapshot; no database access.
 func Authenticate(snap *config.Snapshot, authHeader string) (*config.APIKey, error) {
 	const p = "Bearer "
 	if !strings.HasPrefix(authHeader, p) {

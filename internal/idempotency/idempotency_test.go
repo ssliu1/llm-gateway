@@ -9,7 +9,7 @@ import (
 	"github.com/ssliu1/llm-gateway/internal/testutil"
 )
 
-// 10 个并发请求用同一个幂等键：只有 1 个拿到执行权。
+// 10 concurrent requests with the same idempotency key: only one gets to execute.
 func TestConcurrentOnlyOneAcquires(t *testing.T) {
 	s := New(testutil.NewRedis(t))
 	ctx := context.Background()
@@ -57,15 +57,15 @@ func TestMismatchAndIsolationAndAbort(t *testing.T) {
 	ctx := context.Background()
 	s.Begin(ctx, 1, "k", "fp1")
 	if o, _, _ := s.Begin(ctx, 1, "k", "fp2"); o != Mismatch {
-		t.Fatalf("内容不同应 Mismatch, got %v", o)
+		t.Fatalf("different content should be Mismatch, got %v", o)
 	}
-	// 不同 API Key 互不影响
+	// different API keys do not affect each other
 	if o, _, _ := s.Begin(ctx, 2, "k", "fp1"); o != Acquired {
-		t.Fatalf("不同 key_id 应各自独立, got %v", o)
+		t.Fatalf("different key_id should be independent, got %v", o)
 	}
-	// Abort 后可重新获取
+	// can be acquired again after Abort
 	s.Abort(ctx, 1, "k")
 	if o, _, _ := s.Begin(ctx, 1, "k", "fp1"); o != Acquired {
-		t.Fatalf("Abort 后应可重新执行, got %v", o)
+		t.Fatalf("should be executable again after Abort, got %v", o)
 	}
 }

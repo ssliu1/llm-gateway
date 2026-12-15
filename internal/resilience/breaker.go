@@ -1,4 +1,4 @@
-// Package resilience 包含熔断器和重试退避。
+// Package resilience contains the circuit breaker and retry backoff.
 package resilience
 
 import (
@@ -8,57 +8,57 @@ import (
 	"time"
 )
 
-// State 是熔断器状态。
+// State is the circuit breaker state.
 type State int
 
 const (
-	Closed   State = iota // 正常放行
-	Open                  // 熔断：直接拒绝
-	HalfOpen              // 半开：只放一个探测请求
+	Closed   State = iota // normal, requests pass
+	Open                  // tripped: reject immediately
+	HalfOpen              // half-open: allow a single probe request
 )
 
 func (s State) String() string {
 	return [...]string{"closed", "open", "half_open"}[s]
 }
 
-// BreakerConfig 熔断参数。默认值来自设计文档：最近 20 次失败率 ≥ 50% 熔断，30 秒后半开。
+// BreakerConfig holds the breaker parameters. Defaults come from the design doc: trip at >= 50% failures over the last 20 calls, half-open after 30 seconds.
 type BreakerConfig struct {
-	WindowSize   int           // 统计最近多少次调用
-	MinCalls     int           // 窗口里至少有这么多次调用才会判断，避免"一次失败就 100%"
-	FailureRatio float64       // 失败率阈值
-	OpenFor      time.Duration // 熔断多久后进入半开
+	WindowSize   int           // how many recent calls to track
+	MinCalls     int           // minimum calls in the window before judging, to avoid "one failure = 100%"
+	FailureRatio float64       // failure ratio threshold
+	OpenFor      time.Duration // how long to stay open before going half-open
 }
 
 func DefaultBreakerConfig() BreakerConfig {
 	return BreakerConfig{WindowSize: 20, MinCalls: 10, FailureRatio: 0.5, OpenFor: 30 * time.Second}
 }
 
-// Breaker 是手写的熔断器状态机：
+// Breaker is a hand-written circuit breaker state machine:
 //
-//	CLOSED --(窗口失败率达标)--> OPEN --(OpenFor 到期)--> HALF_OPEN
-//	HALF_OPEN --(探测成功)--> CLOSED；HALF_OPEN --(探测失败)--> OPEN
+//	CLOSED --(window failure ratio reached)--> OPEN --(OpenFor elapsed)--> HALF_OPEN
+//	HALF_OPEN --(probe succeeds)--> CLOSED; HALF_OPEN --(probe fails)--> OPEN
 //
-// 它放在每个网关实例本地（设计文档如此规定）：不依赖 Redis，实例各自判断，
-// 代价是不同实例的熔断时机略有差异，换来的是请求路径上没有额外网络调用。
+// It lives locally in each gateway instance (as the design doc specifies): no Redis dependency and every instance decides on its own.
+// The cost is slightly different trip times across instances; the gain is no extra network call on the request path.
 type Breaker struct {
 	cfg BreakerConfig
-	now func() time.Time // 可注入，测试里用假时钟
+	now func() time.Time // injectable so tests can use a fake clock
 
 	mu       sync.Mutex
 	state    State
-	ring     []bool // 环形缓冲，true 表示失败
+	ring     []bool // ring buffer, true means failure
 	pos      int
-	count    int // 窗口里目前有效的记录数
+	count    int // number of valid records currently in the window
 	failures int
 	openedAt time.Time
-	probing  bool // 半开状态下是否已有探测请求在途
+	probing  bool // whether a probe request is in flight while half-open
 }
 
 func NewBreaker(cfg BreakerConfig) *Breaker {
 	return &Breaker{cfg: cfg, now: time.Now, ring: make([]bool, cfg.WindowSize)}
 }
 
-// Allow 询问能不能发请求。返回 true 时，调用方必须之后调用 Record 或 Release 之一。
+// Allow asks whether a request may be sent. When it returns true the caller must later call either Record or Release.
 func (b *Breaker) Allow() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -68,11 +68,11 @@ func (b *Breaker) Allow() bool {
 			return false
 		}
 		b.state = HalfOpen
-		b.probing = true // 这个请求就是探测请求
+		b.probing = true // this request is the probe
 		return true
 	case HalfOpen:
 		if b.probing {
-			return false // 已经有探测在途，其他请求先别进
+			return false // a probe is already in flight, others must wait
 		}
 		b.probing = true
 		return true
@@ -80,7 +80,7 @@ func (b *Breaker) Allow() bool {
 	return true
 }
 
-// Record 记录一次调用的结果。
+// Record records the outcome of one call.
 func (b *Breaker) Record(success bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -94,11 +94,11 @@ func (b *Breaker) Record(success bool) {
 		}
 		return
 	case Open:
-		return // 熔断期间不会有正常请求，迟到的结果忽略
+		return // no normal requests happen while open; ignore late results
 	}
-	// Closed：写入环形窗口
+	// Closed: write into the ring window
 	if b.count == len(b.ring) && b.ring[b.pos] {
-		b.failures-- // 即将被覆盖的旧记录是失败，先扣掉
+		b.failures-- // the old record about to be overwritten was a failure, subtract it first
 	}
 	b.ring[b.pos] = !success
 	if !success {
@@ -113,7 +113,7 @@ func (b *Breaker) Record(success bool) {
 	}
 }
 
-// Release 表示这次调用既不算成功也不算失败（比如客户端自己取消了），只归还半开探测名额。
+// Release means this call counts as neither success nor failure (e.g. the client cancelled); it only returns the half-open probe slot.
 func (b *Breaker) Release() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -122,7 +122,7 @@ func (b *Breaker) Release() {
 	}
 }
 
-// State 返回当前状态（OPEN 到期但还没有请求触发时仍显示 open）。
+// State returns the current state (still shows open if the open period has elapsed but no request has triggered the transition yet).
 func (b *Breaker) State() State {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -143,8 +143,8 @@ func (b *Breaker) toClosed() {
 	}
 }
 
-// Backoff 返回第 attempt 次重试前的等待时间（attempt 从 0 开始）：
-// 指数增长 + 完全抖动（在 [0, 上限] 内随机），避免大量请求在同一时刻一起重试打垮供应商。
+// Backoff returns the wait before retry number attempt (attempt starts at 0):
+// exponential growth plus full jitter (random within [0, cap]), so many requests do not retry at the same instant and flatten the provider.
 func Backoff(attempt int, base, max time.Duration) time.Duration {
 	d := base << uint(attempt)
 	if d > max || d <= 0 {
@@ -153,7 +153,7 @@ func Backoff(attempt int, base, max time.Duration) time.Duration {
 	return time.Duration(rand.Int63n(int64(d) + 1))
 }
 
-// Sleep 等待 d，但 ctx 取消（比如客户端断开）时立刻返回错误，不让退避白白占着 goroutine。
+// Sleep waits for d but returns an error immediately when ctx is cancelled (e.g. client disconnected), so a backoff never holds a goroutine pointlessly.
 func Sleep(ctx context.Context, d time.Duration) error {
 	t := time.NewTimer(d)
 	defer t.Stop()

@@ -1,4 +1,4 @@
-// Package api 实现 OpenAI 兼容的对外接口，并把鉴权、幂等、限流、路由、熔断、转发、记账串成一条请求链路。
+// Package api implements the OpenAI-compatible public API and chains auth, idempotency, rate limiting, routing, circuit breaking, forwarding and accounting into one request pipeline.
 package api
 
 import (
@@ -28,16 +28,16 @@ import (
 	"github.com/ssliu1/llm-gateway/internal/usage"
 )
 
-// Options 是可调参数，测试里可以改小。
+// Options are tunable parameters; tests can shrink them.
 type Options struct {
 	MaxBodyBytes     int64
-	MaxTokensLimit   int // 单请求 max_tokens 上限
-	DefaultMaxTokens int // 客户端没传 max_tokens 时，限流预扣按这个值算
-	MaxRetries       int // 首字节前最多重试几次
+	MaxTokensLimit   int // per-request max_tokens limit
+	DefaultMaxTokens int // value used for the rate-limit reservation when the client sends no max_tokens
+	MaxRetries       int // maximum retries before the first byte
 	RetryBase        time.Duration
 	RetryMax         time.Duration
-	NonStreamTimeout time.Duration // 非流式请求单次上游调用（含读完响应体）的超时
-	IdemCaptureMax   int           // 幂等重放最多保存多大的流式响应
+	NonStreamTimeout time.Duration // timeout of one upstream call of a non-streaming request (including reading the whole body)
+	IdemCaptureMax   int           // maximum size of a streaming response saved for idempotent replay
 }
 
 func DefaultOptions() Options {
@@ -53,11 +53,11 @@ func DefaultOptions() Options {
 	}
 }
 
-// Handler 持有所有依赖。
+// Handler holds all dependencies.
 type Handler struct {
 	Cfg      *config.Holder
 	Limiter  *ratelimit.Limiter
-	Idem     *idempotency.Store // 可为 nil（不启用幂等）
+	Idem     *idempotency.Store // may be nil (idempotency disabled)
 	Usage    *usage.Writer
 	Metrics  *observability.Metrics
 	Breakers *resilience.Registry
@@ -65,7 +65,7 @@ type Handler struct {
 	Opt      Options
 }
 
-// Routes 返回对外的路由。
+// Routes returns the public routes.
 func (h *Handler) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/chat/completions", h.chat)
@@ -81,15 +81,15 @@ func newRequestID() string {
 	return "req_" + hex.EncodeToString(b)
 }
 
-// reqState 汇总一次请求的结果，在 defer 里统一做收尾（结算、记账、指标、幂等），
-// 这样无论请求从哪个分支返回，收尾逻辑都不会漏。
+// reqState collects the outcome of one request; the deferred finish step uses it for settlement, accounting, metrics and idempotency,
+// so no return branch can forget the wrap-up logic.
 type reqState struct {
 	id        string
 	start     time.Time
 	key       *config.APIKey
 	alias     string
 	limit     ratelimit.Limit
-	reserved  int // 限流预扣的 token 数
+	reserved  int // tokens pre-deducted from the rate limiter
 	reachedUp bool
 	status    int
 	provider  *config.Provider
@@ -100,7 +100,7 @@ type reqState struct {
 
 	idemKey string
 	idemFP  string
-	idemRec *idempotency.Record // 非 nil 表示有可重放的成功响应
+	idemRec *idempotency.Record // non-nil means there is a successful response that can be replayed
 }
 
 func (h *Handler) chat(w http.ResponseWriter, r *http.Request) {
@@ -108,7 +108,7 @@ func (h *Handler) chat(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Request-Id", st.id)
 	ctx := r.Context()
 
-	// 1. 鉴权（只读内存快照，不访问数据库）
+	// 1. Authentication (reads only the in-memory snapshot, no database access)
 	snap := h.Cfg.Load()
 	key, err := auth.Authenticate(snap, r.Header.Get("Authorization"))
 	if err != nil {
@@ -121,7 +121,7 @@ func (h *Handler) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	st.key = key
 
-	// 收尾：不管从哪里返回都会执行
+	// Wrap-up: runs no matter where the function returns
 	defer h.finish(ctx, st)
 
 	reject := func(status int, typ, code, msg string) {
@@ -129,10 +129,10 @@ func (h *Handler) chat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, typ, code, msg)
 	}
 
-	// 读取并解析请求体（限制大小）
+	// Read and parse the request body (size limited)
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, h.Opt.MaxBodyBytes))
 	if err != nil {
-		reject(http.StatusRequestEntityTooLarge, "invalid_request_error", "body_too_large", "请求体过大或读取失败")
+		reject(http.StatusRequestEntityTooLarge, "invalid_request_error", "body_too_large", "request body too large or unreadable")
 		return
 	}
 	body, err := providers.ParseChatBody(raw)
@@ -142,7 +142,7 @@ func (h *Handler) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	st.alias = body.String("model")
 	if st.alias == "" {
-		reject(http.StatusBadRequest, "invalid_request_error", "missing_model", "缺少 model 字段")
+		reject(http.StatusBadRequest, "invalid_request_error", "missing_model", "missing model field")
 		return
 	}
 	isStream := body.Bool("stream")
@@ -152,46 +152,46 @@ func (h *Handler) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	if maxTokens > h.Opt.MaxTokensLimit {
 		reject(http.StatusBadRequest, "invalid_request_error", "max_tokens_too_large",
-			fmt.Sprintf("max_tokens 不能超过 %d", h.Opt.MaxTokensLimit))
+			fmt.Sprintf("max_tokens must not exceed %d", h.Opt.MaxTokensLimit))
 		return
 	}
 	if !key.ModelAllowed(st.alias) {
-		reject(http.StatusForbidden, "permission_error", "model_not_allowed", "该 API key 无权使用模型 "+st.alias)
+		reject(http.StatusForbidden, "permission_error", "model_not_allowed", "this API key may not use model "+st.alias)
 		return
 	}
 	routes := snap.Routes[st.alias]
 	if len(routes) == 0 {
-		reject(http.StatusNotFound, "invalid_request_error", "model_not_found", "未知模型 "+st.alias)
+		reject(http.StatusNotFound, "invalid_request_error", "model_not_found", "unknown model "+st.alias)
 		return
 	}
 
-	// 2. 幂等：Redis 出错时 fail-open（继续处理，靠 usage_events 主键兜底防重复记账）
+	// 2. Idempotency: fail-open when Redis errors (keep going; the usage_events primary key still prevents double accounting)
 	if idk := r.Header.Get("Idempotency-Key"); idk != "" && h.Idem != nil {
 		fp := idempotency.Fingerprint(raw)
 		out, rec, err := h.Idem.Begin(ctx, key.ID, idk, fp)
 		switch {
 		case err != nil:
-			slog.Warn("幂等检查失败，降级为不做幂等", "err", err, "request_id", st.id)
+			slog.Warn("idempotency check failed, continuing without idempotency", "err", err, "request_id", st.id)
 		case out == idempotency.Replay:
 			h.Metrics.IdemReplays.Inc()
 			w.Header().Set("Idempotent-Replayed", "true")
 			w.Header().Set("Content-Type", rec.ContentType)
 			w.WriteHeader(rec.Status)
 			w.Write(rec.Body)
-			st.status = -1 // 重放不产生新用量
+			st.status = -1 // a replay produces no new usage
 			return
 		case out == idempotency.InProgress:
-			reject(http.StatusConflict, "invalid_request_error", "idempotency_in_progress", "相同 Idempotency-Key 的请求仍在处理中")
+			reject(http.StatusConflict, "invalid_request_error", "idempotency_in_progress", "a request with the same Idempotency-Key is still being processed")
 			return
 		case out == idempotency.Mismatch:
-			reject(http.StatusUnprocessableEntity, "invalid_request_error", "idempotency_mismatch", "Idempotency-Key 已被用于内容不同的请求")
+			reject(http.StatusUnprocessableEntity, "invalid_request_error", "idempotency_mismatch", "Idempotency-Key was already used with a different request body")
 			return
 		default:
 			st.idemKey, st.idemFP = idk, fp
 		}
 	}
 
-	// 3. 限流：预扣 = 估算输入 token + max_tokens
+	// 3. Rate limiting: reservation = estimated input tokens + max_tokens
 	if maxTokens == 0 {
 		maxTokens = h.Opt.DefaultMaxTokens
 	}
@@ -205,7 +205,7 @@ func (h *Handler) chat(w http.ResponseWriter, r *http.Request) {
 		h.Metrics.RateLimited.WithLabelValues(res.Reason).Inc()
 		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(res.RetryAfter.Seconds()))))
 		reject(http.StatusTooManyRequests, "rate_limit_error", "rate_limit_"+res.Reason,
-			"超过 "+res.Reason+" 限额，请稍后重试")
+			"exceeded the "+res.Reason+" limit, please retry later")
 		return
 	}
 	st.reserved = est
@@ -216,13 +216,13 @@ func (h *Handler) chat(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-RateLimit-Remaining-Tokens", strconv.Itoa(res.TPMLeft))
 	}
 
-	// 4. 调用上游（含熔断、重试、故障切换）
+	// 4. Call upstream (circuit breaking, retry, failover)
 	st.reachedUp = true
 	up, fail := h.callUpstream(ctx, snap, routes, body, isStream)
 	if fail != nil {
 		switch {
 		case fail.clientGone:
-			st.status = 499 // nginx 的约定：客户端主动断开
+			st.status = 499 // nginx convention: client closed the connection
 		case fail.passthrough != nil:
 			st.status = fail.passthrough.status
 			w.Header().Set("Content-Type", "application/json")
@@ -245,7 +245,7 @@ func (h *Handler) chat(w http.ResponseWriter, r *http.Request) {
 	h.replyStream(w, ctx, st, up)
 }
 
-// replyNonStream 把已经读完的上游响应写给客户端。
+// replyNonStream writes the fully read upstream response to the client.
 func (h *Handler) replyNonStream(w http.ResponseWriter, st *reqState, up *upstreamOK, raw []byte) {
 	var u struct {
 		Usage struct {
@@ -265,11 +265,11 @@ func (h *Handler) replyNonStream(w http.ResponseWriter, st *reqState, up *upstre
 	}
 }
 
-// replyStream 在"首字节已到"之后转发整条流。
+// replyStream forwards the whole stream after the first byte has arrived.
 func (h *Handler) replyStream(w http.ResponseWriter, ctx context.Context, st *reqState, up *upstreamOK) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("X-Accel-Buffering", "no") // 告诉 Nginx 不要缓冲 SSE
+	w.Header().Set("X-Accel-Buffering", "no") // tell Nginx not to buffer SSE
 	w.WriteHeader(http.StatusOK)
 
 	var cp *stream.Capture
@@ -283,7 +283,7 @@ func (h *Handler) replyStream(w http.ResponseWriter, ctx context.Context, st *re
 	case stats.ClientErr != nil || ctx.Err() != nil:
 		st.status = 499
 	case stats.UpstreamErr != nil:
-		// 首字节之后上游出错：不能重试，只记一次失败并如实记录状态
+		// upstream failed after the first byte: no retry; record one failure and log the real status
 		st.status = http.StatusBadGateway
 		up.br.Record(false)
 		h.setBreakerGauge(up.prov, up.br)
@@ -293,12 +293,12 @@ func (h *Handler) replyStream(w http.ResponseWriter, ctx context.Context, st *re
 	}
 }
 
-// finish 是请求结束时统一执行的收尾。
+// finish is the common wrap-up run when a request ends.
 func (h *Handler) finish(ctx context.Context, st *reqState) {
-	if st.status == -1 { // 幂等重放
+	if st.status == -1 { // idempotent replay
 		return
 	}
-	// 收尾不能因为客户端已断开（ctx 取消）而跳过，所以用独立的 ctx
+	// Wrap-up must not be skipped because the client disconnected (ctx cancelled), so use an independent ctx
 	bg, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
@@ -308,10 +308,10 @@ func (h *Handler) finish(ctx context.Context, st *reqState) {
 	if st.idemKey != "" && h.Idem != nil {
 		if st.idemRec != nil {
 			if err := h.Idem.Complete(bg, st.key.ID, st.idemKey, st.idemFP, *st.idemRec); err != nil {
-				slog.Warn("保存幂等响应失败", "err", err, "request_id", st.id)
+				slog.Warn("failed to save idempotent response", "err", err, "request_id", st.id)
 			}
 		} else {
-			h.Idem.Abort(bg, st.key.ID, st.idemKey) // 失败的结果不缓存，允许客户端用同一个 key 重试
+			h.Idem.Abort(bg, st.key.ID, st.idemKey) // failed results are not cached, so the client may retry with the same key
 		}
 	}
 	if !st.reachedUp {
@@ -337,15 +337,15 @@ func (h *Handler) finish(ctx context.Context, st *reqState) {
 	})
 }
 
-// ---- 上游调用：熔断 + 重试 + 故障切换 ----
+// ---- Upstream calls: circuit breaking + retry + failover ----
 
 type upstreamOK struct {
 	prov   *config.Provider
 	route  config.Route
 	br     *resilience.Breaker
 	resp   *http.Response
-	reader *bufio.Reader // 流式：已经 Peek 过首字节
-	body   []byte        // 非流式：已读完的响应体
+	reader *bufio.Reader // streaming: the first byte has already been peeked
+	body   []byte        // non-streaming: the response body, already fully read
 	cancel context.CancelFunc
 }
 
@@ -356,14 +356,14 @@ type upstreamFail struct {
 	passthrough *struct {
 		status int
 		body   []byte
-	} // 上游返回 4xx：原样转给客户端
+	} // upstream returned 4xx: pass it through to the client unchanged
 }
 
 func (h *Handler) setBreakerGauge(p *config.Provider, br *resilience.Breaker) {
 	h.Metrics.BreakerState.WithLabelValues(p.Name).Set(float64(br.State()))
 }
 
-// pick 按优先级选第一个熔断器放行的路由；本次请求已经失败过的路由先跳过，实在没有再回头重试它们。
+// pick selects the first route whose breaker allows a request; routes that already failed for this request are skipped first and only retried when nothing else is left.
 func (h *Handler) pick(routes []config.Route, failed []bool) (int, *resilience.Breaker) {
 	for pass := 0; pass < 2; pass++ {
 		for i, rt := range routes {
@@ -378,11 +378,11 @@ func (h *Handler) pick(routes []config.Route, failed []bool) (int, *resilience.B
 	return -1, nil
 }
 
-// callUpstream 的规则：
-//   - 失败 = 连接错误、超时、5xx、429（计入熔断器）；其他 4xx 是调用方的错，原样返回，不计失败。
-//   - 重试和切换只发生在"客户端还没收到任何字节"之前：流式请求用 Peek 确认拿到首字节才算成功，
-//     非流式请求把响应体完整读完才算成功。
-//   - 退避期间监听 ctx，客户端断开立刻停止。
+// Rules of callUpstream:
+//   - Failure = connection error, timeout, 5xx, 429 (counted by the breaker); other 4xx are the caller's fault, returned as is and not counted.
+//   - Retry and failover only happen before "the client has received any byte": a streaming request counts as successful only once Peek got the first byte,
+//     a non-streaming request only once the body has been read completely.
+//   - Backoff listens to ctx and stops immediately when the client disconnects.
 func (h *Handler) callUpstream(ctx context.Context, snap *config.Snapshot, routes []config.Route, body providers.ChatBody, isStream bool) (*upstreamOK, *upstreamFail) {
 	failed := make([]bool, len(routes))
 	lastMsg := ""
@@ -394,7 +394,7 @@ func (h *Handler) callUpstream(ctx context.Context, snap *config.Snapshot, route
 		}
 		idx, br := h.pick(routes, failed)
 		if idx < 0 {
-			break // 所有供应商都在熔断
+			break // every provider is circuit-broken
 		}
 		rt := routes[idx]
 		prov := snap.Providers[rt.ProviderID]
@@ -420,17 +420,17 @@ func (h *Handler) callUpstream(ctx context.Context, snap *config.Snapshot, route
 		h.Metrics.Failover.WithLabelValues(prov.Name).Inc()
 	}
 	if lastMsg == "" {
-		return nil, &upstreamFail{status: http.StatusServiceUnavailable, code: "no_available_provider", msg: "所有上游供应商当前都不可用（熔断中）"}
+		return nil, &upstreamFail{status: http.StatusServiceUnavailable, code: "no_available_provider", msg: "all upstream providers are currently unavailable (circuit open)"}
 	}
-	return nil, &upstreamFail{status: http.StatusBadGateway, code: "upstream_failed", msg: "上游调用失败: " + lastMsg}
+	return nil, &upstreamFail{status: http.StatusBadGateway, code: "upstream_failed", msg: "upstream call failed: " + lastMsg}
 }
 
-// tryOnce 做一次上游尝试。返回 (成功结果, 失败信息, 是否可以重试)。
+// tryOnce makes one upstream attempt. It returns (success result, failure info, whether it may be retried).
 func (h *Handler) tryOnce(ctx context.Context, cancel context.CancelFunc, prov *config.Provider, rt config.Route,
 	br *resilience.Breaker, body providers.ChatBody, isStream bool) (*upstreamOK, *upstreamFail, bool) {
 
 	markFail := func(msg string) (*upstreamOK, *upstreamFail, bool) {
-		if ctx.Err() == nil { // 客户端取消不算供应商的错
+		if ctx.Err() == nil { // a client cancellation is not the provider's fault
 			br.Record(false)
 		}
 		h.setBreakerGauge(prov, br)
@@ -444,12 +444,12 @@ func (h *Handler) tryOnce(ctx context.Context, cancel context.CancelFunc, prov *
 	if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
 		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		resp.Body.Close()
-		return markFail("上游返回 " + strconv.Itoa(resp.StatusCode))
+		return markFail("upstream returned " + strconv.Itoa(resp.StatusCode))
 	}
 	if resp.StatusCode >= 400 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		resp.Body.Close()
-		br.Record(true) // 4xx 说明供应商是活的，是请求本身有问题
+		br.Record(true) // 4xx means the provider is alive; the request itself is at fault
 		h.setBreakerGauge(prov, br)
 		return nil, &upstreamFail{passthrough: &struct {
 			status int
@@ -460,15 +460,15 @@ func (h *Handler) tryOnce(ctx context.Context, cancel context.CancelFunc, prov *
 	ok := &upstreamOK{prov: prov, route: rt, br: br, resp: resp, cancel: cancel}
 	if isStream {
 		ok.reader = bufio.NewReaderSize(resp.Body, 64<<10)
-		if _, err := ok.reader.Peek(1); err != nil { // 等首字节：拿不到说明还没开始输出，仍可重试
+		if _, err := ok.reader.Peek(1); err != nil { // wait for the first byte: if it never comes nothing was output yet, so retry is still possible
 			resp.Body.Close()
-			return markFail("等待首字节失败: " + err.Error())
+			return markFail("waiting for first byte failed: " + err.Error())
 		}
 	} else {
 		b, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 		if err != nil {
 			resp.Body.Close()
-			return markFail("读取上游响应失败: " + err.Error())
+			return markFail("reading upstream response failed: " + err.Error())
 		}
 		ok.body = b
 	}

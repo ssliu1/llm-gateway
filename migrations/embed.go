@@ -1,4 +1,4 @@
-// Package migrations 把 SQL 迁移文件打进二进制，启动时按文件名顺序执行。
+// Package migrations embeds the SQL migration files into the binary; they run in file-name order at startup.
 package migrations
 
 import "embed"

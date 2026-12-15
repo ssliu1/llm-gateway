@@ -1,5 +1,5 @@
-// Package mockprovider 模拟大模型供应商（OpenAI 兼容接口），用于测试、压测和故障演练。
-// 所有测试和压测都只用它，不调用任何付费的真实 API。
+// Package mockprovider simulates an LLM provider (OpenAI-compatible API) for tests, load tests and fault drills.
+// All tests and load tests use only this; no paid real API is ever called.
 package mockprovider
 
 import (
@@ -14,33 +14,33 @@ import (
 	"time"
 )
 
-// Faults 是可以实时调整的故障参数，通过 POST /admin/faults 设置。
+// Faults are the fault parameters that can be changed at runtime via POST /admin/faults.
 type Faults struct {
-	FirstTokenDelayMs int     `json:"first_token_delay_ms"` // 首字延迟
-	TokensPerSec      float64 `json:"tokens_per_sec"`       // 输出速度，0 表示不限速（尽快输出）
-	ErrorRate         float64 `json:"error_rate"`           // 0~1，按概率返回 ErrorStatus
-	ErrorStatus       int     `json:"error_status"`         // 默认 500
-	Down              bool    `json:"down"`                 // 宕机：所有请求直接 503
-	Hang              bool    `json:"hang"`                 // 超时：接收请求后一直不响应，直到客户端放弃
-	BreakStreamAfter  int     `json:"break_stream_after"`   // >0：流式输出 N 个 chunk 后直接断开连接，模拟首字节之后的失败
+	FirstTokenDelayMs int     `json:"first_token_delay_ms"` // delay before the first token
+	TokensPerSec      float64 `json:"tokens_per_sec"`       // output speed; 0 means unthrottled (as fast as possible)
+	ErrorRate         float64 `json:"error_rate"`           // 0-1, probability of returning ErrorStatus
+	ErrorStatus       int     `json:"error_status"`         // defaults to 500
+	Down              bool    `json:"down"`                 // outage: every request gets 503 immediately
+	Hang              bool    `json:"hang"`                 // timeout: accept the request and never respond until the client gives up
+	BreakStreamAfter  int     `json:"break_stream_after"`   // >0: drop the connection after N streamed chunks, simulating a failure after the first byte
 }
 
-// Server 是 mock 供应商。
+// Server is the mock provider.
 type Server struct {
 	mu     sync.RWMutex
 	faults Faults
 
 	reqMu    sync.Mutex
-	requests int64        // 收到的 chat 请求总数，测试里用来断言"上游只被调用了几次"
-	active   atomic.Int64 // 正在处理中的请求数，测试里用来断言"客户端断开后上游被取消"
+	requests int64        // total chat requests received; tests use it to assert how many times upstream was called
+	active   atomic.Int64 // requests currently in flight; tests use it to assert upstream was cancelled after the client disconnected
 }
 
 func New() *Server { return &Server{} }
 
-// Active 返回正在处理中的聊天请求数。
+// Active returns the number of chat requests currently in flight.
 func (s *Server) Active() int64 { return s.active.Load() }
 
-// Requests 返回目前收到的聊天类请求数。
+// Requests returns the number of chat-type requests received so far.
 func (s *Server) Requests() int64 {
 	s.reqMu.Lock()
 	defer s.reqMu.Unlock()
@@ -59,7 +59,7 @@ func (s *Server) getFaults() Faults {
 	return s.faults
 }
 
-// Handler 返回完整的路由。
+// Handler returns the full router.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/chat/completions", s.chat)
@@ -68,7 +68,7 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, 200, s.getFaults())
 	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		// 健康检查也受 Down 影响，这样主动探测能发现"宕机"
+		// the health check is also affected by Down, so active probing can detect the "outage"
 		if s.getFaults().Down {
 			http.Error(w, "down", http.StatusServiceUnavailable)
 			return
@@ -98,7 +98,7 @@ type chatRequest struct {
 	} `json:"stream_options"`
 }
 
-// 固定输出的词表；输出多少个词就是多少个 completion token，便于测试里精确断言。
+// Fixed word list; N words output means N completion tokens, which makes exact assertions in tests easy.
 var words = strings.Fields("this is a reply from the mock provider used for load tests and fault injection drills in the gateway project")
 
 func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
@@ -160,7 +160,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) nonStream(w http.ResponseWriter, r *http.Request, f Faults, id, model string, prompt, n int) {
-	// 非流式：按输出速度等待整段生成完
+	// Non-streaming: wait for the whole generation at the configured output speed
 	if f.TokensPerSec > 0 {
 		if !sleepCtx(r, time.Duration(float64(n)/f.TokensPerSec*float64(time.Second))) {
 			return
@@ -202,7 +202,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, f Faults, id str
 	}
 	for i := 0; i < n; i++ {
 		if f.BreakStreamAfter > 0 && i >= f.BreakStreamAfter {
-			// 直接断开底层连接（不发结束标记），客户端会读到不完整的流
+			// Drop the underlying connection without a terminator; the client sees an incomplete stream
 			panic(http.ErrAbortHandler)
 		}
 		if !sleepCtx(r, gap) {
@@ -226,7 +226,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, f Faults, id str
 	fl.Flush()
 }
 
-// sleepCtx 睡 d，但客户端断开（ctx 取消）时立刻返回 false。
+// sleepCtx sleeps for d, but returns false immediately if the client disconnects (ctx cancelled).
 func sleepCtx(r *http.Request, d time.Duration) bool {
 	if d <= 0 {
 		return r.Context().Err() == nil

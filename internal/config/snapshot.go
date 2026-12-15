@@ -1,8 +1,8 @@
-// Package config 管理网关的配置快照。
+// Package config manages the gateway's configuration snapshot.
 //
-// 配置（Key、供应商、模型路由）存在 MySQL，启动时整体加载成一个不可变的 Snapshot，
-// 放进 atomic.Pointer；请求路径只读这个指针，不加锁、不查库。
-// 要更新配置时构造一个新的 Snapshot，再整体替换指针（v0.3 加入热更新）。
+// Configuration (keys, providers, model routes) lives in MySQL. At startup it is loaded as one immutable Snapshot
+// stored in an atomic.Pointer; the request path only reads that pointer, with no locks and no database queries.
+// To update the configuration, build a new Snapshot and replace the pointer as a whole (hot reload arrives in v0.3).
 package config
 
 import (
@@ -24,11 +24,11 @@ type APIKey struct {
 	MaxConcurrency      int
 	DailyBudgetMicros   int64
 	MonthlyBudgetMicros int64
-	Allowlist           map[string]bool // nil 表示不限制模型
+	Allowlist           map[string]bool // nil means no model restriction
 	Disabled            bool
 }
 
-// ModelAllowed 判断这个 Key 能不能用某个模型别名。
+// ModelAllowed reports whether this key may use the given model alias.
 func (k *APIKey) ModelAllowed(alias string) bool {
 	return k.Allowlist == nil || k.Allowlist[alias]
 }
@@ -45,19 +45,19 @@ type Provider struct {
 type Route struct {
 	ProviderID    int64
 	UpstreamModel string
-	Priority      int // 越小越优先
+	Priority      int // lower value means higher priority
 	Weight        int
 }
 
-// Snapshot 一经创建就不再修改（只读），所以多个 goroutine 并发读取是安全的。
+// A Snapshot is never modified after creation (read-only), so concurrent reads from many goroutines are safe.
 type Snapshot struct {
 	Version   int64
 	Keys      map[string]*APIKey  // key_hash -> Key
-	Providers map[int64]*Provider // provider_id -> Provider（只含启用的）
-	Routes    map[string][]Route  // 模型别名 -> 路由，按 priority 升序
+	Providers map[int64]*Provider // provider_id -> Provider (enabled ones only)
+	Routes    map[string][]Route  // model alias -> routes, ascending by priority
 }
 
-// Holder 保存当前快照。
+// Holder stores the current snapshot.
 type Holder struct {
 	p atomic.Pointer[Snapshot]
 }
@@ -71,7 +71,7 @@ func NewHolder(s *Snapshot) *Holder {
 func (h *Holder) Load() *Snapshot   { return h.p.Load() }
 func (h *Holder) Store(s *Snapshot) { h.p.Store(s) }
 
-// Load 从 MySQL 读取全部配置，构造新快照。
+// Load reads all configuration from MySQL and builds a new snapshot.
 func Load(ctx context.Context, db *sql.DB) (*Snapshot, error) {
 	s := &Snapshot{
 		Keys:      map[string]*APIKey{},
@@ -79,7 +79,7 @@ func Load(ctx context.Context, db *sql.DB) (*Snapshot, error) {
 		Routes:    map[string][]Route{},
 	}
 	if err := db.QueryRowContext(ctx, "SELECT version FROM config_version WHERE id = 1").Scan(&s.Version); err != nil {
-		return nil, fmt.Errorf("读取配置版本: %w", err)
+		return nil, fmt.Errorf("read config version: %w", err)
 	}
 
 	rows, err := db.QueryContext(ctx, `
@@ -87,7 +87,7 @@ func Load(ctx context.Context, db *sql.DB) (*Snapshot, error) {
 		       k.daily_budget_micros, k.monthly_budget_micros, k.model_allowlist, k.disabled
 		FROM api_keys k JOIN projects p ON p.id = k.project_id`)
 	if err != nil {
-		return nil, fmt.Errorf("读取 api_keys: %w", err)
+		return nil, fmt.Errorf("read api_keys: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -96,12 +96,12 @@ func Load(ctx context.Context, db *sql.DB) (*Snapshot, error) {
 		var allow sql.NullString
 		if err := rows.Scan(&k.ID, &k.ProjectID, &k.OrgID, &hash, &k.Prefix, &k.RPM, &k.TPM, &k.MaxConcurrency,
 			&k.DailyBudgetMicros, &k.MonthlyBudgetMicros, &allow, &k.Disabled); err != nil {
-			return nil, fmt.Errorf("扫描 api_keys: %w", err)
+			return nil, fmt.Errorf("scan api_keys: %w", err)
 		}
 		if allow.Valid && allow.String != "" {
 			var list []string
 			if err := json.Unmarshal([]byte(allow.String), &list); err != nil {
-				return nil, fmt.Errorf("解析 key %d 的 model_allowlist: %w", k.ID, err)
+				return nil, fmt.Errorf("parse model_allowlist of key %d: %w", k.ID, err)
 			}
 			if len(list) > 0 {
 				k.Allowlist = map[string]bool{}
@@ -118,13 +118,13 @@ func Load(ctx context.Context, db *sql.DB) (*Snapshot, error) {
 
 	prows, err := db.QueryContext(ctx, "SELECT id, name, kind, base_url, COALESCE(secret_enc,''), enabled FROM providers WHERE enabled = 1")
 	if err != nil {
-		return nil, fmt.Errorf("读取 providers: %w", err)
+		return nil, fmt.Errorf("read providers: %w", err)
 	}
 	defer prows.Close()
 	for prows.Next() {
 		var p Provider
 		if err := prows.Scan(&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.Secret, &p.Enabled); err != nil {
-			return nil, fmt.Errorf("扫描 providers: %w", err)
+			return nil, fmt.Errorf("scan providers: %w", err)
 		}
 		s.Providers[p.ID] = &p
 	}
@@ -137,17 +137,17 @@ func Load(ctx context.Context, db *sql.DB) (*Snapshot, error) {
 		FROM model_routes r JOIN models m ON m.id = r.model_id
 		WHERE r.enabled = 1 ORDER BY m.alias, r.priority, r.id`)
 	if err != nil {
-		return nil, fmt.Errorf("读取 model_routes: %w", err)
+		return nil, fmt.Errorf("read model_routes: %w", err)
 	}
 	defer rrows.Close()
 	for rrows.Next() {
 		var alias string
 		var r Route
 		if err := rrows.Scan(&alias, &r.ProviderID, &r.UpstreamModel, &r.Priority, &r.Weight); err != nil {
-			return nil, fmt.Errorf("扫描 model_routes: %w", err)
+			return nil, fmt.Errorf("scan model_routes: %w", err)
 		}
 		if _, ok := s.Providers[r.ProviderID]; !ok {
-			continue // 供应商被禁用，路由跳过
+			continue // provider is disabled, skip the route
 		}
 		s.Routes[alias] = append(s.Routes[alias], r)
 	}

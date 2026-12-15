@@ -47,7 +47,7 @@ func TestStreamWithUsage(t *testing.T) {
 			datas = append(datas, strings.TrimPrefix(sc.Text(), "data: "))
 		}
 	}
-	// 1 个角色 chunk + 4 个内容 + 1 个 finish + 1 个 usage + [DONE]
+	// 1 role chunk + 4 content + 1 finish + 1 usage + [DONE]
 	if len(datas) != 8 || datas[len(datas)-1] != "[DONE]" || !strings.Contains(datas[6], `"completion_tokens":4`) {
 		t.Fatalf("unexpected stream: %v", datas)
 	}
@@ -61,18 +61,18 @@ func TestFaults(t *testing.T) {
 
 	m.SetFaults(Faults{Down: true})
 	if r := post(t, ts.URL+"/v1/chat/completions", body); r.StatusCode != 503 {
-		t.Fatalf("down 应返回 503, got %d", r.StatusCode)
+		t.Fatalf("down should return 503, got %d", r.StatusCode)
 	}
 	m.SetFaults(Faults{ErrorRate: 1, ErrorStatus: 429})
 	if r := post(t, ts.URL+"/v1/chat/completions", body); r.StatusCode != 429 {
-		t.Fatalf("应返回 429, got %d", r.StatusCode)
+		t.Fatalf("should return 429, got %d", r.StatusCode)
 	}
-	// 通过 HTTP 接口设置
+	// set via the HTTP endpoint
 	post(t, ts.URL+"/admin/faults", `{"down":false}`)
 	if r := post(t, ts.URL+"/v1/chat/completions", body); r.StatusCode != 200 {
-		t.Fatalf("恢复后应 200, got %d", r.StatusCode)
+		t.Fatalf("should be 200 after recovery, got %d", r.StatusCode)
 	}
 	if m.Requests() != 3 {
-		t.Fatalf("请求计数应为 3, got %d", m.Requests())
+		t.Fatalf("request count should be 3, got %d", m.Requests())
 	}
 }

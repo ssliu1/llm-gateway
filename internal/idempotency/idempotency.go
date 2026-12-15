@@ -1,5 +1,5 @@
-// Package idempotency 用 Redis 实现 Idempotency-Key 幂等：
-// 客户端超时后用同一个 key 重试，已经完成的直接重放结果，不会重复调用上游、重复扣费。
+// Package idempotency implements Idempotency-Key handling on Redis:
+// when a client retries after a timeout with the same key, a finished result is replayed instead of calling upstream and billing again.
 package idempotency
 
 import (
@@ -14,23 +14,23 @@ import (
 )
 
 const (
-	// 处理中占位的有效期：比最长请求超时长，但不能永久，防止实例崩溃后这个 key 被永远锁死。
+	// Lifetime of the in-progress placeholder: longer than the longest request timeout but not unlimited, so a crashed instance cannot lock the key forever.
 	inProgressTTL = 10 * time.Minute
-	// 完成后保留 24 小时（设计文档）。
+	// Keep the result for 24 hours after completion (per the design doc).
 	doneTTL = 24 * time.Hour
 )
 
-// Outcome 是 Begin 的结果。
+// Outcome is the result of Begin.
 type Outcome int
 
 const (
-	Acquired   Outcome = iota // 第一次见到这个 key，调用方应当继续处理，结束时调用 Complete 或 Abort
-	InProgress                // 同一个 key 的请求还在处理中 -> 409
-	Replay                    // 已完成，直接重放 Record
-	Mismatch                  // 同一个 key 但请求内容不同 -> 422
+	Acquired   Outcome = iota // first time this key is seen; the caller proceeds and finishes with Complete or Abort
+	InProgress                // a request with the same key is still being processed -> 409
+	Replay                    // already finished; replay the Record
+	Mismatch                  // same key but different request content -> 422
 )
 
-// Record 是被保存、之后重放的响应。
+// Record is a response that was saved and can be replayed later.
 type Record struct {
 	Status      int    `json:"status"`
 	ContentType string `json:"content_type"`
@@ -50,38 +50,38 @@ type Store struct {
 func New(rdb redis.Cmdable) *Store { return &Store{rdb: rdb} }
 
 func redisKey(keyID int64, idemKey string) string {
-	// 键里带 key_id：不同 API Key 之间即使用了相同的 Idempotency-Key 也互不影响。
+	// The key includes key_id so different API keys never interfere even if they use the same Idempotency-Key.
 	return fmt.Sprintf("idem:%d:%s", keyID, idemKey)
 }
 
-// Fingerprint 对请求体做哈希，用来发现"同一个幂等键却换了请求内容"的误用。
+// Fingerprint hashes the request body to detect misuse where the same idempotency key is sent with different content.
 func Fingerprint(body []byte) string {
 	h := sha256.Sum256(body)
 	return hex.EncodeToString(h[:])
 }
 
-// Begin 尝试占位。核心是 SET NX：Redis 保证并发的多个请求里只有一个能 set 成功。
+// Begin tries to claim the key. The core is SET NX: Redis guarantees that among concurrent requests only one set succeeds.
 func (s *Store) Begin(ctx context.Context, keyID int64, idemKey, fp string) (Outcome, *Record, error) {
 	k := redisKey(keyID, idemKey)
 	placeholder, _ := json.Marshal(entry{State: "in_progress", Fingerprint: fp})
 	ok, err := s.rdb.SetNX(ctx, k, placeholder, inProgressTTL).Result()
 	if err != nil {
-		return 0, nil, fmt.Errorf("幂等占位: %w", err)
+		return 0, nil, fmt.Errorf("claim idempotency key: %w", err)
 	}
 	if ok {
 		return Acquired, nil, nil
 	}
 	raw, err := s.rdb.Get(ctx, k).Bytes()
 	if err == redis.Nil {
-		// 占位恰好在两条命令之间过期了：当作新请求再抢一次
+		// the placeholder expired between the two commands: treat this as a new request and try to claim again
 		return s.Begin(ctx, keyID, idemKey, fp)
 	}
 	if err != nil {
-		return 0, nil, fmt.Errorf("读取幂等记录: %w", err)
+		return 0, nil, fmt.Errorf("read idempotency record: %w", err)
 	}
 	var e entry
 	if err := json.Unmarshal(raw, &e); err != nil {
-		return 0, nil, fmt.Errorf("解析幂等记录: %w", err)
+		return 0, nil, fmt.Errorf("parse idempotency record: %w", err)
 	}
 	if e.Fingerprint != fp {
 		return Mismatch, nil, nil
@@ -92,19 +92,19 @@ func (s *Store) Begin(ctx context.Context, keyID int64, idemKey, fp string) (Out
 	return InProgress, nil, nil
 }
 
-// Complete 把占位改成"已完成 + 响应"。
+// Complete turns the placeholder into "done + response".
 func (s *Store) Complete(ctx context.Context, keyID int64, idemKey, fp string, rec Record) error {
 	b, err := json.Marshal(entry{State: "done", Fingerprint: fp, Rec: &rec})
 	if err != nil {
-		return fmt.Errorf("序列化幂等响应: %w", err)
+		return fmt.Errorf("marshal idempotent response: %w", err)
 	}
 	if err := s.rdb.Set(ctx, redisKey(keyID, idemKey), b, doneTTL).Err(); err != nil {
-		return fmt.Errorf("保存幂等响应: %w", err)
+		return fmt.Errorf("save idempotent response: %w", err)
 	}
 	return nil
 }
 
-// Abort 在请求失败（没有可缓存的成功结果）时删掉占位，让客户端可以用同一个 key 重试。
+// Abort removes the placeholder when the request failed (there is no successful result to cache) so the client can retry with the same key.
 func (s *Store) Abort(ctx context.Context, keyID int64, idemKey string) {
 	_ = s.rdb.Del(ctx, redisKey(keyID, idemKey)).Err()
 }

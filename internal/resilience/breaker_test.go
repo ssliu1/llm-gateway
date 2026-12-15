@@ -16,18 +16,18 @@ func newTestBreaker() (*Breaker, *time.Time) {
 
 func TestOpensOnFailureRatio(t *testing.T) {
 	b, _ := newTestBreaker()
-	// 不足 MinCalls(10) 时即便全失败也不熔断
+	// even if every call fails, do not trip below MinCalls (10)
 	for i := 0; i < 9; i++ {
 		b.Allow()
 		b.Record(false)
 	}
 	if b.State() != Closed {
-		t.Fatal("调用数不够不应熔断")
+		t.Fatal("must not trip with too few calls")
 	}
 	b.Allow()
-	b.Record(false) // 第 10 次
+	b.Record(false) // the 10th call
 	if b.State() != Open || b.Allow() {
-		t.Fatal("应熔断并拒绝请求")
+		t.Fatal("should trip and reject requests")
 	}
 }
 
@@ -35,10 +35,10 @@ func TestStaysClosedBelowRatio(t *testing.T) {
 	b, _ := newTestBreaker()
 	for i := 0; i < 40; i++ {
 		b.Allow()
-		b.Record(i%4 != 0) // 失败率 25%
+		b.Record(i%4 != 0) // 25% failure ratio
 	}
 	if b.State() != Closed {
-		t.Fatal("失败率 25% 不应熔断")
+		t.Fatal("a 25% failure ratio must not trip")
 	}
 }
 
@@ -50,18 +50,18 @@ func TestHalfOpenProbeSuccess(t *testing.T) {
 	}
 	*now = now.Add(29 * time.Second)
 	if b.Allow() {
-		t.Fatal("30 秒内仍应拒绝")
+		t.Fatal("should still reject within 30 seconds")
 	}
 	*now = now.Add(2 * time.Second)
 	if !b.Allow() {
-		t.Fatal("到期后应放行一个探测")
+		t.Fatal("after the timeout one probe should be allowed")
 	}
 	if b.State() != HalfOpen || b.Allow() {
-		t.Fatal("半开时只能有一个探测在途")
+		t.Fatal("only one probe may be in flight while half-open")
 	}
 	b.Record(true)
 	if b.State() != Closed || !b.Allow() {
-		t.Fatal("探测成功应回到 closed")
+		t.Fatal("a successful probe should return to closed")
 	}
 }
 
@@ -75,10 +75,10 @@ func TestHalfOpenProbeFailureReopens(t *testing.T) {
 	b.Allow()
 	b.Record(false)
 	if b.State() != Open {
-		t.Fatal("探测失败应重新熔断")
+		t.Fatal("a failed probe should trip again")
 	}
 	if b.Allow() {
-		t.Fatal("重新熔断后应再等 30 秒")
+		t.Fatal("after tripping again it should wait another 30 seconds")
 	}
 }
 
@@ -92,7 +92,7 @@ func TestReleaseFreesProbe(t *testing.T) {
 	b.Allow()
 	b.Release()
 	if !b.Allow() {
-		t.Fatal("释放后应允许新的探测")
+		t.Fatal("after release a new probe should be allowed")
 	}
 }
 
@@ -111,7 +111,7 @@ func TestConcurrentUse(t *testing.T) {
 			}
 		}(i)
 	}
-	wg.Wait() // 配合 -race 检查数据竞争
+	wg.Wait() // together with -race this detects data races
 }
 
 func TestBackoffBounds(t *testing.T) {
@@ -119,7 +119,7 @@ func TestBackoffBounds(t *testing.T) {
 		for i := 0; i < 100; i++ {
 			d := Backoff(a, 100*time.Millisecond, time.Second)
 			if d < 0 || d > time.Second {
-				t.Fatalf("退避超界: %v", d)
+				t.Fatalf("backoff out of bounds: %v", d)
 			}
 		}
 	}
@@ -130,6 +130,6 @@ func TestSleepCancel(t *testing.T) {
 	cancel()
 	start := time.Now()
 	if err := Sleep(ctx, time.Minute); err == nil || time.Since(start) > time.Second {
-		t.Fatal("取消后应立刻返回")
+		t.Fatal("should return immediately after cancel")
 	}
 }
