@@ -9,6 +9,7 @@ import {
   LogoutOutlined,
   MoonOutlined,
   SunOutlined,
+  ThunderboltOutlined,
   TeamOutlined,
   UserOutlined,
 } from "@ant-design/icons";
@@ -18,6 +19,7 @@ import { ErrorBoundary, LoadingState } from "./components/States";
 import { useTheme } from "./useTheme";
 
 // Pages are loaded on demand so the first screen (login) does not download the charting and table code.
+const Live = lazy(() => import("./pages/Live"));
 const Overview = lazy(() => import("./pages/Overview"));
 const Tenants = lazy(() => import("./pages/Tenants"));
 const Providers = lazy(() => import("./pages/Providers"));
@@ -28,6 +30,7 @@ const { Sider, Header, Content } = Layout;
 
 const menuItems = [
   { key: "/", icon: <DashboardOutlined />, label: "Overview" },
+  { key: "/live", icon: <ThunderboltOutlined />, label: "Live Traffic" },
   { key: "/tenants", icon: <TeamOutlined />, label: "Organizations & Keys" },
   { key: "/providers", icon: <ApiOutlined />, label: "Providers & Models" },
   { key: "/usage", icon: <BarChartOutlined />, label: "Usage" },
@@ -133,6 +136,7 @@ export default function App() {
       <Route path="/login" element={<Login />} />
       <Route element={<RequireAuth />}>
         <Route path="/" element={<Overview />} />
+        <Route path="/live" element={<Live />} />
         <Route path="/tenants" element={<Tenants />} />
         <Route path="/providers" element={<Providers />} />
         <Route path="/usage" element={<Usage />} />

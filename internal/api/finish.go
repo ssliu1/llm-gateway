@@ -10,6 +10,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/ssliu1/llm-gateway/internal/livefeed"
 	"github.com/ssliu1/llm-gateway/internal/tracing"
 	"github.com/ssliu1/llm-gateway/internal/usage"
 )
@@ -41,6 +42,7 @@ func (h *Handler) finish(ctx context.Context, st *reqState) {
 	if st.reachedUp {
 		h.recordUsage(st, prompt, completed)
 	}
+	h.publishLive(st, prompt, completed)
 }
 
 // annotateSpan puts the outcome on the request span.
@@ -79,6 +81,8 @@ func (h *Handler) settleBalance(ctx context.Context, st *reqState, prompt, compl
 		cost = st.price.Cost(prompt, completed)
 	}
 	_, span := tracing.Tracer().Start(trace.ContextWithSpan(ctx, st.span), "billing.settle", trace.WithAttributes(attribute.Int64("cost_micros", cost)))
+	t0 := time.Now()
+	defer func() { st.mark("billing.settle", t0) }()
 	var err error
 	if cost == 0 {
 		err = h.Billing.Release(ctx, st.key.OrgID, st.id)
@@ -133,12 +137,9 @@ func (h *Handler) completeIdempotency(ctx context.Context, st *reqState) {
 // recordUsage updates the Prometheus metrics and queues the usage event.
 func (h *Handler) recordUsage(st *reqState, prompt, completed int) {
 	latency := time.Since(st.start)
-	provName, provID := "none", int64(0)
+	provName, provID := providerLabel(st), int64(0)
 	if st.provider != nil {
-		provName, provID = st.provider.Name, st.provider.ID
-	}
-	if st.cached {
-		provName = "cache"
+		provID = st.provider.ID
 	}
 	h.Metrics.Requests.WithLabelValues(st.alias, provName, strconv.Itoa(st.status)).Inc()
 	h.Metrics.Duration.WithLabelValues(st.alias).Observe(latency.Seconds())
@@ -153,4 +154,32 @@ func (h *Handler) recordUsage(st *reqState, prompt, completed int) {
 		PromptTokens: prompt, CompletionTokens: completed, CostMicros: st.cost, Cached: st.cached,
 		LatencyMs: int(latency.Milliseconds()), TTFTMs: int(st.ttft.Milliseconds()), Status: st.status,
 	})
+}
+
+// providerLabel names where the answer came from: the provider, "cache", or "none" when no provider was reached.
+func providerLabel(st *reqState) string {
+	switch {
+	case st.cached:
+		return "cache"
+	case st.provider != nil:
+		return st.provider.Name
+	}
+	return "none"
+}
+
+// publishLive adds the finished request to the in-memory feed behind the console's Live Traffic page.
+func (h *Handler) publishLive(st *reqState, prompt, completed int) {
+	if h.Live == nil {
+		return
+	}
+	e := livefeed.Event{
+		Time: time.Now(), RequestID: st.id, KeyID: st.key.ID, KeyPrefix: st.key.Prefix, OrgID: st.key.OrgID,
+		Model: st.alias, Provider: providerLabel(st), UpstreamModel: st.upModel, Status: st.status, ErrorCode: st.errCode,
+		Cached: st.cached, Stream: st.stream, LatencyMs: int(time.Since(st.start).Milliseconds()), TTFTMs: int(st.ttft.Milliseconds()),
+		PromptTokens: prompt, CompletionTokens: completed, CostMicros: st.cost, Stages: st.stages,
+	}
+	if sc := st.span.SpanContext(); sc.IsValid() {
+		e.TraceID = sc.TraceID().String()
+	}
+	h.Live.Publish(e)
 }

@@ -7,6 +7,7 @@ import dayjs, { type Dayjs } from "dayjs";
 import { downloadCsv, get, type Org, type Page, type SummaryRow, type UsageEvent } from "../api";
 import { money, ms, num } from "../format";
 import PageTitle from "../components/PageTitle";
+import RequestDrawer from "../components/RequestDrawer";
 
 const GROUPS = [
   { value: "day", label: "By day" },
@@ -131,6 +132,7 @@ function Summary({ filters }: { filters: Filters }) {
 function Events({ filters }: { filters: Filters }) {
   const [result, setResult] = useState("");
   const [page, setPage] = useState(1);
+  const [detail, setDetail] = useState<string | null>(null);
   const pageSize = 20;
   const q = filterQuery(filters);
   if (result) q.set("result", result);
@@ -204,10 +206,15 @@ function Events({ filters }: { filters: Filters }) {
           {
             title: "Request ID",
             dataIndex: "request_id",
-            render: (v: string) => <span className="mono muted">{v}</span>,
+            render: (v: string) => (
+              <a className="mono" onClick={() => setDetail(v)}>
+                {v}
+              </a>
+            ),
           },
         ]}
       />
+      <RequestDrawer requestId={detail} onClose={() => setDetail(null)} />
     </>
   );
 }

@@ -68,7 +68,69 @@ export async function downloadCsv(path: string, filename: string) {
   URL.revokeObjectURL(url);
 }
 
+// Reads a Server-Sent Events stream with fetch (EventSource cannot send the Authorization header).
+// onData receives the JSON payload of every "data:" line. It resolves when the stream ends and rejects on errors;
+// aborting the signal ends it quietly.
+export async function streamEvents<T>(path: string, onData: (v: T) => void, signal: AbortSignal) {
+  const resp = await fetch(`/admin/api${path}`, { headers: { Authorization: `Bearer ${session.token()}` }, signal });
+  if (resp.status === 401) {
+    session.clear();
+    onUnauthorized();
+  }
+  if (!resp.ok || !resp.body) throw new ApiError(resp.status, resp.statusText || "stream failed");
+  const reader = resp.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buf = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    buf += value;
+    let end: number;
+    while ((end = buf.indexOf("\n\n")) >= 0) {
+      const block = buf.slice(0, end);
+      buf = buf.slice(end + 2);
+      const data = block
+        .split("\n")
+        .filter((l) => l.startsWith("data: "))
+        .map((l) => l.slice(6))
+        .join("\n");
+      if (data) onData(JSON.parse(data) as T);
+    }
+  }
+}
+
 // ---- response types (mirror internal/admin) ----
+
+export interface LiveStage {
+  name: string;
+  start_ms: number;
+  dur_ms: number;
+}
+export interface LiveEvent {
+  seq: number;
+  time: string;
+  request_id: string;
+  trace_id?: string;
+  key_id: number;
+  key_prefix: string;
+  org_id: number;
+  model: string;
+  provider: string;
+  upstream_model?: string;
+  status: number;
+  error_code?: string;
+  cached: boolean;
+  stream: boolean;
+  latency_ms: number;
+  ttft_ms: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  cost_micros: number;
+  stages: LiveStage[] | null;
+}
+export interface Meta {
+  live: boolean;
+  jaeger_url: string;
+}
 
 export interface Org {
   id: number;
