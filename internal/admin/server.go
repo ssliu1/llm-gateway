@@ -40,6 +40,8 @@ type Server struct {
 	Health    HealthSource         // optional: shows probe results on the providers page
 	Live      *livefeed.Feed       // optional: in-memory feed behind the Live Traffic page
 	JaegerURL string               // optional: base URL of the Jaeger UI, used for trace links in the console
+	// ChaosEnabled turns on the fault-injection endpoints. Meant for development and demos only.
+	ChaosEnabled bool
 
 	lastRollup atomic.Int64 // unix nanos of the last on-demand rollup refresh
 }
@@ -73,6 +75,9 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /admin/api/live/recent", s.authed(s.liveRecent))
 	mux.HandleFunc("GET /admin/api/live/stream", s.authed(s.liveStream))
 	mux.HandleFunc("GET /admin/api/live/requests/{id}", s.authed(s.liveRequest))
+	mux.HandleFunc("GET /admin/api/topology", s.authed(s.topology))
+	mux.HandleFunc("GET /admin/api/chaos", s.authed(s.chaosList))
+	mux.HandleFunc("POST /admin/api/chaos/faults", s.authed(s.chaosInject))
 	mux.HandleFunc("GET /admin/api/overview", s.authed(s.overview))
 	mux.HandleFunc("GET /admin/api/usage/summary", s.authed(s.usageSummary))
 	mux.HandleFunc("GET /admin/api/usage/events", s.authed(s.usageEvents))

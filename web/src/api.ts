@@ -130,6 +130,33 @@ export interface LiveEvent {
 export interface Meta {
   live: boolean;
   jaeger_url: string;
+  chaos: boolean;
+}
+export interface TopologyProvider extends Provider {
+  requests_60s: number;
+  errors_60s: number;
+  rps_5s: number;
+  errors_5s: number;
+}
+export interface Topology {
+  providers: TopologyProvider[];
+  cache: { requests_60s: number; rps_5s: number };
+  gateway: { requests_60s: number; errors_60s: number; rps_5s: number };
+}
+export interface Faults {
+  first_token_delay_ms: number;
+  tokens_per_sec: number;
+  error_rate: number;
+  error_status: number;
+  down: boolean;
+  hang: boolean;
+  break_stream_after: number;
+}
+export interface ChaosTarget {
+  base_url: string;
+  providers: string[];
+  reachable: boolean;
+  faults: Faults | null;
 }
 
 export interface Org {

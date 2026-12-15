@@ -5,6 +5,8 @@ import {
   ApiOutlined,
   AuditOutlined,
   BarChartOutlined,
+  ClusterOutlined,
+  ExperimentOutlined,
   DashboardOutlined,
   LogoutOutlined,
   MoonOutlined,
@@ -20,6 +22,8 @@ import { useTheme } from "./useTheme";
 
 // Pages are loaded on demand so the first screen (login) does not download the charting and table code.
 const Live = lazy(() => import("./pages/Live"));
+const Topology = lazy(() => import("./pages/Topology"));
+const Chaos = lazy(() => import("./pages/Chaos"));
 const Overview = lazy(() => import("./pages/Overview"));
 const Tenants = lazy(() => import("./pages/Tenants"));
 const Providers = lazy(() => import("./pages/Providers"));
@@ -31,6 +35,8 @@ const { Sider, Header, Content } = Layout;
 const menuItems = [
   { key: "/", icon: <DashboardOutlined />, label: "Overview" },
   { key: "/live", icon: <ThunderboltOutlined />, label: "Live Traffic" },
+  { key: "/topology", icon: <ClusterOutlined />, label: "Topology" },
+  { key: "/chaos", icon: <ExperimentOutlined />, label: "Chaos" },
   { key: "/tenants", icon: <TeamOutlined />, label: "Organizations & Keys" },
   { key: "/providers", icon: <ApiOutlined />, label: "Providers & Models" },
   { key: "/usage", icon: <BarChartOutlined />, label: "Usage" },
@@ -137,6 +143,8 @@ export default function App() {
       <Route element={<RequireAuth />}>
         <Route path="/" element={<Overview />} />
         <Route path="/live" element={<Live />} />
+        <Route path="/topology" element={<Topology />} />
+        <Route path="/chaos" element={<Chaos />} />
         <Route path="/tenants" element={<Tenants />} />
         <Route path="/providers" element={<Providers />} />
         <Route path="/usage" element={<Usage />} />

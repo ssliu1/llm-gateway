@@ -1,0 +1,18 @@
+# Demo overlay: a second mock provider as failover target, the chaos panel switched on, and faster failure detection.
+# Used by `make demo`; never combine it with a production configuration.
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.demo.yml up --build -d
+services:
+  mockprovider-b:
+    build:
+      context: ..
+      args: { TARGET: mockprovider }
+    command: ["-addr", ":9000"]
+
+  gateway:
+    environment:
+      MOCK_BASE_URL_B: http://mockprovider-b:9000
+      CHAOS_ENABLED: "true"
+      HEALTH_INTERVAL_SEC: "2"
+      UPSTREAM_HEADER_TIMEOUT_SEC: "8"
+    depends_on:
+      mockprovider-b: { condition: service_started }

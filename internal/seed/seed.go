@@ -16,6 +16,7 @@ import (
 type Options struct {
 	APIKey        string // plaintext key; if empty no key is created
 	MockBaseURL   string // mock provider address
+	MockBaseURLB  string // optional second mock provider, added as a lower-priority backup for chat-default (failover demos)
 	RPM, TPM      int
 	BalanceMicros int64 // initial balance credited to the demo org (once)
 }
@@ -33,6 +34,11 @@ func Run(ctx context.Context, db *sql.DB, o Options) error {
 	}
 	if o.MockBaseURL != "" {
 		if err := seedMockCatalog(ctx, db, o.MockBaseURL); err != nil {
+			return err
+		}
+	}
+	if o.MockBaseURL != "" && o.MockBaseURLB != "" {
+		if err := seedBackupProvider(ctx, db, o.MockBaseURLB); err != nil {
 			return err
 		}
 	}
@@ -123,6 +129,26 @@ func seedPrices(ctx context.Context, db *sql.DB) error {
 		SELECT p.id, 'claude-mock-1', 3000000, 15000000 FROM providers p
 		WHERE p.name = 'mock-claude' AND NOT EXISTS (SELECT 1 FROM prices x WHERE x.provider_id = p.id)`); err != nil {
 		return fmt.Errorf("seed claude price: %w", err)
+	}
+	return nil
+}
+
+// seedBackupProvider adds a second mock provider as the priority-1 backup of chat-default, with the same price as
+// the primary, so an outage of the primary visibly moves traffic to the backup.
+func seedBackupProvider(ctx context.Context, db *sql.DB, baseURL string) error {
+	if _, err := db.ExecContext(ctx, "INSERT IGNORE INTO providers (name, kind, base_url) VALUES ('mock-b', 'mock', ?)", baseURL); err != nil {
+		return fmt.Errorf("seed provider mock-b: %w", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO model_routes (model_id, provider_id, upstream_model, priority, weight)
+		SELECT m.id, p.id, 'mock-chat', 1, 1 FROM models m, providers p
+		WHERE m.alias = 'chat-default' AND p.name = 'mock-b'
+		  AND NOT EXISTS (SELECT 1 FROM model_routes r WHERE r.model_id = m.id AND r.provider_id = p.id)`); err != nil {
+		return fmt.Errorf("seed route of mock-b: %w", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO prices (provider_id, upstream_model, input_per_mtok_micros, output_per_mtok_micros)
+		SELECT b.id, 'mock-chat', 500000, 1500000 FROM providers b
+		WHERE b.name = 'mock-b' AND NOT EXISTS (SELECT 1 FROM prices x WHERE x.provider_id = b.id)`); err != nil {
+		return fmt.Errorf("seed price of mock-b: %w", err)
 	}
 	return nil
 }
