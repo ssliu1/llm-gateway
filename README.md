@@ -11,9 +11,29 @@ curl localhost:8080/v1/chat/completions \
   -d '{"model":"chat-default","messages":[{"role":"user","content":"hi"}]}'
 ```
 
-The compose file starts MySQL, Redis, the mock provider (`cmd/mockprovider`), the gateway and Prometheus (`localhost:9090`).
+The compose file starts MySQL, Redis, the mock provider (`cmd/mockprovider`), the gateway, Prometheus (`localhost:9090`),
+the admin console (`localhost:3000`), an OpenTelemetry collector and Jaeger (`localhost:16686`).
+Open the console at <http://localhost:3000> and sign in with `ADMIN_USERNAME` / `ADMIN_PASSWORD` (compose defaults are for local use only; see `.env.example`).
 `SEED_DEV=true` seeds a demo org/project, the key from `SEED_API_KEY`, a mock provider and the `chat-default` alias.
 Tests and load tests only ever use the mock provider, never a paid API.
+
+## Admin console
+
+A React + TypeScript + Vite single page app (Ant Design, Recharts, TanStack Query) in [`web/`](web/). It is built into a static bundle and
+served by nginx, which also proxies `/admin/api` to the gateway.
+
+![Overview](docs/screenshots/overview.png)
+
+Screenshots go in [`docs/screenshots/`](docs/screenshots/README.md) (the list of expected file names and what each should show is there).
+
+Pages: Overview (requests, error rate, latency, spend), Organizations & Keys (balances, top-ups, projects, API keys with limits),
+Providers & Models (credentials, health, routing, prices), Usage (summary, request details, CSV export), Audit Log.
+
+Local frontend development with hot reload (needs Node 22+; the gateway must be running on `localhost:8080`):
+
+```bash
+cd web && npm install && npm run dev      # http://localhost:5173
+```
 
 ## Development
 
@@ -54,3 +74,23 @@ How to verify: `docker compose -f deploy/docker-compose.yml up --build`, call `/
 - The dev seed also creates `mock-claude` (kind `anthropic`) and the alias `claude-default`.
 
 How to verify: `docker compose -f deploy/docker-compose.yml up --build`, then call `claude-default` with the seed key (OpenAI request in, Anthropic upstream, OpenAI response out), repeat a `temperature: 0` chat call to see `X-Cache: HIT`, look at `/metrics` for `gw_provider_up`, then `go test -race ./...`.
+
+### v0.4 - operations
+- **Admin API** under `/admin/api` (same process and port, separate JWT auth with bcrypt-hashed admin passwords): organizations, projects, balance top-up and ledger, API keys (the plaintext key is shown once at creation), providers, models and routes, prices, usage summaries and CSV export, overview, audit log. Config-changing calls bump the config version, so every gateway instance reloads within seconds.
+- **Audit log**: every admin mutation records who, what, and the before/after state (never secrets).
+- **Provider credentials encrypted at rest** with AES-256-GCM (`MASTER_KEY`, base64 of 32 bytes). Legacy plaintext rows are migrated on startup. Credentials are decrypted only into the in-memory config snapshot and are never returned by the API.
+- **Hourly usage rollup** (`usage_hourly`): recomputed idempotently every minute, backfilled at startup; usage details are purged after 90 days while the rollup keeps history.
+- **OpenTelemetry tracing**: enabled by `OTEL_EXPORTER_OTLP_ENDPOINT`. A span per pipeline stage (rate limit, cache, balance, each upstream attempt, settlement), W3C `traceparent` accepted from callers and forwarded upstream, `X-Trace-Id` response header, `trace_id` in logs. Compose ships a collector and Jaeger.
+- **Console**: see above.
+
+New environment variables: `MASTER_KEY` (required), `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `ADMIN_JWT_SECRET` (the admin API is disabled unless password and secret are set), `OTEL_EXPORTER_OTLP_ENDPOINT` (optional).
+
+How to run and verify:
+
+```bash
+go build ./... && go vet ./... && go test -race ./...
+docker compose -f deploy/docker-compose.yml up --build
+# send a few requests (see Quick start), then:
+#   console: http://localhost:3000        traces: http://localhost:16686 (service "llm-gateway")
+curl -s localhost:3000/admin/api/login -d '{"username":"admin","password":"admin123"}'   # dev defaults
+```
