@@ -44,6 +44,8 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci
+      - name: Lint and check formatting
+        run: npm run lint && npm run format:check
       - name: Type-check and build the console
         run: npm run build
 

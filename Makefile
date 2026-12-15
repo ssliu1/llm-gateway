@@ -18,7 +18,7 @@ lint: ## Run golangci-lint in Docker (same as CI)
 	docker run --rm -v "$(CURDIR)":/app -w /app golangci/golangci-lint:latest golangci-lint run ./...
 
 web: ## Type-check and build the console in Docker
-	docker run --rm -v "$(CURDIR)/web":/app -w /app node:22-alpine sh -c "npm ci --no-audit --no-fund && npm run lint && npm run build"
+	docker run --rm -v "$(CURDIR)/web":/app -w /app node:22-alpine sh -c "npm ci --no-audit --no-fund && npm run lint && npm run format:check && npm run build"
 
 up: ## Start the whole stack (gateway, console, MySQL, Redis, mock provider, Prometheus, Jaeger)
 	$(COMPOSE) up --build -d

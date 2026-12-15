@@ -16,7 +16,11 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
     <ConfigProvider
       theme={{
         algorithm: theme.defaultAlgorithm,
-        token: { colorPrimary: "#4f46e5", borderRadius: 8, fontFamily: "Inter, -apple-system, 'Segoe UI', Roboto, sans-serif" },
+        token: {
+          colorPrimary: "#4f46e5",
+          borderRadius: 8,
+          fontFamily: "Inter, -apple-system, 'Segoe UI', Roboto, sans-serif",
+        },
         components: { Layout: { siderBg: "#ffffff", headerBg: "#ffffff" }, Menu: { itemBorderRadius: 8 } },
       }}
     >

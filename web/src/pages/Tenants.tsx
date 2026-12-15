@@ -1,6 +1,22 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Alert, Button, Drawer, Form, Input, InputNumber, Modal, Select, Space, Switch, Table, Tabs, Tag, Typography, App } from "antd";
+import {
+  Alert,
+  Button,
+  Drawer,
+  Form,
+  Input,
+  InputNumber,
+  Modal,
+  Select,
+  Space,
+  Switch,
+  Table,
+  Tabs,
+  Tag,
+  Typography,
+  App,
+} from "antd";
 import { CopyOutlined, PlusOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { get, patch, post, type ApiKey, type Org, type Project, type Txn } from "../api";
@@ -25,12 +41,19 @@ function Orgs() {
     invalidate: [["orgs"]],
     onDone: () => setCreating(false),
   });
-  const top = useAction((v: { id: number; dollars: number }) => post(`/orgs/${v.id}/topup`, { amount_micros: toMicros(v.dollars) }), {
-    success: "Balance topped up",
-    invalidate: [["orgs"], ["txns"]],
-    onDone: () => setTopUp(null),
+  const top = useAction(
+    (v: { id: number; dollars: number }) => post(`/orgs/${v.id}/topup`, { amount_micros: toMicros(v.dollars) }),
+    {
+      success: "Balance topped up",
+      invalidate: [["orgs"], ["txns"]],
+      onDone: () => setTopUp(null),
+    },
+  );
+  const txns = useQuery({
+    queryKey: ["txns", txnsOf?.id],
+    enabled: !!txnsOf,
+    queryFn: () => get<Txn[]>(`/orgs/${txnsOf!.id}/txns?limit=100`),
   });
-  const txns = useQuery({ queryKey: ["txns", txnsOf?.id], enabled: !!txnsOf, queryFn: () => get<Txn[]>(`/orgs/${txnsOf!.id}/txns?limit=100`) });
 
   return (
     <>
@@ -48,7 +71,12 @@ function Orgs() {
           { title: "Name", dataIndex: "name", render: (v) => <b>{v}</b> },
           { title: "Projects", dataIndex: "projects", width: 100 },
           { title: "Balance", dataIndex: "balance_micros", align: "right", render: (v: number) => money(v) },
-          { title: "Reserved", dataIndex: "frozen_micros", align: "right", render: (v: number) => <span className="muted">{money(v)}</span> },
+          {
+            title: "Reserved",
+            dataIndex: "frozen_micros",
+            align: "right",
+            render: (v: number) => <span className="muted">{money(v)}</span>,
+          },
           { title: "Created", dataIndex: "created_at", render: when },
           {
             title: "",
@@ -67,7 +95,14 @@ function Orgs() {
         ]}
       />
 
-      <Modal title="New organization" open={creating} onCancel={() => setCreating(false)} onOk={() => createForm.submit()} confirmLoading={create.isPending} destroyOnHidden>
+      <Modal
+        title="New organization"
+        open={creating}
+        onCancel={() => setCreating(false)}
+        onOk={() => createForm.submit()}
+        confirmLoading={create.isPending}
+        destroyOnHidden
+      >
         <Form form={createForm} layout="vertical" onFinish={(v) => create.mutate(v)} preserve={false}>
           <Form.Item name="name" label="Name" rules={[{ required: true }]}>
             <Input autoFocus />
@@ -75,15 +110,32 @@ function Orgs() {
         </Form>
       </Modal>
 
-      <Modal title={`Top up ${topUp?.name ?? ""}`} open={!!topUp} onCancel={() => setTopUp(null)} onOk={() => topUpForm.submit()} confirmLoading={top.isPending} destroyOnHidden>
-        <Form form={topUpForm} layout="vertical" onFinish={(v) => top.mutate({ id: topUp!.id, dollars: v.dollars })} preserve={false}>
+      <Modal
+        title={`Top up ${topUp?.name ?? ""}`}
+        open={!!topUp}
+        onCancel={() => setTopUp(null)}
+        onOk={() => topUpForm.submit()}
+        confirmLoading={top.isPending}
+        destroyOnHidden
+      >
+        <Form
+          form={topUpForm}
+          layout="vertical"
+          onFinish={(v) => top.mutate({ id: topUp!.id, dollars: v.dollars })}
+          preserve={false}
+        >
           <Form.Item name="dollars" label="Amount ($)" rules={[{ required: true, type: "number", min: 0.000001 }]}>
             <InputNumber style={{ width: "100%" }} min={0} step={10} autoFocus />
           </Form.Item>
         </Form>
       </Modal>
 
-      <Drawer title={`Balance ledger · ${txnsOf?.name ?? ""}`} width={640} open={!!txnsOf} onClose={() => setTxnsOf(null)}>
+      <Drawer
+        title={`Balance ledger · ${txnsOf?.name ?? ""}`}
+        width={640}
+        open={!!txnsOf}
+        onClose={() => setTxnsOf(null)}
+      >
         <Table
           rowKey="id"
           size="small"
@@ -92,9 +144,20 @@ function Orgs() {
           pagination={{ pageSize: 15, hideOnSinglePage: true }}
           columns={[
             { title: "Time", dataIndex: "created_at", render: when, width: 150 },
-            { title: "Type", dataIndex: "type", width: 90, render: (v: string) => <Tag color={{ topup: "green", settle: "blue", freeze: "gold", release: "default" }[v]}>{v}</Tag> },
+            {
+              title: "Type",
+              dataIndex: "type",
+              width: 90,
+              render: (v: string) => (
+                <Tag color={{ topup: "green", settle: "blue", freeze: "gold", release: "default" }[v]}>{v}</Tag>
+              ),
+            },
             { title: "Amount", dataIndex: "amount_micros", align: "right", render: (v: number) => money(v) },
-            { title: "Request / reference", dataIndex: "request_id", render: (v: string) => <span className="mono">{v}</span> },
+            {
+              title: "Request / reference",
+              dataIndex: "request_id",
+              render: (v: string) => <span className="mono">{v}</span>,
+            },
           ]}
         />
       </Drawer>
@@ -133,10 +196,20 @@ function Projects() {
           { title: "API keys", dataIndex: "keys", width: 110 },
         ]}
       />
-      <Modal title="New project" open={open} onCancel={() => setOpen(false)} onOk={() => form.submit()} confirmLoading={create.isPending} destroyOnHidden>
+      <Modal
+        title="New project"
+        open={open}
+        onCancel={() => setOpen(false)}
+        onOk={() => form.submit()}
+        confirmLoading={create.isPending}
+        destroyOnHidden
+      >
         <Form form={form} layout="vertical" onFinish={(v) => create.mutate(v)} preserve={false}>
           <Form.Item name="org_id" label="Organization" rules={[{ required: true }]}>
-            <Select options={(orgs.data ?? []).map((o) => ({ value: o.id, label: o.name }))} placeholder="Select an organization" />
+            <Select
+              options={(orgs.data ?? []).map((o) => ({ value: o.id, label: o.name }))}
+              placeholder="Select an organization"
+            />
           </Form.Item>
           <Form.Item name="name" label="Name" rules={[{ required: true }]}>
             <Input />
@@ -228,24 +301,53 @@ function Keys() {
         pagination={{ pageSize: 15, hideOnSinglePage: true }}
         columns={[
           { title: "Key", dataIndex: "prefix", render: (v: string) => <span className="mono">{v}…</span> },
-          { title: "Project", render: (_, k) => <>{k.project_name} <span className="muted">· {k.org_name}</span></> },
+          {
+            title: "Project",
+            render: (_, k) => (
+              <>
+                {k.project_name} <span className="muted">· {k.org_name}</span>
+              </>
+            ),
+          },
           { title: "RPM", dataIndex: "rpm", render: (v: number) => limitText(v) },
           { title: "TPM", dataIndex: "tpm", render: (v: number) => limitText(v) },
           { title: "Concurrency", dataIndex: "max_concurrency", render: (v: number) => limitText(v) },
-          { title: "Daily budget", dataIndex: "daily_budget_micros", render: (v: number) => (v === 0 ? <span className="muted">none</span> : money(v)) },
-          { title: "Monthly budget", dataIndex: "monthly_budget_micros", render: (v: number) => (v === 0 ? <span className="muted">none</span> : money(v)) },
+          {
+            title: "Daily budget",
+            dataIndex: "daily_budget_micros",
+            render: (v: number) => (v === 0 ? <span className="muted">none</span> : money(v)),
+          },
+          {
+            title: "Monthly budget",
+            dataIndex: "monthly_budget_micros",
+            render: (v: number) => (v === 0 ? <span className="muted">none</span> : money(v)),
+          },
           {
             title: "Models",
             dataIndex: "model_allowlist",
-            render: (v: string[]) => (v.length === 0 ? <span className="muted">all</span> : v.map((m) => <Tag key={m}>{m}</Tag>)),
+            render: (v: string[]) =>
+              v.length === 0 ? <span className="muted">all</span> : v.map((m) => <Tag key={m}>{m}</Tag>),
           },
           { title: "Created", dataIndex: "created_at", render: when },
           {
             title: "Enabled",
             dataIndex: "disabled",
-            render: (disabled: boolean, k) => <Switch checked={!disabled} loading={toggle.isPending} onChange={(on) => toggle.mutate({ id: k.id, disabled: !on })} />,
+            render: (disabled: boolean, k) => (
+              <Switch
+                checked={!disabled}
+                loading={toggle.isPending}
+                onChange={(on) => toggle.mutate({ id: k.id, disabled: !on })}
+              />
+            ),
           },
-          { title: "", render: (_, k) => <Button size="small" onClick={() => openEditor(k)}>Edit</Button> },
+          {
+            title: "",
+            render: (_, k) => (
+              <Button size="small" onClick={() => openEditor(k)}>
+                Edit
+              </Button>
+            ),
+          },
         ]}
       />
 
@@ -267,13 +369,23 @@ function Keys() {
             </Form.Item>
           )}
           <Space size="middle" style={{ display: "flex" }}>
-            <Form.Item name="rpm" label="Requests / min"><InputNumber min={0} placeholder="0 = unlimited" style={{ width: 150 }} /></Form.Item>
-            <Form.Item name="tpm" label="Tokens / min"><InputNumber min={0} placeholder="0 = unlimited" style={{ width: 150 }} /></Form.Item>
-            <Form.Item name="max_concurrency" label="Concurrency"><InputNumber min={0} placeholder="0 = unlimited" style={{ width: 150 }} /></Form.Item>
+            <Form.Item name="rpm" label="Requests / min">
+              <InputNumber min={0} placeholder="0 = unlimited" style={{ width: 150 }} />
+            </Form.Item>
+            <Form.Item name="tpm" label="Tokens / min">
+              <InputNumber min={0} placeholder="0 = unlimited" style={{ width: 150 }} />
+            </Form.Item>
+            <Form.Item name="max_concurrency" label="Concurrency">
+              <InputNumber min={0} placeholder="0 = unlimited" style={{ width: 150 }} />
+            </Form.Item>
           </Space>
           <Space size="middle" style={{ display: "flex" }}>
-            <Form.Item name="daily_dollars" label="Daily budget ($)"><InputNumber min={0} placeholder="0 = none" style={{ width: 200 }} /></Form.Item>
-            <Form.Item name="monthly_dollars" label="Monthly budget ($)"><InputNumber min={0} placeholder="0 = none" style={{ width: 200 }} /></Form.Item>
+            <Form.Item name="daily_dollars" label="Daily budget ($)">
+              <InputNumber min={0} placeholder="0 = none" style={{ width: 200 }} />
+            </Form.Item>
+            <Form.Item name="monthly_dollars" label="Monthly budget ($)">
+              <InputNumber min={0} placeholder="0 = none" style={{ width: 200 }} />
+            </Form.Item>
           </Space>
           <Form.Item name="model_allowlist" label="Allowed models" extra="Leave empty to allow every model.">
             <Select mode="tags" tokenSeparators={[","]} placeholder="e.g. chat-default" />
@@ -281,9 +393,27 @@ function Keys() {
         </Form>
       </Modal>
 
-      <Modal title="API key created" open={!!secret} onCancel={() => setSecret("")} footer={<Button type="primary" onClick={() => setSecret("")}>Done</Button>}>
-        <Alert type="warning" showIcon message="Copy this key now. It is shown only once and cannot be retrieved later." style={{ marginBottom: 16 }} />
-        <Typography.Paragraph copyable={{ icon: <CopyOutlined />, text: secret }} className="mono" style={{ background: "#f7f8fc", padding: 12, borderRadius: 8, wordBreak: "break-all" }}>
+      <Modal
+        title="API key created"
+        open={!!secret}
+        onCancel={() => setSecret("")}
+        footer={
+          <Button type="primary" onClick={() => setSecret("")}>
+            Done
+          </Button>
+        }
+      >
+        <Alert
+          type="warning"
+          showIcon
+          message="Copy this key now. It is shown only once and cannot be retrieved later."
+          style={{ marginBottom: 16 }}
+        />
+        <Typography.Paragraph
+          copyable={{ icon: <CopyOutlined />, text: secret }}
+          className="mono"
+          style={{ background: "#f7f8fc", padding: 12, borderRadius: 8, wordBreak: "break-all" }}
+        >
           {secret}
         </Typography.Paragraph>
       </Modal>

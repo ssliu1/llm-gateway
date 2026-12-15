@@ -40,14 +40,22 @@ function Summary({ filters }: { filters: Filters }) {
   const [groupBy, setGroupBy] = useState("day");
   const q = filterQuery(filters);
   q.set("group_by", groupBy);
-  const { data, isLoading } = useQuery({ queryKey: ["usage-summary", q.toString()], queryFn: () => get<SummaryRow[]>(`/usage/summary?${q}`) });
+  const { data, isLoading } = useQuery({
+    queryKey: ["usage-summary", q.toString()],
+    queryFn: () => get<SummaryRow[]>(`/usage/summary?${q}`),
+  });
   const chart = (data ?? []).map((r) => ({ label: r.label, requests: r.requests, cost: r.cost_micros / 1_000_000 }));
 
   return (
     <>
       <Space style={{ marginBottom: 12, width: "100%", justifyContent: "space-between" }}>
         <Select value={groupBy} onChange={setGroupBy} options={GROUPS} style={{ width: 180 }} />
-        <Button icon={<DownloadOutlined />} onClick={() => downloadCsv(`/usage/export.csv?${q}`, `usage-${groupBy}.csv`).catch((e: Error) => message.error(e.message))}>
+        <Button
+          icon={<DownloadOutlined />}
+          onClick={() =>
+            downloadCsv(`/usage/export.csv?${q}`, `usage-${groupBy}.csv`).catch((e: Error) => message.error(e.message))
+          }
+        >
           Export CSV
         </Button>
       </Space>
@@ -78,12 +86,24 @@ function Summary({ filters }: { filters: Filters }) {
           return (
             <Table.Summary.Row style={{ fontWeight: 600 }}>
               <Table.Summary.Cell index={0}>Total</Table.Summary.Cell>
-              <Table.Summary.Cell index={1} align="right">{num(sum((r) => r.requests))}</Table.Summary.Cell>
-              <Table.Summary.Cell index={2} align="right">{num(sum((r) => r.cached_requests))}</Table.Summary.Cell>
-              <Table.Summary.Cell index={3} align="right">{num(sum((r) => r.errors))}</Table.Summary.Cell>
-              <Table.Summary.Cell index={4} align="right">{num(sum((r) => r.tokens_in))}</Table.Summary.Cell>
-              <Table.Summary.Cell index={5} align="right">{num(sum((r) => r.tokens_out))}</Table.Summary.Cell>
-              <Table.Summary.Cell index={6} align="right">{money(sum((r) => r.cost_micros))}</Table.Summary.Cell>
+              <Table.Summary.Cell index={1} align="right">
+                {num(sum((r) => r.requests))}
+              </Table.Summary.Cell>
+              <Table.Summary.Cell index={2} align="right">
+                {num(sum((r) => r.cached_requests))}
+              </Table.Summary.Cell>
+              <Table.Summary.Cell index={3} align="right">
+                {num(sum((r) => r.errors))}
+              </Table.Summary.Cell>
+              <Table.Summary.Cell index={4} align="right">
+                {num(sum((r) => r.tokens_in))}
+              </Table.Summary.Cell>
+              <Table.Summary.Cell index={5} align="right">
+                {num(sum((r) => r.tokens_out))}
+              </Table.Summary.Cell>
+              <Table.Summary.Cell index={6} align="right">
+                {money(sum((r) => r.cost_micros))}
+              </Table.Summary.Cell>
               <Table.Summary.Cell index={7} />
             </Table.Summary.Row>
           );
@@ -92,7 +112,12 @@ function Summary({ filters }: { filters: Filters }) {
           { title: "Group", dataIndex: "label" },
           { title: "Requests", dataIndex: "requests", align: "right", render: num },
           { title: "Cached", dataIndex: "cached_requests", align: "right", render: num },
-          { title: "Errors", dataIndex: "errors", align: "right", render: (v: number) => (v > 0 ? <span style={{ color: "#ef4444" }}>{num(v)}</span> : 0) },
+          {
+            title: "Errors",
+            dataIndex: "errors",
+            align: "right",
+            render: (v: number) => (v > 0 ? <span style={{ color: "#ef4444" }}>{num(v)}</span> : 0),
+          },
           { title: "Input tokens", dataIndex: "tokens_in", align: "right", render: num },
           { title: "Output tokens", dataIndex: "tokens_out", align: "right", render: num },
           { title: "Cost", dataIndex: "cost_micros", align: "right", render: (v: number) => money(v) },
@@ -111,13 +136,19 @@ function Events({ filters }: { filters: Filters }) {
   if (result) q.set("result", result);
   q.set("limit", String(pageSize));
   q.set("offset", String((page - 1) * pageSize));
-  const { data, isLoading } = useQuery({ queryKey: ["usage-events", q.toString()], queryFn: () => get<Page<UsageEvent>>(`/usage/events?${q}`) });
+  const { data, isLoading } = useQuery({
+    queryKey: ["usage-events", q.toString()],
+    queryFn: () => get<Page<UsageEvent>>(`/usage/events?${q}`),
+  });
 
   return (
     <>
       <Select
         value={result}
-        onChange={(v) => { setResult(v); setPage(1); }}
+        onChange={(v) => {
+          setResult(v);
+          setPage(1);
+        }}
         style={{ width: 180, marginBottom: 12 }}
         options={[
           { value: "", label: "All requests" },
@@ -132,18 +163,49 @@ function Events({ filters }: { filters: Filters }) {
         loading={isLoading}
         dataSource={data?.items}
         scroll={{ x: 1100 }}
-        pagination={{ current: page, pageSize, total: data?.total ?? 0, showSizeChanger: false, onChange: setPage, showTotal: (t) => `${num(t)} requests` }}
+        pagination={{
+          current: page,
+          pageSize,
+          total: data?.total ?? 0,
+          showSizeChanger: false,
+          onChange: setPage,
+          showTotal: (t) => `${num(t)} requests`,
+        }}
         columns={[
-          { title: "Time", dataIndex: "created_at", width: 160, render: (v: string) => dayjs(v).format("MM-DD HH:mm:ss") },
-          { title: "Status", dataIndex: "status", width: 90, render: (s: number) => <Tag color={s < 400 ? "green" : s === 499 ? "default" : "red"}>{s === 499 ? "cancelled" : s}</Tag> },
+          {
+            title: "Time",
+            dataIndex: "created_at",
+            width: 160,
+            render: (v: string) => dayjs(v).format("MM-DD HH:mm:ss"),
+          },
+          {
+            title: "Status",
+            dataIndex: "status",
+            width: 90,
+            render: (s: number) => (
+              <Tag color={s < 400 ? "green" : s === 499 ? "default" : "red"}>{s === 499 ? "cancelled" : s}</Tag>
+            ),
+          },
           { title: "Key", dataIndex: "key_prefix", render: (v: string) => <span className="mono">{v}…</span> },
           { title: "Model", dataIndex: "model", render: (v: string) => <span className="mono">{v}</span> },
-          { title: "Provider", dataIndex: "provider", render: (v: string, e) => (e.cached ? <Tag>cache</Tag> : v || <span className="muted">—</span>) },
-          { title: "Tokens in/out", align: "right", render: (_, e) => `${num(e.prompt_tokens)} / ${num(e.completion_tokens)}` },
+          {
+            title: "Provider",
+            dataIndex: "provider",
+            render: (v: string, e) => (e.cached ? <Tag>cache</Tag> : v || <span className="muted">—</span>),
+          },
+          {
+            title: "Tokens in/out",
+            align: "right",
+            render: (_, e) => `${num(e.prompt_tokens)} / ${num(e.completion_tokens)}`,
+          },
           { title: "Cost", dataIndex: "cost_micros", align: "right", render: (v: number) => money(v) },
           { title: "TTFT", dataIndex: "ttft_ms", align: "right", render: (v: number) => (v ? ms(v) : "—") },
           { title: "Latency", dataIndex: "latency_ms", align: "right", render: (v: number) => ms(v) },
-          { title: "Request ID", dataIndex: "request_id", render: (v: string) => <span className="mono muted">{v}</span> },
+          {
+            title: "Request ID",
+            dataIndex: "request_id",
+            render: (v: string) => <span className="mono muted">{v}</span>,
+          },
         ]}
       />
     </>
@@ -177,7 +239,12 @@ export default function Usage() {
             onChange={(v) => setFilters({ ...filters, org_id: v })}
             options={(orgs.data ?? []).map((o) => ({ value: o.id, label: o.name }))}
           />
-          <Input.Search allowClear placeholder="Model alias" style={{ width: 200 }} onSearch={(v) => setFilters({ ...filters, model: v || undefined })} />
+          <Input.Search
+            allowClear
+            placeholder="Model alias"
+            style={{ width: 200 }}
+            onSearch={(v) => setFilters({ ...filters, model: v || undefined })}
+          />
         </Space>
       </Card>
       <Tabs

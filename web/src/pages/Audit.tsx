@@ -18,7 +18,13 @@ const ACTION_GROUPS = [
 
 // Pretty-prints the stored JSON snapshot of an object before/after a change.
 function Json({ title, raw }: { title: string; raw: string | null }) {
-  if (!raw) return <div style={{ flex: 1 }}><div className="muted">{title}</div><span className="muted">—</span></div>;
+  if (!raw)
+    return (
+      <div style={{ flex: 1 }}>
+        <div className="muted">{title}</div>
+        <span className="muted">—</span>
+      </div>
+    );
   let text = raw;
   try {
     text = JSON.stringify(JSON.parse(raw), null, 2);
@@ -27,7 +33,9 @@ function Json({ title, raw }: { title: string; raw: string | null }) {
   }
   return (
     <div style={{ flex: 1, minWidth: 0 }}>
-      <div className="muted" style={{ marginBottom: 4 }}>{title}</div>
+      <div className="muted" style={{ marginBottom: 4 }}>
+        {title}
+      </div>
       <pre className="json">{text}</pre>
     </div>
   );
@@ -39,16 +47,39 @@ export default function Audit() {
   const pageSize = 20;
   const q = new URLSearchParams({ limit: String(pageSize), offset: String((page - 1) * pageSize) });
   if (action) q.set("action", action);
-  const { data, isLoading } = useQuery({ queryKey: ["audit", q.toString()], queryFn: () => get<Page<AuditEntry>>(`/audit?${q}`) });
+  const { data, isLoading } = useQuery({
+    queryKey: ["audit", q.toString()],
+    queryFn: () => get<Page<AuditEntry>>(`/audit?${q}`),
+  });
 
   return (
     <>
-      <PageTitle title="Audit Log" extra={<Select value={action} onChange={(v) => { setAction(v); setPage(1); }} options={ACTION_GROUPS} style={{ width: 220 }} />} />
+      <PageTitle
+        title="Audit Log"
+        extra={
+          <Select
+            value={action}
+            onChange={(v) => {
+              setAction(v);
+              setPage(1);
+            }}
+            options={ACTION_GROUPS}
+            style={{ width: 220 }}
+          />
+        }
+      />
       <Table
         rowKey="id"
         loading={isLoading}
         dataSource={data?.items}
-        pagination={{ current: page, pageSize, total: data?.total ?? 0, showSizeChanger: false, onChange: setPage, showTotal: (t) => `${num(t)} entries` }}
+        pagination={{
+          current: page,
+          pageSize,
+          total: data?.total ?? 0,
+          showSizeChanger: false,
+          onChange: setPage,
+          showTotal: (t) => `${num(t)} entries`,
+        }}
         expandable={{
           rowExpandable: (e) => !!(e.before || e.after),
           expandedRowRender: (e) => (
@@ -59,7 +90,14 @@ export default function Audit() {
           ),
         }}
         columns={[
-          { title: "Time", dataIndex: "created_at", width: 190, render: (v: string) => <span style={{ whiteSpace: "nowrap" }}>{dayjs(v).format("YYYY-MM-DD HH:mm:ss")}</span> },
+          {
+            title: "Time",
+            dataIndex: "created_at",
+            width: 190,
+            render: (v: string) => (
+              <span style={{ whiteSpace: "nowrap" }}>{dayjs(v).format("YYYY-MM-DD HH:mm:ss")}</span>
+            ),
+          },
           { title: "Admin", dataIndex: "admin", width: 120 },
           { title: "Action", dataIndex: "action", render: (v: string) => <Tag color="purple">{v}</Tag> },
           { title: "Target", dataIndex: "target", render: (v: string) => <span className="mono">{v}</span> },

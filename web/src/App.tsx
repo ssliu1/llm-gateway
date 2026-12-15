@@ -34,7 +34,9 @@ const menuItems = [
 function Shell() {
   const location = useLocation();
   const navigate = useNavigate();
-  const selected = menuItems.map((m) => m.key).filter((k) => (k === "/" ? location.pathname === "/" : location.pathname.startsWith(k)));
+  const selected = menuItems
+    .map((m) => m.key)
+    .filter((k) => (k === "/" ? location.pathname === "/" : location.pathname.startsWith(k)));
 
   return (
     <Layout style={{ minHeight: "100vh" }}>
@@ -43,10 +45,24 @@ function Shell() {
           <div className="brand-logo">G</div>
           LLM Gateway
         </div>
-        <Menu mode="inline" selectedKeys={selected} items={menuItems} onClick={(e) => navigate(e.key)} style={{ border: 0, padding: "0 12px" }} />
+        <Menu
+          mode="inline"
+          selectedKeys={selected}
+          items={menuItems}
+          onClick={(e) => navigate(e.key)}
+          style={{ border: 0, padding: "0 12px" }}
+        />
       </Sider>
       <Layout>
-        <Header style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", borderBottom: "1px solid #eceef5", padding: "0 24px" }}>
+        <Header
+          style={{
+            display: "flex",
+            justifyContent: "flex-end",
+            alignItems: "center",
+            borderBottom: "1px solid #eceef5",
+            padding: "0 24px",
+          }}
+        >
           <Dropdown
             menu={{
               items: [

@@ -1,7 +1,20 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Card, Col, Empty, Row, Segmented, Skeleton, Statistic } from "antd";
-import { Area, AreaChart, Bar, BarChart, CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import {
+  Area,
+  AreaChart,
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Legend,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
 import dayjs from "dayjs";
 import { get, type Overview as OverviewData } from "../api";
 import { compact, money, ms, num, pct } from "../format";
@@ -19,7 +32,11 @@ function ChartCard({ title, children, empty }: { title: string; children: React.
   return (
     <Card variant="borderless" style={{ height: "100%" }}>
       <div className="card-title">{title}</div>
-      {empty ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No data in this range" style={{ padding: 40 }} /> : <div style={{ height: 260 }}>{children}</div>}
+      {empty ? (
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No data in this range" style={{ padding: 40 }} />
+      ) : (
+        <div style={{ height: 260 }}>{children}</div>
+      )}
     </Card>
   );
 }
@@ -27,7 +44,7 @@ function ChartCard({ title, children, empty }: { title: string; children: React.
 export default function Overview() {
   const [hours, setHours] = useState(24);
   // Refreshed every 15 seconds so the dashboard behaves like a live view.
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, dataUpdatedAt } = useQuery({
     queryKey: ["overview", hours],
     queryFn: () => get<OverviewData>(`/overview?hours=${hours}`),
     refetchInterval: 15_000,
@@ -36,7 +53,8 @@ export default function Overview() {
   // The API only returns hours that had traffic. Fill the gaps with zeros so charts show a continuous timeline.
   const fmtHour = (ms: number) => dayjs(ms).format(hours <= 24 ? "HH:mm" : "MM-DD HH:mm");
   const byHour = new Map((data?.series ?? []).map((p) => [new Date(p.hour).getTime(), p]));
-  const thisHour = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+  // The timeline ends at the hour of the last fetch (a render must not read the clock itself).
+  const thisHour = Math.floor(dataUpdatedAt / 3_600_000) * 3_600_000;
   const series = Array.from({ length: hours }, (_, i) => {
     const t0 = thisHour - (hours - 1 - i) * 3_600_000;
     const p = byHour.get(t0);
@@ -53,7 +71,10 @@ export default function Overview() {
 
   return (
     <>
-      <PageTitle title="Overview" extra={<Segmented options={RANGES} value={hours} onChange={(v) => setHours(Number(v))} />} />
+      <PageTitle
+        title="Overview"
+        extra={<Segmented options={RANGES} value={hours} onChange={(v) => setHours(Number(v))} />}
+      />
       {isLoading || !t ? (
         <Skeleton active paragraph={{ rows: 8 }} />
       ) : (
@@ -67,14 +88,20 @@ export default function Overview() {
             </Col>
             <Col xs={12} lg={6}>
               <Card variant="borderless" className="stat-card">
-                <Statistic title="Error rate" value={pct(t.error_rate)} styles={{ content: { color: t.error_rate > 0.05 ? "#ef4444" : undefined } }} />
+                <Statistic
+                  title="Error rate"
+                  value={pct(t.error_rate)}
+                  styles={{ content: { color: t.error_rate > 0.05 ? "#ef4444" : undefined } }}
+                />
                 <div className="muted">{num(t.errors)} failed requests</div>
               </Card>
             </Col>
             <Col xs={12} lg={6}>
               <Card variant="borderless" className="stat-card">
                 <Statistic title="Latency P99" value={ms(t.p99_latency_ms)} />
-                <div className="muted">P50 {ms(t.p50_latency_ms)} · avg {ms(t.avg_latency_ms)}</div>
+                <div className="muted">
+                  P50 {ms(t.p50_latency_ms)} · avg {ms(t.avg_latency_ms)}
+                </div>
               </Card>
             </Col>
             <Col xs={12} lg={6}>
@@ -96,7 +123,14 @@ export default function Overview() {
                     <Tooltip />
                     <Legend />
                     <Bar dataKey="ok" name="Successful" stackId="a" fill={COLORS.ok} maxBarSize={28} />
-                    <Bar dataKey="errors" name="Errors" stackId="a" fill={COLORS.error} maxBarSize={28} radius={[4, 4, 0, 0]} />
+                    <Bar
+                      dataKey="errors"
+                      name="Errors"
+                      stackId="a"
+                      fill={COLORS.error}
+                      maxBarSize={28}
+                      radius={[4, 4, 0, 0]}
+                    />
                   </BarChart>
                 </ResponsiveContainer>
               </ChartCard>
@@ -109,7 +143,15 @@ export default function Overview() {
                     <XAxis dataKey="hour" tick={{ fontSize: 12 }} minTickGap={24} />
                     <YAxis tick={{ fontSize: 12 }} width={40} />
                     <Tooltip />
-                    <Line type="monotone" dataKey="latency" name="Avg latency (ms)" stroke={COLORS.latency} strokeWidth={2} dot={{ r: 3 }} connectNulls />
+                    <Line
+                      type="monotone"
+                      dataKey="latency"
+                      name="Avg latency (ms)"
+                      stroke={COLORS.latency}
+                      strokeWidth={2}
+                      dot={{ r: 3 }}
+                      connectNulls
+                    />
                   </LineChart>
                 </ResponsiveContainer>
               </ChartCard>
@@ -128,7 +170,14 @@ export default function Overview() {
                     <XAxis dataKey="hour" tick={{ fontSize: 12 }} minTickGap={24} />
                     <YAxis tick={{ fontSize: 12 }} width={56} />
                     <Tooltip />
-                    <Area type="monotone" dataKey="cost" name="Spend ($)" stroke={COLORS.cost} strokeWidth={2} fill="url(#costFill)" />
+                    <Area
+                      type="monotone"
+                      dataKey="cost"
+                      name="Spend ($)"
+                      stroke={COLORS.cost}
+                      strokeWidth={2}
+                      fill="url(#costFill)"
+                    />
                   </AreaChart>
                 </ResponsiveContainer>
               </ChartCard>
