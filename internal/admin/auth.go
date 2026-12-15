@@ -76,7 +76,7 @@ func Login(ctx context.Context, db *sql.DB, secret []byte, username, password st
 	err := db.QueryRowContext(ctx, "SELECT id, password_hash FROM admins WHERE username = ?", username).Scan(&id, &hash)
 	if errors.Is(err, sql.ErrNoRows) {
 		// Compare against a dummy hash anyway so response time does not reveal whether the user exists.
-		bcrypt.CompareHashAndPassword([]byte(dummyHash), []byte(password))
+		_ = bcrypt.CompareHashAndPassword([]byte(dummyHash), []byte(password)) // result intentionally ignored
 		return "", Claims{}, ErrBadCredentials
 	}
 	if err != nil {

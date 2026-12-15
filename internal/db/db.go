@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -49,7 +50,11 @@ func Migrate(ctx context.Context, d *sql.DB, files fs.FS) error {
 	if err := conn.QueryRowContext(ctx, "SELECT GET_LOCK('llmgw_migrate', 60)").Scan(&got); err != nil || got != 1 {
 		return fmt.Errorf("acquire migration lock failed (got=%d): %v", got, err)
 	}
-	defer conn.ExecContext(context.Background(), "SELECT RELEASE_LOCK('llmgw_migrate')")
+	defer func() {
+		if _, err := conn.ExecContext(context.Background(), "SELECT RELEASE_LOCK('llmgw_migrate')"); err != nil {
+			slog.Warn("releasing migration lock failed (it is freed when the connection closes)", "err", err)
+		}
+	}()
 
 	if _, err := conn.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		name VARCHAR(255) PRIMARY KEY,

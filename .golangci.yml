@@ -1,0 +1,30 @@
+version: "2"
+linters:
+  default: standard   # errcheck, govet, ineffassign, staticcheck, unused
+  settings:
+    errcheck:
+      # Writes to an http.ResponseWriter, closing response bodies and printing into one cannot be handled
+      # meaningfully (the client is gone), so they are not reported. Everything else must be handled.
+      exclude-functions:
+        - (net/http.ResponseWriter).Write
+        - (io.Closer).Close
+        - (*database/sql.Rows).Close
+        - (*database/sql.Tx).Rollback
+        - (*database/sql.DB).Close
+        - (*database/sql.Conn).Close
+        - (*github.com/redis/go-redis/v9.Client).Close
+        - (*github.com/redis/go-redis/v9.PubSub).Close
+        - io.Copy
+        - fmt.Fprint
+        - fmt.Fprintf
+        - (*encoding/json.Encoder).Encode
+  exclusions:
+    rules:
+      # Test setup helpers ignore errors on purpose; a failure shows up in the assertion that follows.
+      - path: _test\.go
+        linters: [errcheck]
+      - path: internal/testutil/
+        linters: [errcheck]
+formatters:
+  enable:
+    - gofmt

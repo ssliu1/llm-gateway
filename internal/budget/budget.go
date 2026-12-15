@@ -69,6 +69,8 @@ func asInt(v any) int64 {
 		return 0
 	}
 	var n int64
-	fmt.Sscan(s, &n)
+	if _, err := fmt.Sscan(s, &n); err != nil {
+		return 0 // an unparsable counter is treated as zero spend
+	}
 	return n
 }

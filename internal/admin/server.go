@@ -207,3 +207,18 @@ func (s *Server) refreshRollup(ctx context.Context) {
 		slog.Warn("on-demand rollup refresh failed", "err", err)
 	}
 }
+
+// rowQuerier is satisfied by both *sql.DB and *sql.Tx, so existence checks work inside transactions too.
+type rowQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// rowExists reports whether a row with this id exists. table is always a constant chosen by the caller, never user input.
+// A database error is returned instead of being treated as "not found", so an outage is not reported as a 404.
+func rowExists(ctx context.Context, q rowQuerier, table string, id int64) (bool, error) {
+	var n int
+	if err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table+" WHERE id = ?", id).Scan(&n); err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}

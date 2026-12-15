@@ -3,6 +3,7 @@ package admin
 import (
 	"encoding/csv"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"strconv"
@@ -131,7 +132,10 @@ func (s *Server) latencyPercentiles(r *http.Request, since time.Time) (p50, p99 
 		if off < 0 {
 			off = 0
 		}
-		s.DB.QueryRowContext(r.Context(), "SELECT latency_ms "+where+" ORDER BY latency_ms LIMIT 1 OFFSET ?", since, off).Scan(&v)
+		err := s.DB.QueryRowContext(r.Context(), "SELECT latency_ms "+where+" ORDER BY latency_ms LIMIT 1 OFFSET ?", since, off).Scan(&v)
+		if err != nil {
+			slog.Warn("latency percentile query failed", "err", err)
+		}
 		return v
 	}
 	return at(0.50), at(0.99)
@@ -199,15 +203,15 @@ func summaryQuery(r *http.Request) (string, []any, error) {
 	return q + " GROUP BY g, label ORDER BY g", args, nil
 }
 
-func (s *Server) loadSummary(r *http.Request) ([]summaryRow, error, int) {
+func (s *Server) loadSummary(r *http.Request) ([]summaryRow, int, error) {
 	s.refreshRollup(r.Context())
 	q, args, err := summaryQuery(r)
 	if err != nil {
-		return nil, err, http.StatusBadRequest
+		return nil, http.StatusBadRequest, err
 	}
 	rows, err := s.DB.QueryContext(r.Context(), q, args...)
 	if err != nil {
-		return nil, err, http.StatusInternalServerError
+		return nil, http.StatusInternalServerError, err
 	}
 	defer rows.Close()
 	out := []summaryRow{}
@@ -215,18 +219,18 @@ func (s *Server) loadSummary(r *http.Request) ([]summaryRow, error, int) {
 		var x summaryRow
 		var lat int64
 		if err := rows.Scan(&x.Group, &x.Label, &x.Requests, &x.CachedRequests, &x.TokensIn, &x.TokensOut, &x.CostMicros, &x.Errors, &lat); err != nil {
-			return nil, err, http.StatusInternalServerError
+			return nil, http.StatusInternalServerError, err
 		}
 		if x.Requests > 0 {
 			x.AvgLatencyMs = float64(lat) / float64(x.Requests)
 		}
 		out = append(out, x)
 	}
-	return out, rows.Err(), http.StatusInternalServerError
+	return out, http.StatusInternalServerError, rows.Err()
 }
 
 func (s *Server) usageSummary(w http.ResponseWriter, r *http.Request, _ Claims) {
-	rows, err, status := s.loadSummary(r)
+	rows, status, err := s.loadSummary(r)
 	if err != nil {
 		if status == http.StatusBadRequest {
 			writeErr(w, status, err.Error())
@@ -240,7 +244,7 @@ func (s *Server) usageSummary(w http.ResponseWriter, r *http.Request, _ Claims) 
 
 // usageExport streams the same grouped data as CSV. Money is exported both in micro-units and in whole units.
 func (s *Server) usageExport(w http.ResponseWriter, r *http.Request, _ Claims) {
-	rows, err, status := s.loadSummary(r)
+	rows, status, err := s.loadSummary(r)
 	if err != nil {
 		if status == http.StatusBadRequest {
 			writeErr(w, status, err.Error())
@@ -252,12 +256,16 @@ func (s *Server) usageExport(w http.ResponseWriter, r *http.Request, _ Claims) {
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="usage.csv"`)
 	cw := csv.NewWriter(w)
-	cw.Write([]string{"group", "requests", "cached_requests", "errors", "tokens_in", "tokens_out", "cost_micros", "cost", "avg_latency_ms"})
+	// csv.Writer buffers and remembers the first write error; it is checked once after Flush below.
+	_ = cw.Write([]string{"group", "requests", "cached_requests", "errors", "tokens_in", "tokens_out", "cost_micros", "cost", "avg_latency_ms"})
 	for _, x := range rows {
-		cw.Write([]string{csvSafe(x.Label), i(x.Requests), i(x.CachedRequests), i(x.Errors), i(x.TokensIn), i(x.TokensOut),
+		_ = cw.Write([]string{csvSafe(x.Label), i(x.Requests), i(x.CachedRequests), i(x.Errors), i(x.TokensIn), i(x.TokensOut),
 			i(x.CostMicros), strconv.FormatFloat(float64(x.CostMicros)/1e6, 'f', 6, 64), strconv.FormatFloat(x.AvgLatencyMs, 'f', 1, 64)})
 	}
 	cw.Flush()
+	if err := cw.Error(); err != nil {
+		slog.Warn("writing CSV export failed", "err", err)
+	}
 }
 
 func i(v int64) string { return strconv.FormatInt(v, 10) }

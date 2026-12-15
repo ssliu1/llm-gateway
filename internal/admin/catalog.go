@@ -307,9 +307,12 @@ func (s *Server) putRoutes(w http.ResponseWriter, r *http.Request, who Claims) {
 		return
 	}
 	for _, rt := range in {
-		var exists int
-		tx.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM providers WHERE id = ?", rt.ProviderID).Scan(&exists)
-		if exists == 0 {
+		found, err := rowExists(r.Context(), tx, "providers", rt.ProviderID)
+		if err != nil {
+			serverErr(w, err)
+			return
+		}
+		if !found {
 			writeErr(w, http.StatusBadRequest, fmt.Sprintf("provider %d does not exist", rt.ProviderID))
 			return
 		}
@@ -383,9 +386,12 @@ func (s *Server) createPrice(w http.ResponseWriter, r *http.Request, who Claims)
 		writeErr(w, http.StatusBadRequest, "provider_id, upstream_model and non-negative prices are required")
 		return
 	}
-	var exists int
-	s.DB.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM providers WHERE id = ?", in.ProviderID).Scan(&exists)
-	if exists == 0 {
+	found, err := rowExists(r.Context(), s.DB, "providers", in.ProviderID)
+	if err != nil {
+		serverErr(w, err)
+		return
+	}
+	if !found {
 		writeErr(w, http.StatusBadRequest, "provider does not exist")
 		return
 	}

@@ -86,7 +86,9 @@ func Run(ctx context.Context, db *sql.DB, o Options) error {
 		}
 		// Demo prices (micro-units per million tokens); only inserted once per provider.
 		var np int
-		db.QueryRowContext(ctx, "SELECT COUNT(*) FROM prices").Scan(&np)
+		if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM prices").Scan(&np); err != nil {
+			return fmt.Errorf("count prices: %w", err)
+		}
 		if np == 0 {
 			if _, err := db.ExecContext(ctx, `INSERT INTO prices (provider_id, upstream_model, input_per_mtok_micros, output_per_mtok_micros)
 				SELECT p.id, v.m, v.i, v.o FROM providers p,

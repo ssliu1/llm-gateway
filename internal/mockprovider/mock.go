@@ -396,7 +396,7 @@ func (s *Server) anthropicMessages(w http.ResponseWriter, r *http.Request) {
 		var probe struct {
 			Role string `json:"role"`
 		}
-		json.Unmarshal(m, &probe)
+		_ = json.Unmarshal(m, &probe) // a message that does not parse simply has no role
 		if probe.Role == "system" {
 			writeAnthropicErr(400, "invalid_request_error", "messages: system role is not allowed, use the top-level system field")
 			return

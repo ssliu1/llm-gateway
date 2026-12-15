@@ -99,8 +99,12 @@ func (s *Server) topUp(w http.ResponseWriter, r *http.Request, who Claims) {
 		writeErr(w, http.StatusBadRequest, "amount_micros must be positive")
 		return
 	}
-	var exists int
-	if err := s.DB.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM orgs WHERE id = ?", id).Scan(&exists); err != nil || exists == 0 {
+	found, err := rowExists(r.Context(), s.DB, "orgs", id)
+	if err != nil {
+		serverErr(w, err)
+		return
+	}
+	if !found {
 		writeErr(w, http.StatusNotFound, "organization not found")
 		return
 	}
@@ -208,9 +212,12 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request, who Claim
 		writeErr(w, http.StatusBadRequest, "org_id and name are required")
 		return
 	}
-	var exists int
-	s.DB.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM orgs WHERE id = ?", in.OrgID).Scan(&exists)
-	if exists == 0 {
+	found, err := rowExists(r.Context(), s.DB, "orgs", in.OrgID)
+	if err != nil {
+		serverErr(w, err)
+		return
+	}
+	if !found {
 		writeErr(w, http.StatusNotFound, "organization not found")
 		return
 	}
@@ -260,7 +267,9 @@ func scanKey(sc interface{ Scan(...any) error }) (keyView, error) {
 	}
 	k.ModelAllowlist = []string{}
 	if allow.Valid && allow.String != "" {
-		json.Unmarshal([]byte(allow.String), &k.ModelAllowlist)
+		if err := json.Unmarshal([]byte(allow.String), &k.ModelAllowlist); err != nil {
+			return k, fmt.Errorf("decode model allowlist of key %d: %w", k.ID, err)
+		}
 	}
 	return k, nil
 }
@@ -337,9 +346,12 @@ func (s *Server) createKey(w http.ResponseWriter, r *http.Request, who Claims) {
 		writeErr(w, http.StatusBadRequest, msg)
 		return
 	}
-	var exists int
-	s.DB.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM projects WHERE id = ?", in.ProjectID).Scan(&exists)
-	if exists == 0 {
+	found, err := rowExists(r.Context(), s.DB, "projects", in.ProjectID)
+	if err != nil {
+		serverErr(w, err)
+		return
+	}
+	if !found {
 		writeErr(w, http.StatusNotFound, "project not found")
 		return
 	}
