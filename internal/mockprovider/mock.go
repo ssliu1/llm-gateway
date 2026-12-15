@@ -65,6 +65,7 @@ func (s *Server) getFaults() Faults {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/chat/completions", s.chat)
+	mux.HandleFunc("GET /v1/models", s.models)
 	mux.HandleFunc("POST /v1/embeddings", s.embeddings)
 	mux.HandleFunc("POST /v1/rerank", s.rerank)
 	mux.HandleFunc("POST /admin/faults", s.setFaults)
@@ -344,4 +345,18 @@ func (s *Server) rerank(w http.ResponseWriter, r *http.Request) {
 		"model": req.Model, "results": results,
 		"usage": map[string]any{"total_tokens": tokens},
 	})
+}
+
+// models is the target of the gateway's active health probe. It honors Down and Hang but is not counted as a chat request.
+func (s *Server) models(w http.ResponseWriter, r *http.Request) {
+	f := s.getFaults()
+	if f.Down {
+		writeErr(w, http.StatusServiceUnavailable, "mock provider is down")
+		return
+	}
+	if f.Hang {
+		<-r.Context().Done()
+		return
+	}
+	writeJSON(w, 200, map[string]any{"object": "list", "data": []any{map[string]any{"id": "mock-chat", "object": "model"}}})
 }

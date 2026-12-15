@@ -96,7 +96,12 @@ func (b *Breaker) Record(success bool) {
 	case Open:
 		return // no normal requests happen while open; ignore late results
 	}
-	// Closed: write into the ring window
+	b.recordClosed(success)
+}
+
+// recordClosed writes one result into the ring window and trips the breaker when the failure ratio is reached.
+// The caller holds b.mu and the state is Closed.
+func (b *Breaker) recordClosed(success bool) {
 	if b.count == len(b.ring) && b.ring[b.pos] {
 		b.failures-- // the old record about to be overwritten was a failure, subtract it first
 	}
@@ -110,6 +115,29 @@ func (b *Breaker) Record(success bool) {
 	}
 	if b.count >= b.cfg.MinCalls && float64(b.failures)/float64(b.count) >= b.cfg.FailureRatio {
 		b.toOpen()
+	}
+}
+
+// ReportProbe feeds the result of an active health check into the breaker (see Checker).
+//   - Open and the probe succeeded: move to half-open now instead of waiting out the rest of OpenFor, so the next real
+//     request acts as the trial request. This is what makes recovery faster than purely passive breaking.
+//   - Open and the probe failed: restart the open period, the provider is still down.
+//   - Closed and the probe failed: count it as a failure in the window.
+func (b *Breaker) ReportProbe(ok bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	switch b.state {
+	case Open:
+		if ok {
+			b.state = HalfOpen
+			b.probing = false
+		} else {
+			b.openedAt = b.now()
+		}
+	case Closed:
+		if !ok {
+			b.recordClosed(false)
+		}
 	}
 }
 

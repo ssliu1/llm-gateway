@@ -52,6 +52,7 @@ type setup struct {
 
 	maxConc      int   // per-key concurrency limit
 	reload       bool  // run the config hot-reloader
+	health       bool  // run the active health checker (50ms interval)
 	samePriority bool  // all providers in one priority group (load is spread by weight)
 	billing      bool  // enable billing, budget and cache with mock prices
 	balance      int64 // initial org balance in micro-units
@@ -133,6 +134,11 @@ func newEnv(t *testing.T, s setup) (*env, func(path, body string, hdr map[string
 	}
 	e.h = h
 	e.rdb = rdb
+	if s.health {
+		hctx, hcancel := context.WithCancel(context.Background())
+		t.Cleanup(hcancel)
+		go (&resilience.Checker{Holder: h.Cfg, Breakers: h.Breakers, Client: h.HTTP, Interval: 50 * time.Millisecond, Timeout: time.Second}).Run(hctx)
+	}
 	if s.reload {
 		rctx, rcancel := context.WithCancel(context.Background())
 		t.Cleanup(rcancel)

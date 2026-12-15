@@ -21,6 +21,9 @@ type Metrics struct {
 	UsageDropped   prometheus.Counter
 	IdemReplays    prometheus.Counter
 	CacheHits      prometheus.Counter
+	ProviderUp     *prometheus.GaugeVec // provider: 1 when the last health probe succeeded
+	ProbeLatency   *prometheus.GaugeVec // provider: last probe latency in seconds
+	ConfigVersion  prometheus.Gauge
 	Cost           *prometheus.CounterVec // model; micro-units charged
 	LimiterDegrade prometheus.Counter     // times the local fallback limiter was used because Redis was down
 }
@@ -48,6 +51,12 @@ func NewMetrics() *Metrics {
 			Name: "gw_usage_events_dropped_total", Help: "Usage events dropped because the queue was full"}),
 		IdemReplays: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "gw_idempotent_replays_total", Help: "Idempotent replays"}),
+		ProviderUp: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "gw_provider_up", Help: "1 if the last active health probe of the provider succeeded"}, []string{"provider"}),
+		ProbeLatency: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "gw_provider_probe_latency_seconds", Help: "Latency of the last health probe"}, []string{"provider"}),
+		ConfigVersion: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "gw_config_version", Help: "Version of the config snapshot in use"}),
 		CacheHits: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "gw_cache_hits_total", Help: "Responses served from the exact-match cache"}),
 		Cost: prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -58,7 +67,7 @@ func NewMetrics() *Metrics {
 	// Go runtime metrics (goroutines, memory, GC) are needed for the concurrent-stream load test.
 	m.Reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	m.Reg.MustRegister(m.Requests, m.Duration, m.TTFT, m.Tokens, m.RateLimited, m.Failover,
-		m.BreakerState, m.UsageDropped, m.IdemReplays, m.CacheHits, m.Cost, m.LimiterDegrade)
+		m.BreakerState, m.UsageDropped, m.IdemReplays, m.CacheHits, m.ProviderUp, m.ProbeLatency, m.ConfigVersion, m.Cost, m.LimiterDegrade)
 	return m
 }
 

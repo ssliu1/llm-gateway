@@ -87,3 +87,30 @@ func TestConfigHotReloadChangesRouting(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// Passive breaking alone would keep the recovered primary out for 30s; the active probe brings it back within a second.
+func TestHealthProbeRestoresRecoveredProvider(t *testing.T) {
+	e, do := newEnv(t, setup{providers: 2, health: true})
+	e.mocks[0].SetFaults(mockprovider.Faults{Down: true})
+	for i := 0; i < 30; i++ { // trip the breaker of the primary
+		readAll(t, do("/v1/chat/completions", chatBody, nil))
+	}
+	resp := do("/v1/chat/completions", chatBody, nil)
+	readAll(t, resp)
+	if resp.Header.Get("X-Gateway-Provider") != "mock-1" {
+		t.Fatalf("while the primary is down traffic must use the backup, got %s", resp.Header.Get("X-Gateway-Provider"))
+	}
+	e.mocks[0].SetFaults(mockprovider.Faults{}) // primary recovers
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		resp := do("/v1/chat/completions", chatBody, nil)
+		readAll(t, resp)
+		if resp.Header.Get("X-Gateway-Provider") == "mock-0" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the recovered primary was not brought back by the health probe")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
