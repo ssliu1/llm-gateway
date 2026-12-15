@@ -20,10 +20,20 @@ import (
 type topologyProvider struct {
 	providerView
 	Requests60s int     `json:"requests_60s"`
-	Errors60s   int     `json:"errors_60s"`
+	Errors60s   int     `json:"errors_60s"` // upstream failures only (5xx and timeouts)
 	RPS5s       float64 `json:"rps_5s"`
 	Errors5s    int     `json:"errors_5s"`
 }
+
+// breakerEventView is one entry of the breaker log with the provider name resolved.
+type breakerEventView struct {
+	Time     time.Time `json:"time"`
+	Provider string    `json:"provider"`
+	From     string    `json:"from"`
+	To       string    `json:"to"`
+}
+
+type trafficCount struct{ n, errs, clientErrs int }
 
 // topology returns what the live topology view draws: every enabled provider with its breaker state, probe result and
 // recent traffic, plus the traffic answered from the cache and the totals. Traffic numbers come from the in-memory
@@ -38,17 +48,19 @@ func (s *Server) topology(w http.ResponseWriter, r *http.Request, _ Claims) {
 	defer rows.Close()
 
 	now := time.Now()
-	var last60, last5 map[string]struct{ n, errs int }
+	var last60, last5 map[string]trafficCount
 	if s.Live != nil {
 		last60, last5 = counts(s, 60*time.Second, now), counts(s, 5*time.Second, now)
 	}
 	out := []topologyProvider{}
+	names := map[int64]string{}
 	for rows.Next() {
 		var p topologyProvider
 		if err := rows.Scan(&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.HasSecret, &p.Enabled); err != nil {
 			serverErr(w, err)
 			return
 		}
+		names[p.ID] = p.Name
 		s.fillHealth(&p.providerView)
 		p.Requests60s, p.Errors60s = last60[p.Name].n, last60[p.Name].errs
 		p.RPS5s, p.Errors5s = float64(last5[p.Name].n)/5, last5[p.Name].errs
@@ -58,27 +70,44 @@ func (s *Server) topology(w http.ResponseWriter, r *http.Request, _ Claims) {
 		serverErr(w, err)
 		return
 	}
-	total := struct{ n, errs int }{}
+	var total trafficCount
 	for _, v := range last60 {
 		total.n += v.n
 		total.errs += v.errs
+		total.clientErrs += v.clientErrs
+	}
+	events := []breakerEventView{}
+	if s.Live != nil {
+		for _, e := range s.Live.BreakerEvents() {
+			name, ok := names[e.ProviderID]
+			if !ok {
+				name = fmt.Sprintf("provider-%d", e.ProviderID)
+			}
+			events = append(events, breakerEventView{Time: e.Time, Provider: name, From: e.From, To: e.To})
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"providers": out,
 		"cache":     map[string]any{"requests_60s": last60["cache"].n, "rps_5s": float64(last5["cache"].n) / 5},
-		"gateway":   map[string]any{"requests_60s": total.n, "errors_60s": total.errs, "rps_5s": float64(sumCounts(last5)) / 5},
+		// Health is judged by upstream errors only; client errors (4xx) are reported on the side.
+		"gateway": map[string]any{
+			"requests_60s": total.n, "errors_60s": total.errs, "client_errors_60s": total.clientErrs,
+			"rps_5s": float64(sumCounts(last5)) / 5,
+		},
+		"breaker_events": events,
+		"timeline":       s.timeline(now),
 	})
 }
 
-func counts(s *Server, window time.Duration, now time.Time) map[string]struct{ n, errs int } {
-	out := map[string]struct{ n, errs int }{}
+func counts(s *Server, window time.Duration, now time.Time) map[string]trafficCount {
+	out := map[string]trafficCount{}
 	for name, st := range s.Live.ProviderStats(window, now) {
-		out[name] = struct{ n, errs int }{st.Requests, st.Errors}
+		out[name] = trafficCount{st.Requests, st.Errors, st.ClientErrors}
 	}
 	return out
 }
 
-func sumCounts(m map[string]struct{ n, errs int }) int {
+func sumCounts(m map[string]trafficCount) int {
 	n := 0
 	for _, v := range m {
 		n += v.n
@@ -220,4 +249,20 @@ func (s *Server) chaosInject(w http.ResponseWriter, r *http.Request, who Claims)
 	}
 	s.audit(r.Context(), who, "chaos.inject", "mock:"+in.BaseURL, before, in.Faults)
 	writeJSON(w, http.StatusOK, in.Faults)
+}
+
+// timelineBuckets and timelineBucket define the request-rate history the Chaos page charts: 30 points of 3 seconds.
+const (
+	timelineBuckets = 30
+	timelineBucket  = 3 * time.Second
+)
+
+// timeline returns per-provider request counts per bucket for the rate chart, so the chart is already filled when
+// the page opens instead of starting empty.
+func (s *Server) timeline(now time.Time) map[string]any {
+	counts := map[string][]int{}
+	if s.Live != nil {
+		counts = s.Live.Timeline(timelineBucket, timelineBuckets, now)
+	}
+	return map[string]any{"bucket_sec": int(timelineBucket / time.Second), "end": now, "counts": counts}
 }

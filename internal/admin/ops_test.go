@@ -88,6 +88,8 @@ func TestTopologyShowsProvidersAndRecentTraffic(t *testing.T) {
 		e.srv.Live.Publish(livefeed.Event{Provider: "mock-a", Time: now, Status: 200})
 	}
 	e.srv.Live.Publish(livefeed.Event{Provider: "mock-a", Time: now, Status: 502})
+	e.srv.Live.Publish(livefeed.Event{Provider: "none", Time: now, Status: 401}) // client error: not an upstream failure
+	e.srv.Live.RecordBreaker(livefeed.BreakerEvent{Time: now, ProviderID: 1, From: "closed", To: "open"})
 	e.srv.Live.Publish(livefeed.Event{Provider: "cache", Time: now, Status: 200})
 
 	var topo struct {
@@ -96,9 +98,11 @@ func TestTopologyShowsProvidersAndRecentTraffic(t *testing.T) {
 			Requests int `json:"requests_60s"`
 		}
 		Gateway struct {
-			Requests int `json:"requests_60s"`
-			Errors   int `json:"errors_60s"`
+			Requests     int `json:"requests_60s"`
+			Errors       int `json:"errors_60s"`
+			ClientErrors int `json:"client_errors_60s"`
 		}
+		BreakerEvents []struct{ Provider, From, To string } `json:"breaker_events"`
 	}
 	if st := e.call("GET", "/admin/api/topology", nil, &topo, true); st != 200 {
 		t.Fatalf("topology: %d", st)
@@ -113,7 +117,10 @@ func TestTopologyShowsProvidersAndRecentTraffic(t *testing.T) {
 	if b.Requests60s != 1 || b.RPS5s != 0 {
 		t.Fatalf("mock-b has only an older request: %+v", b)
 	}
-	if topo.Cache.Requests != 1 || topo.Gateway.Requests != 13 || topo.Gateway.Errors != 1 {
+	if len(topo.BreakerEvents) != 1 || topo.BreakerEvents[0].Provider != "mock-a" || topo.BreakerEvents[0].To != "open" {
+		t.Fatalf("breaker log: %+v", topo.BreakerEvents)
+	}
+	if topo.Cache.Requests != 1 || topo.Gateway.Requests != 14 || topo.Gateway.Errors != 1 || topo.Gateway.ClientErrors != 1 {
 		t.Fatalf("cache/gateway: %+v %+v", topo.Cache, topo.Gateway)
 	}
 }

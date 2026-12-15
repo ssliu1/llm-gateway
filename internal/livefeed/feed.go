@@ -48,6 +48,36 @@ type Feed struct {
 	buf  []Event // ring storage; the newest event is at (next-1) % len(buf)
 	next uint64  // sequence number of the next event; also the number of events ever published
 	subs map[chan Event]struct{}
+
+	breaker []BreakerEvent // most recent circuit breaker transitions, oldest first
+}
+
+// maxBreakerEvents is how many breaker transitions are remembered.
+const maxBreakerEvents = 50
+
+// BreakerEvent is one circuit breaker state change of a provider.
+type BreakerEvent struct {
+	Time       time.Time `json:"time"`
+	ProviderID int64     `json:"provider_id"`
+	From       string    `json:"from"`
+	To         string    `json:"to"`
+}
+
+// RecordBreaker remembers a breaker transition. It is cheap and never blocks, so it may be called from the breaker.
+func (f *Feed) RecordBreaker(e BreakerEvent) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.breaker = append(f.breaker, e)
+	if len(f.breaker) > maxBreakerEvents {
+		f.breaker = f.breaker[len(f.breaker)-maxBreakerEvents:]
+	}
+}
+
+// BreakerEvents returns the remembered transitions, oldest first.
+func (f *Feed) BreakerEvents() []BreakerEvent {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]BreakerEvent(nil), f.breaker...)
 }
 
 // New returns a feed that remembers the last size events.
@@ -117,9 +147,14 @@ func (f *Feed) Subscribe() (<-chan Event, func()) {
 }
 
 // ProviderStat is the traffic one provider received in a time window.
+//
+// Errors counts upstream failures only (status 500 and above, which includes timeouts). Client errors (4xx such as a
+// bad key, an unknown model or our own rate limit) are counted separately because they say nothing about the
+// provider's health.
 type ProviderStat struct {
-	Requests int `json:"requests"`
-	Errors   int `json:"errors"`
+	Requests     int `json:"requests"`
+	Errors       int `json:"errors"`
+	ClientErrors int `json:"client_errors"`
 }
 
 // ProviderStats counts requests per provider name over the last window, newest first, stopping at the first
@@ -136,10 +171,38 @@ func (f *Feed) ProviderStats(window time.Duration, now time.Time) map[string]Pro
 		}
 		s := out[e.Provider]
 		s.Requests++
-		if e.Failed() {
+		switch {
+		case e.Status >= 500:
 			s.Errors++
+		case e.Status >= 400:
+			s.ClientErrors++
 		}
 		out[e.Provider] = s
+	}
+	return out
+}
+
+// Timeline counts requests per provider name in consecutive buckets covering the last n*bucket before now, oldest
+// bucket first. Every provider that appears gets a slice of exactly n counts.
+func (f *Feed) Timeline(bucket time.Duration, n int, now time.Time) map[string][]int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := map[string][]int{}
+	count := min(f.next, uint64(len(f.buf)))
+	for i := uint64(0); i < count; i++ {
+		e := f.buf[(f.next-1-i)%uint64(len(f.buf))]
+		age := now.Sub(e.Time)
+		if age < 0 {
+			age = 0
+		}
+		idx := int(age / bucket) // 0 is the newest bucket
+		if idx >= n {
+			break
+		}
+		if out[e.Provider] == nil {
+			out[e.Provider] = make([]int, n)
+		}
+		out[e.Provider][n-1-idx]++
 	}
 	return out
 }

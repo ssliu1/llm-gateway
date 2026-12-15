@@ -1,7 +1,6 @@
-import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Col, Row, Space, Tag } from "antd";
-import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Area, AreaChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import dayjs from "dayjs";
 import { get, post, type ChaosTarget, type Faults, type Meta } from "../api";
 import PageTitle from "../components/PageTitle";
@@ -81,11 +80,6 @@ interface Sample {
   t: number;
   [provider: string]: number;
 }
-interface BreakerEvent {
-  at: number;
-  text: string;
-  color: string;
-}
 
 export default function Chaos() {
   const qc = useQueryClient();
@@ -104,31 +98,18 @@ export default function Chaos() {
     invalidate: [["chaos"]],
   });
 
-  // Rolling per-provider request rate and a log of breaker state changes, both built from the polled topology.
-  const [samples, setSamples] = useState<Sample[]>([]);
-  const [events, setEvents] = useState<BreakerEvent[]>([]);
-  const lastState = useRef<Record<string, string>>({});
   const data = topo.data;
-  const updated = topo.dataUpdatedAt;
-  useEffect(() => {
-    if (!data) return;
-    const s: Sample = { t: updated };
-    data.providers.forEach((p) => (s[p.name] = p.rps_5s));
-    s.cache = data.cache.rps_5s;
-    // Each poll result is appended to a rolling history, which is the only place this history exists.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setSamples((prev) => [...prev, s].slice(-60));
-    const changes: BreakerEvent[] = [];
-    data.providers.forEach((p) => {
-      const before = lastState.current[p.name];
-      if (before && before !== p.breaker) {
-        const color = p.breaker === "open" ? palette.err : p.breaker === "half_open" ? palette.warn : palette.ok;
-        changes.push({ at: updated, text: `${p.name}: breaker ${before} → ${p.breaker}`, color });
-      }
-      lastState.current[p.name] = p.breaker;
-    });
-    if (changes.length) setEvents((prev) => [...changes, ...prev].slice(0, 12));
-  }, [data, updated, palette]);
+  // Request rate per provider over the last 90 seconds, computed by the gateway so the chart is full on arrival.
+  const samples: Sample[] = [];
+  if (data) {
+    const { bucket_sec: step, end, counts } = data.timeline;
+    const endMs = new Date(end).getTime();
+    for (let i = 0; i < 30; i++) {
+      const s: Sample = { t: endMs - (29 - i) * step * 1000 };
+      data.providers.forEach((p) => (s[p.name] = (counts[p.name]?.[i] ?? 0) / step));
+      samples.push(s);
+    }
+  }
 
   if (meta.isLoading) return <LoadingState />;
   if (!enabled) {
@@ -145,6 +126,8 @@ export default function Chaos() {
     );
   }
 
+  const breakerLog = [...(data?.breaker_events ?? [])].reverse().slice(0, 12); // newest first
+  const logColor = (to: string) => (to === "open" ? palette.err : to === "half_open" ? palette.warn : palette.ok);
   const names = data?.providers.map((p) => p.name) ?? [];
   const colors = [palette.accent, palette.ok, palette.warn, palette.info, palette.err];
   return (
@@ -183,12 +166,13 @@ export default function Chaos() {
           )}
           <div className="panel" style={{ padding: 16 }}>
             <div className="card-title">Breaker log</div>
-            {events.length === 0 ? (
+            {breakerLog.length === 0 ? (
               <div className="muted">No state changes yet.</div>
             ) : (
-              events.map((e, i) => (
-                <div key={i} className="num" style={{ fontSize: 12.5, padding: "3px 0", color: e.color }}>
-                  {dayjs(e.at).format("HH:mm:ss")} {e.text}
+              breakerLog.map((e, i) => (
+                <div key={i} className="num" style={{ fontSize: 12.5, padding: "3px 0", color: logColor(e.to) }}>
+                  {dayjs(e.time).format("HH:mm:ss")} {e.provider}: breaker {e.from.replace("_", "-")} →{" "}
+                  {e.to.replace("_", "-")}
                 </div>
               ))
             )}
@@ -221,6 +205,7 @@ export default function Chaos() {
                       color: palette.text,
                     }}
                   />
+                  <Legend />
                   {names.map((n, i) => (
                     <Area
                       key={n}

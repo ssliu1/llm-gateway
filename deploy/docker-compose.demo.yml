@@ -8,14 +8,24 @@ services:
       args: { TARGET: mockprovider }
     command: ["-addr", ":9000"]
 
+  # Its own mock for the Anthropic-protocol provider, so breaking mock-a does not also break mock-claude.
+  mockprovider-claude:
+    build:
+      context: ..
+      args: { TARGET: mockprovider }
+    command: ["-addr", ":9000"]
+
   gateway:
     environment:
+      MOCK_BASE_URL_CLAUDE: http://mockprovider-claude:9000
+      SEED_DEMO_HISTORY: "true"
       MOCK_BASE_URL_B: http://mockprovider-b:9000
       CHAOS_ENABLED: "true"
       HEALTH_INTERVAL_SEC: "2"
       UPSTREAM_HEADER_TIMEOUT_SEC: "8"
     depends_on:
       mockprovider-b: { condition: service_started }
+      mockprovider-claude: { condition: service_started }
 
   # Keeps a varied stream of requests flowing so the console always has something to show. Display only.
   trafficgen:
@@ -25,7 +35,7 @@ services:
     environment:
       TARGET_URL: http://gateway:8080
       API_KEY: ${SEED_API_KEY:-sk-gw-dev-local-key}
-      RATE: ${DEMO_RATE:-4}
+      RATE: ${DEMO_RATE:-2}
     depends_on:
       gateway: { condition: service_started }
     restart: unless-stopped
