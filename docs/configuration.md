@@ -15,6 +15,8 @@ All configuration is through environment variables. `deploy/docker-compose.yml` 
 | `ADMIN_JWT_SECRET` | none | no | Secret used to sign admin tokens (HS256). Use a long random value. |
 | `UPSTREAM_HEADER_TIMEOUT_SEC` | `60` | no | How long to wait for an upstream provider's response headers. Non-streaming calls additionally have a 120 s total limit. |
 | `HEALTH_INTERVAL_SEC` | `10` | no | Interval of active provider health probes (`GET /v1/models`). `0` disables probing. A hanging provider is detected after about three intervals. |
+| `JAEGER_UI_URL` | none | no | Base URL of the Jaeger UI as seen from the browser, for example `http://localhost:16686`. The console uses it to link a request to its trace. |
+| `CHAOS_ENABLED` | unset | no | Set to `true` to enable the fault-injection endpoints behind the console's Chaos page. They can only reach providers of kind `mock`, but they exist for development and demos: leave this unset in production. When unset the endpoints answer 404. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | none | no | OTLP/HTTP endpoint for traces, for example `http://otel-collector:4318`. Tracing is off when unset. The standard `OTEL_*` variables (such as `OTEL_SERVICE_NAME`) are honoured. |
 
 ## Development seed
@@ -28,6 +30,19 @@ Seeding is meant for local development and tests. Do not enable it in production
 | `SEED_RPM` / `SEED_TPM` | `600` / `600000` | no | Rate limits of the demo key. |
 | `SEED_BALANCE_MICROS` | `100000000` | no | Demo balance in micro-units (1 unit = 1,000,000 micro-units), so the default is 100. |
 | `MOCK_BASE_URL` | `http://127.0.0.1:9000` | no | Base URL of the mock provider the seed points the demo providers at. |
+| `MOCK_BASE_URL_B` | none | no | If set, the seed also adds provider `mock-b` at this address as a priority-1 backup route of `chat-default` (used by `make demo` for failover demos). |
+
+The Playground's "Use demo key" button is offered only when `SEED_DEV=true` **and** `CHAOS_ENABLED=true` (demo mode); otherwise the admin API never returns a key.
+
+## Traffic generator (`cmd/trafficgen`)
+
+Used by `make demo` (`deploy/docker-compose.demo.yml`). Its traffic is for display only.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `TARGET_URL` | `http://gateway:8080` | Gateway to send requests to. |
+| `API_KEY` | `sk-gw-dev-local-key` | Key used for the successful requests. |
+| `RATE` | `4` | Requests per second. In compose set it with `DEMO_RATE`. |
 
 ## Mock provider (`cmd/mockprovider`)
 
@@ -37,7 +52,7 @@ Seeding is meant for local development and tests. Do not enable it in production
 
 ## Compose-level variables
 
-`deploy/docker-compose.yml` forwards these from your shell or a `.env` file next to it: `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `ADMIN_JWT_SECRET`, `MASTER_KEY`, `SEED_API_KEY`, `UPSTREAM_HEADER_TIMEOUT_SEC`, `HEALTH_INTERVAL_SEC`. The built-in defaults are for local use only.
+`deploy/docker-compose.yml` forwards these from your shell or a `.env` file next to it: `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `ADMIN_JWT_SECRET`, `MASTER_KEY`, `SEED_API_KEY`, `UPSTREAM_HEADER_TIMEOUT_SEC`, `HEALTH_INTERVAL_SEC`, `JAEGER_UI_URL`, `DEMO_RATE` (demo overlay). The built-in defaults are for local use only.
 
 ## Fixed behaviour worth knowing
 

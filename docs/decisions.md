@@ -61,3 +61,20 @@ Short records of choices that shaped the design. Each one was made while buildin
 **Problem.** Instrumentation should not cost deployments that do not use tracing.
 **Decision.** Real exporters exist only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. The trace-context propagator is always installed, so an incoming `traceparent` is continued and forwarded upstream either way.
 **Trade-off.** Traces only; metrics stay in Prometheus rather than being duplicated in OpenTelemetry.
+
+## Live traffic from a bounded in-memory buffer
+
+**Problem.** The console should show requests as they happen, with per-stage timings, without adding storage or slowing requests down.
+**Decision.** A fixed-size ring buffer with non-blocking fan-out to SSE subscribers. A slow viewer loses events; the request path never waits. Stage timings are plain `time.Since` marks in the existing pipeline stages.
+**Trade-off.** The view is per instance and forgotten on restart; with several instances the page shows the instance behind the load balancer. Durable numbers still come from MySQL usage records.
+
+## Chaos is limited to registered mock providers and off by default
+
+**Problem.** A fault-injection button is dangerous if it can ever run against real providers or be pointed at arbitrary addresses.
+**Decision.** The endpoints exist only with `CHAOS_ENABLED=true` (set only in the demo overlay), accept only the base URL of an enabled provider of kind `mock`, and write every injection to the audit log. The demo API key is likewise exposed to the browser only in demo mode.
+**Trade-off.** Faults can only be injected into mocks, which is the point for demos; drills against real providers need other tools.
+
+## The console calls the public API for the Playground
+
+**Decision.** The Playground sends a normal `/v1/chat/completions` request with a real key (kept in `sessionStorage`) instead of a special admin shortcut, so it exercises auth, limits, billing and failover exactly like a client, and its request appears in Live Traffic.
+**Trade-off.** The user must supply a key; demo mode offers one with a button.
