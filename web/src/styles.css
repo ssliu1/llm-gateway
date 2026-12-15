@@ -234,3 +234,27 @@ pre.json {
     animation: none;
   }
 }
+
+/* Topology */
+@keyframes topo-flow {
+  to {
+    stroke-dashoffset: -18;
+  }
+}
+.topo-flow {
+  animation: topo-flow linear infinite;
+}
+@keyframes topo-pulse {
+  50% {
+    stroke-opacity: 0.35;
+  }
+}
+.topo-pulse {
+  animation: topo-pulse 1.4s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .topo-flow,
+  .topo-pulse {
+    animation: none;
+  }
+}

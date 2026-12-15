@@ -195,6 +195,7 @@ func seedIfRequested(ctx context.Context, sqlDB *sql.DB) error {
 	return seed.Run(ctx, sqlDB, seed.Options{
 		APIKey:        env("SEED_API_KEY", ""),
 		MockBaseURL:   env("MOCK_BASE_URL", "http://127.0.0.1:9000"),
+		MockBaseURLB:  env("MOCK_BASE_URL_B", ""),
 		RPM:           envInt("SEED_RPM", 600),
 		TPM:           envInt("SEED_TPM", 600000),
 		BalanceMicros: int64(envInt("SEED_BALANCE_MICROS", 100_000_000)), // 100 currency units
@@ -278,6 +279,7 @@ func newAdminServer(ctx context.Context, sqlDB *sql.DB, rdb *redis.Client, bill 
 	return &admin.Server{
 		DB: sqlDB, RDB: rdb, Billing: bill, Cipher: cph, JWTSecret: []byte(jwtSecret),
 		TokenTTL: 12 * time.Hour, Breakers: breakers, Health: health, Live: live, JaegerURL: env("JAEGER_UI_URL", ""),
+		ChaosEnabled: env("CHAOS_ENABLED", "") == "true",
 	}, nil
 }
 
