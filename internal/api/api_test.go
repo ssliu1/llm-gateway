@@ -23,6 +23,7 @@ import (
 	"github.com/ssliu1/llm-gateway/internal/cache"
 	"github.com/ssliu1/llm-gateway/internal/config"
 	"github.com/ssliu1/llm-gateway/internal/idempotency"
+	"github.com/ssliu1/llm-gateway/internal/livefeed"
 	"github.com/ssliu1/llm-gateway/internal/mockprovider"
 	"github.com/ssliu1/llm-gateway/internal/observability"
 	"github.com/ssliu1/llm-gateway/internal/providers"
@@ -120,7 +121,7 @@ func newEnv(t *testing.T, s setup) (*env, func(path, body string, hdr map[string
 	opt := api.DefaultOptions()
 	opt.RetryBase, opt.RetryMax = time.Millisecond, 5*time.Millisecond
 	h := &api.Handler{
-		Cfg: config.NewHolder(snap), Limiter: ratelimit.New(rdb), Usage: uw,
+		Cfg: config.NewHolder(snap), Limiter: ratelimit.New(rdb), Usage: uw, Live: livefeed.New(100),
 		Metrics: observability.NewMetrics(), Breakers: resilience.NewRegistry(resilience.DefaultBreakerConfig()),
 		HTTP: providers.NewHTTPClient(s.header), Opt: opt,
 	}

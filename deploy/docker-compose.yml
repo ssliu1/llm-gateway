@@ -48,6 +48,7 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
       UPSTREAM_HEADER_TIMEOUT_SEC: ${UPSTREAM_HEADER_TIMEOUT_SEC:-60}
       HEALTH_INTERVAL_SEC: ${HEALTH_INTERVAL_SEC:-10}
+      JAEGER_UI_URL: ${JAEGER_UI_URL:-http://localhost:16686}
     depends_on:
       mysql: { condition: service_healthy }
       redis: { condition: service_healthy }
