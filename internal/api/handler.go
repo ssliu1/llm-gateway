@@ -29,6 +29,7 @@ import (
 	"github.com/ssliu1/llm-gateway/internal/cache"
 	"github.com/ssliu1/llm-gateway/internal/config"
 	"github.com/ssliu1/llm-gateway/internal/idempotency"
+	"github.com/ssliu1/llm-gateway/internal/livefeed"
 	"github.com/ssliu1/llm-gateway/internal/observability"
 	"github.com/ssliu1/llm-gateway/internal/providers"
 	"github.com/ssliu1/llm-gateway/internal/ratelimit"
@@ -74,6 +75,7 @@ type Handler struct {
 	Budget   *budget.Store        // may be nil (budgets not enforced)
 	Cache    *cache.Store         // may be nil (no response cache)
 	Usage    *usage.Writer
+	Live     *livefeed.Feed // may be nil (no live feed for the console)
 	Metrics  *observability.Metrics
 	Breakers *resilience.Registry
 	HTTP     *http.Client
@@ -138,6 +140,10 @@ type reqState struct {
 	cacheKey  string // set when a fresh successful response should be written to the cache
 	cacheBody []byte
 	cost      int64 // amount actually charged
+
+	stream  bool
+	stages  []livefeed.Stage // timing of each pipeline stage, for the request detail view
+	errCode string           // machine-readable error code when the request was rejected or failed
 
 	idemKey string
 	idemFP  string
@@ -206,9 +212,19 @@ func (h *Handler) startTrace(w http.ResponseWriter, r *http.Request, ep endpoint
 	return ctx
 }
 
+// mark records that a pipeline stage ran from the given time until now.
+func (st *reqState) mark(name string, from time.Time) {
+	st.stages = append(st.stages, livefeed.Stage{
+		Name:    name,
+		StartMs: float64(from.Sub(st.start).Microseconds()) / 1000,
+		DurMs:   float64(time.Since(from).Microseconds()) / 1000,
+	})
+}
+
 // reject records the status for the wrap-up step and writes an OpenAI-style error.
 func (c *call) reject(status int, typ, code, msg string) {
 	c.st.status = status
+	c.st.errCode = code
 	writeError(c.w, status, typ, code, msg)
 }
 
@@ -226,6 +242,7 @@ func (c *call) authenticate() bool {
 		return false
 	}
 	c.key, c.st.key = key, key
+	c.st.mark("auth", c.st.start)
 	c.st.span.SetAttributes(attribute.Int64("org.id", key.OrgID), attribute.Int64("key.id", key.ID))
 	return true
 }
@@ -250,6 +267,7 @@ func (c *call) parseRequest() bool {
 		return false
 	}
 	c.isStream = c.ep.stream && body.Bool("stream")
+	st.stream = c.isStream
 	if c.ep.kind == "chat" {
 		c.maxTokens = body.Int("max_tokens")
 		if v := body.Int("max_completion_tokens"); v > 0 {
@@ -318,7 +336,9 @@ func (c *call) checkRateLimit() bool {
 	est := st.estInput + c.maxTokens
 	st.limit = ratelimit.Limit{RPM: key.RPM, TPM: key.TPM}
 	_, span := tracing.Tracer().Start(c.ctx, "ratelimit")
+	t0 := time.Now()
 	res := h.Limiter.Allow(c.ctx, key.ID, st.limit, est)
+	st.mark("ratelimit", t0)
 	span.SetAttributes(attribute.Bool("allowed", res.Allowed), attribute.Bool("degraded", res.Degraded))
 	span.End()
 	if res.Degraded {
@@ -395,7 +415,9 @@ func (c *call) serveFromCache() bool {
 		return false
 	}
 	_, span := tracing.Tracer().Start(c.ctx, "cache.lookup")
+	t0 := time.Now()
 	hit, ok := h.Cache.Get(c.ctx, ck)
+	st.mark("cache", t0)
 	span.SetAttributes(attribute.Bool("hit", ok))
 	span.End()
 	if ok {
@@ -421,7 +443,9 @@ func (c *call) reserveBalance() bool {
 		return true
 	}
 	_, span := tracing.Tracer().Start(c.ctx, "billing.freeze", trace.WithAttributes(attribute.Int64("amount_micros", maxCost)))
+	t0 := time.Now()
 	balance, err := h.Billing.Freeze(c.ctx, c.key.OrgID, st.id, maxCost)
+	st.mark("billing.freeze", t0)
 	if err != nil && !errors.Is(err, billing.ErrInsufficient) {
 		span.RecordError(err)
 	}
@@ -445,7 +469,9 @@ func (c *call) reserveBalance() bool {
 func (c *call) forward() {
 	h, st := c.h, c.st
 	st.reachedUp = true
+	t0 := time.Now()
 	up, fail := h.callUpstream(c.ctx, c.snap, c.ep.path, c.routes, c.body, c.isStream)
+	st.mark("upstream", t0) // for streams this is the time to the first byte
 	if fail != nil {
 		c.relayFailure(fail)
 		return
@@ -456,11 +482,13 @@ func (c *call) forward() {
 	st.price = c.snap.Prices[config.PriceKey{ProviderID: up.prov.ID, UpstreamModel: up.route.UpstreamModel}]
 	c.w.Header().Set("X-Gateway-Provider", up.prov.Name)
 
+	t1 := time.Now()
 	if c.isStream {
 		h.replyStream(c.w, c.ctx, st, up)
 	} else {
 		h.replyNonStream(c.w, st, up)
 	}
+	st.mark("response", t1)
 }
 
 // relayFailure turns a failed upstream call into the response the client gets.
@@ -471,6 +499,7 @@ func (c *call) relayFailure(fail *upstreamFail) {
 	case fail.passthrough != nil:
 		// The upstream rejected the request itself (4xx): the caller is told as is.
 		c.st.status = fail.passthrough.status
+		c.st.errCode = "upstream_rejected"
 		c.w.Header().Set("Content-Type", "application/json")
 		c.w.WriteHeader(fail.passthrough.status)
 		c.w.Write(fail.passthrough.body)

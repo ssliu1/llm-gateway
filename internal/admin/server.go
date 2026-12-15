@@ -18,6 +18,7 @@ import (
 	"github.com/ssliu1/llm-gateway/internal/billing"
 	"github.com/ssliu1/llm-gateway/internal/config"
 	"github.com/ssliu1/llm-gateway/internal/crypto"
+	"github.com/ssliu1/llm-gateway/internal/livefeed"
 	"github.com/ssliu1/llm-gateway/internal/resilience"
 	"github.com/ssliu1/llm-gateway/internal/usage"
 )
@@ -37,6 +38,8 @@ type Server struct {
 	TokenTTL  time.Duration
 	Breakers  *resilience.Registry // optional: shows breaker state on the providers page
 	Health    HealthSource         // optional: shows probe results on the providers page
+	Live      *livefeed.Feed       // optional: in-memory feed behind the Live Traffic page
+	JaegerURL string               // optional: base URL of the Jaeger UI, used for trace links in the console
 
 	lastRollup atomic.Int64 // unix nanos of the last on-demand rollup refresh
 }
@@ -66,6 +69,10 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /admin/api/prices", s.authed(s.listPrices))
 	mux.HandleFunc("POST /admin/api/prices", s.authed(s.createPrice))
 
+	mux.HandleFunc("GET /admin/api/meta", s.authed(s.meta))
+	mux.HandleFunc("GET /admin/api/live/recent", s.authed(s.liveRecent))
+	mux.HandleFunc("GET /admin/api/live/stream", s.authed(s.liveStream))
+	mux.HandleFunc("GET /admin/api/live/requests/{id}", s.authed(s.liveRequest))
 	mux.HandleFunc("GET /admin/api/overview", s.authed(s.overview))
 	mux.HandleFunc("GET /admin/api/usage/summary", s.authed(s.usageSummary))
 	mux.HandleFunc("GET /admin/api/usage/events", s.authed(s.usageEvents))

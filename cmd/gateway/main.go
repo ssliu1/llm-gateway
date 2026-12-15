@@ -25,6 +25,7 @@ import (
 	"github.com/ssliu1/llm-gateway/internal/crypto"
 	"github.com/ssliu1/llm-gateway/internal/db"
 	"github.com/ssliu1/llm-gateway/internal/idempotency"
+	"github.com/ssliu1/llm-gateway/internal/livefeed"
 	"github.com/ssliu1/llm-gateway/internal/observability"
 	"github.com/ssliu1/llm-gateway/internal/providers"
 	"github.com/ssliu1/llm-gateway/internal/ratelimit"
@@ -117,6 +118,7 @@ func run() error {
 	startBackgroundWorkers(bgCtx, sqlDB, rdb, bill, holder, cph, metrics)
 	health := startHealthChecks(bgCtx, holder, breakers, httpClient, metrics)
 
+	live := livefeed.New(2000) // recent requests for the console; kept in memory only
 	h := &api.Handler{
 		Cfg:      holder,
 		Limiter:  ratelimit.New(rdb),
@@ -126,6 +128,7 @@ func run() error {
 		Budget:   budget.New(rdb),
 		Cache:    cache.New(rdb, 7*24*time.Hour),
 		Usage:    uw,
+		Live:     live,
 		Metrics:  metrics,
 		Breakers: breakers,
 		HTTP:     httpClient,
@@ -135,7 +138,7 @@ func run() error {
 	// The admin API shares the process and port but has its own routes and its own (JWT) authentication.
 	root := http.NewServeMux()
 	root.Handle("/", h.Routes())
-	if adm, err := newAdminServer(ctx, sqlDB, rdb, bill, cph, breakers, health); err != nil {
+	if adm, err := newAdminServer(ctx, sqlDB, rdb, bill, cph, breakers, health, live); err != nil {
 		return err
 	} else if adm != nil {
 		root.Handle("/admin/api/", adm.Routes())
@@ -263,7 +266,7 @@ func startHealthChecks(ctx context.Context, holder *config.Holder, breakers *res
 // newAdminServer creates the admin API and its first admin user. It returns nil when ADMIN_PASSWORD or
 // ADMIN_JWT_SECRET is missing, which disables the admin API.
 func newAdminServer(ctx context.Context, sqlDB *sql.DB, rdb *redis.Client, bill *billing.Service,
-	cph *crypto.Cipher, breakers *resilience.Registry, health admin.HealthSource) (*admin.Server, error) {
+	cph *crypto.Cipher, breakers *resilience.Registry, health admin.HealthSource, live *livefeed.Feed) (*admin.Server, error) {
 	adminPass, jwtSecret := env("ADMIN_PASSWORD", ""), env("ADMIN_JWT_SECRET", "")
 	if adminPass == "" || jwtSecret == "" {
 		slog.Warn("admin API disabled: set ADMIN_PASSWORD and ADMIN_JWT_SECRET to enable it")
@@ -274,7 +277,7 @@ func newAdminServer(ctx context.Context, sqlDB *sql.DB, rdb *redis.Client, bill 
 	}
 	return &admin.Server{
 		DB: sqlDB, RDB: rdb, Billing: bill, Cipher: cph, JWTSecret: []byte(jwtSecret),
-		TokenTTL: 12 * time.Hour, Breakers: breakers, Health: health,
+		TokenTTL: 12 * time.Hour, Breakers: breakers, Health: health, Live: live, JaegerURL: env("JAEGER_UI_URL", ""),
 	}, nil
 }
 
