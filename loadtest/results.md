@@ -3,6 +3,25 @@
 Every number in this file was measured by running the commands shown next to it. Nothing is estimated or taken from another source.
 Derived values (differences, ratios) are marked as derived and show how they were computed.
 
+
+## Summary
+
+| Scenario | Key result | Takeaway |
+| --- | --- | --- |
+| Gateway overhead (500 req/s, 1 gateway) | median +1.39 to +1.49 ms over a direct call; p99 6.27-27.34 ms | Small and stable at the median; tail varies between runs |
+| Streaming time to first byte | +0.96 ms at the median, +1.45 ms at p99 | Streaming adds about 1 ms |
+| Throughput, one organization | 657-702 req/s achieved at targets of 1000 and above | Limited by one balance row in MySQL |
+| Throughput, 10 organizations | 1981 req/s achieved at a 2000 target, p99 373 ms | About 2000 req/s per gateway on this machine |
+| Rate limit, 3 instances | 301-302 allowed of 1000 for a 300/min key | Within 2 requests of the quota |
+| Concurrent balance deduction | 25 successes and 175 `402` for a balance covering 25 | Exact, never negative |
+| Provider returns 503 | 18,001 of 18,001 succeeded | Failover is invisible to clients |
+| Provider hangs | failures 3,286 before the fix, 931 after (318 with 2 s probes) | Found by the drill and fixed |
+| Redis stopped | 17,846 of 17,846 succeeded; median 1.8 ms to 85-94 ms | Fail-open, but slower |
+| Config hot reload | 12,001 of 12,001 succeeded; 0 old-route responses after the call | Instant for practical purposes |
+| Cache | 98.95% hits; median 0.65 ms vs 203.64 ms uncached | Hits skip the upstream call and all database writes |
+
+Details, commands and caveats follow.
+
 ## Environment
 
 | Item | Value |
@@ -86,7 +105,7 @@ All rows: non-streaming chat, unique bodies, mock instant, 20 s, one gateway.
 | 4000 / s | 2021.8 / s | 36,216 | 1.6 s | 4.1 s | 6.74 s |
 
 **What limits a single organization.** While a 1500 requests/s single-org run was in progress, `docker stats` showed gateway 64% CPU, MySQL 81% CPU, Redis 2% CPU, mock provider 8% CPU, and `SHOW FULL PROCESSLIST` was full of queued `UPDATE accounts ... WHERE org_id = 1` statements (the freeze and the settle of every request update the same row). The same load spread over 10 organizations scaled to about 2000 requests/s, which supports this explanation.
-Running `SET GLOBAL innodb_flush_log_at_trx_commit=2` (no fsync per commit, not durable for the last second) at runtime raised the single-org result at 1500 requests/s from 657 to 902 requests/s. So commit cost is part of it, but serialization on the row is the main limit. The setting was restored to 1 afterwards. No code change was made for this; see `docs/开发过程.md`.
+Running `SET GLOBAL innodb_flush_log_at_trx_commit=2` (no fsync per commit, not durable for the last second) at runtime raised the single-org result at 1500 requests/s from 657 to 902 requests/s. So commit cost is part of it, but serialization on the row is the main limit. The setting was restored to 1 afterwards. No code change was made for this; see the repository history.
 
 ## 4. Rate limit accuracy across instances
 
@@ -137,7 +156,7 @@ The primary was set to accept requests and never answer (`hang`) from t=10 s unt
 | after the fix (`897dd4a`) | 10 s | 6,790 | 5,859 | 931 | from t≈40 s (402 of 490 requests started in the 40–50 s window succeeded), all of them from t=50 s |
 | after the fix (`897dd4a`) | 2 s | 7,266 | 6,948 | 318 | from t≈20 s (the 20–25 s window: 250 ok, 3 failed) |
 
-Cause: hung calls never complete, and a client cancellation is deliberately not counted as a provider failure, so the breaker's call window never saw a failure; the health probe added only one failure per 10 s to a window of old successes. The fix opens a closed breaker after 3 consecutive failed health probes (`ProbeFailuresToOpen`). Detection time is therefore about 3 × probe interval. Details in `docs/开发过程.md`.
+Cause: hung calls never complete, and a client cancellation is deliberately not counted as a provider failure, so the breaker's call window never saw a failure; the health probe added only one failure per 10 s to a window of old successes. The fix opens a closed breaker after 3 consecutive failed health probes (`ProbeFailuresToOpen`). Detection time is therefore about 3 × probe interval. Details in the repository history.
 For comparison, a provider that answers 503 immediately (section 6) caused no failed requests at all.
 
 ## 8. Redis outage

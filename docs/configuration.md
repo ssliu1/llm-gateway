@@ -1,0 +1,47 @@
+# Configuration
+
+All configuration is through environment variables. `deploy/docker-compose.yml` sets development defaults; `.env.example` lists the variables you normally change.
+
+## Gateway (`cmd/gateway`)
+
+| Variable | Default | Required | Description |
+| --- | --- | --- | --- |
+| `MYSQL_DSN` | `root:root@tcp(127.0.0.1:3306)/llmgw` | yes (in practice) | MySQL connection string. Migrations run at startup under a MySQL advisory lock, so several instances can start together. |
+| `REDIS_ADDR` | `127.0.0.1:6379` | yes (in practice) | Redis address, used for rate limits, concurrency limits, budgets, cache, idempotency and config-change notifications. |
+| `HTTP_ADDR` | `:8080` | no | Listen address for the public API, the admin API and `/metrics`. |
+| `MASTER_KEY` | none | **yes** | Base64 of 32 random bytes (`openssl rand -base64 32`). Encrypts provider credentials at rest with AES-256-GCM. Losing it makes stored credentials unreadable; the gateway refuses to start with a wrong key. |
+| `ADMIN_USERNAME` | `admin` | no | Username of the first admin, created at startup if it does not exist. An existing admin's password is never reset. |
+| `ADMIN_PASSWORD` | none | no | Password of the first admin. The admin API and console login are disabled unless both this and `ADMIN_JWT_SECRET` are set. |
+| `ADMIN_JWT_SECRET` | none | no | Secret used to sign admin tokens (HS256). Use a long random value. |
+| `UPSTREAM_HEADER_TIMEOUT_SEC` | `60` | no | How long to wait for an upstream provider's response headers. Non-streaming calls additionally have a 120 s total limit. |
+| `HEALTH_INTERVAL_SEC` | `10` | no | Interval of active provider health probes (`GET /v1/models`). `0` disables probing. A hanging provider is detected after about three intervals. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | none | no | OTLP/HTTP endpoint for traces, for example `http://otel-collector:4318`. Tracing is off when unset. The standard `OTEL_*` variables (such as `OTEL_SERVICE_NAME`) are honoured. |
+
+## Development seed
+
+Seeding is meant for local development and tests. Do not enable it in production.
+
+| Variable | Default | Required | Description |
+| --- | --- | --- | --- |
+| `SEED_DEV` | unset | no | Set to `true` to create a demo organization, project, API key, mock providers and model aliases at startup. |
+| `SEED_API_KEY` | none | with `SEED_DEV` | Plaintext value of the demo API key. |
+| `SEED_RPM` / `SEED_TPM` | `600` / `600000` | no | Rate limits of the demo key. |
+| `SEED_BALANCE_MICROS` | `100000000` | no | Demo balance in micro-units (1 unit = 1,000,000 micro-units), so the default is 100. |
+| `MOCK_BASE_URL` | `http://127.0.0.1:9000` | no | Base URL of the mock provider the seed points the demo providers at. |
+
+## Mock provider (`cmd/mockprovider`)
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `-addr` | `:9000` | Listen address. Faults (delay, error rate, outage, hang, broken stream) are set at runtime with `POST /admin/faults`. |
+
+## Compose-level variables
+
+`deploy/docker-compose.yml` forwards these from your shell or a `.env` file next to it: `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `ADMIN_JWT_SECRET`, `MASTER_KEY`, `SEED_API_KEY`, `UPSTREAM_HEADER_TIMEOUT_SEC`, `HEALTH_INTERVAL_SEC`. The built-in defaults are for local use only.
+
+## Fixed behaviour worth knowing
+
+- Circuit breaker: opens at a 50% failure ratio over the last 20 calls (at least 10), or after 3 consecutive failed health probes; stays open for 30 s, then allows one trial request.
+- Retries: at most 2 retries with jittered exponential backoff, only before the first response byte.
+- Usage details are kept for 90 days; the hourly rollup is kept indefinitely.
+- Cached responses expire after 7 days; reserved-but-unsettled balance is released after 10 minutes.

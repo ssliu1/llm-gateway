@@ -1,0 +1,102 @@
+# Architecture
+
+The gateway is a single Go binary (`cmd/gateway`). Instances are stateless: shared state lives in MySQL (configuration, money, usage) and Redis (counters, cache, idempotency, change notifications), so you can run as many instances as you need behind a load balancer. The admin API and the console use the same process and database.
+
+```mermaid
+flowchart LR
+    App[Client app] -->|OpenAI-compatible API| GW
+    Console[Console] -->|/admin/api| GW
+    subgraph GW[Gateway instance]
+        direction TB
+        P[Request pipeline]
+        S[(In-memory config snapshot)]
+    end
+    GW --> Redis[(Redis)]
+    GW --> MySQL[(MySQL)]
+    GW -->|retry / failover| A[Provider A]
+    GW --> B[Provider B]
+    GW --> C[Anthropic]
+    GW -.->|OTLP traces| Jaeger
+    Prom[Prometheus] -.->|/metrics| GW
+```
+
+## Request lifecycle
+
+```mermaid
+flowchart TD
+    A[Authenticate API key] --> B[Parse and validate body]
+    B --> C{Idempotency-Key?}
+    C -->|replay| R1[Return stored response]
+    C -->|new| D[Rate limit: RPM and TPM]
+    D -->|rejected| E1[429 + Retry-After]
+    D --> F[Concurrency slot]
+    F --> G[Daily / monthly budget]
+    G --> H{Cache hit?}
+    H -->|yes| R2[Return cached response, no charge]
+    H -->|no| I[Order routes: priority, then weight]
+    I --> J[Freeze balance]
+    J -->|insufficient| E2[402]
+    J --> K[Call upstream: breaker, retry, failover]
+    K --> L[Stream or return the response]
+    L --> M[Settle balance, refund tokens, write cache]
+    M --> N[Async usage event, metrics, trace]
+```
+
+Every step that must be undone (limiter tokens, concurrency slot, balance reservation, idempotency lock) is released by one deferred wrap-up function, so no early return can leak a reservation.
+
+## Core mechanisms
+
+**Rate limiting.** Two token buckets per API key (requests per minute, tokens per minute) live in Redis and are updated by one Lua script, so a check is atomic across instances and a rejected request consumes nothing from either bucket. The token bucket is reserved up front (estimated input plus `max_tokens`) and the unused part is refunded when the real usage is known. If Redis is unreachable the gateway falls back to a per-instance local limiter and keeps serving (fail-open); the degraded count is exposed as a metric.
+
+**Concurrency limit.** Streams can last minutes, so requests per minute cannot bound how many are in flight. Each key has a Redis sorted set of active request ids scored by expiry time. A Lua script drops expired entries and admits a request only if the set is below the limit. A crashed instance's slots expire by themselves.
+
+**Balance reservation and settlement.** Money is stored as integer micro-units. Before calling upstream, the worst-case cost over the candidate routes is reserved with one conditional `UPDATE ... WHERE balance_micros >= ?`; the check and the deduction are a single atomic statement and a `CHECK` constraint backs it up. After the call the real cost (rounded up, capped at the reservation) is charged and the rest is returned. Every step is a row in `balance_txns` with `UNIQUE(request_id, type)`, so a retried settlement cannot double charge, and a reconciler releases reservations that were never settled (for example after a crash). Billing fails closed: if the reservation cannot be made, the request is refused.
+
+**Circuit breaker, retry and failover.** Each provider has an in-process breaker (closed, open, half-open) that opens at a 50% failure ratio over a sliding window, or after consecutive failed active health probes (a hanging provider produces no failed calls, only probes see it). Failed attempts are retried with jittered backoff and moved to the next provider in the route order. This only happens before the first response byte: streams wait for one byte before the attempt counts as successful, and after that an upstream error ends the stream instead of being retried, because the client has already received output.
+
+**Idempotency.** With an `Idempotency-Key`, the first request takes a Redis lock (`SET NX`) keyed by API key and a fingerprint of the body. A repeat gets the stored response (marked `Idempotent-Replayed`), a repeat while the first is running gets `409`, and the same key with a different body gets `422`. Because Redis can lose data, `usage_events.request_id` is also a primary key, so accounting is exactly-once even if the lock is lost.
+
+**Routing.** A model alias maps to routes `(provider, upstream model, priority, weight)`. For each request the gateway builds the full attempt order: priority groups ascending, and inside a group a weighted random permutation without replacement. The first element is chosen proportionally to weight, a retry naturally lands on another member of the same group, and a lower-priority group is used only when the higher one is exhausted.
+
+**Protocol conversion.** Clients always speak the OpenAI format. For Anthropic providers the gateway converts the request (system prompt extraction, message merging, tool calls) and converts the response and the streaming event sequence back. Conversion is tested against hand-written sample files in `internal/providers/testdata`.
+
+**Cache.** Embeddings and non-streaming chat requests with `temperature: 0` are cached in Redis by a hash of organization, model alias and the normalized request body. The cache is checked before the balance is reserved, so a hit costs nothing and needs no database write.
+
+**Streaming.** SSE is forwarded chunk by chunk with flushing. The gateway asks upstream to include token usage in the last chunk, records time to first token, and detects client disconnects to cancel the upstream call.
+
+**Hot reload.** Keys, providers, routes and prices are loaded into an immutable snapshot held in an atomic pointer, so the request path never touches MySQL for configuration. Any change increments a version in MySQL and publishes a Redis message; every instance reloads on the message and also polls the version every 30 s in case a message is lost. The version is read before the data so a reload can never mark old data as new.
+
+**Credentials and admin access.** Provider credentials are encrypted with AES-256-GCM (`enc:v1:` prefix) and decrypted only into the in-memory snapshot. Admin API calls use a separate HS256 token, and every change writes an audit row with before and after state (never secrets).
+
+**Observability.** Prometheus metrics at `/metrics`; OpenTelemetry traces with a span per pipeline stage and per upstream attempt, W3C `traceparent` accepted and forwarded; JSON logs carry `request_id` and `trace_id`.
+
+## Data model
+
+| Table | Purpose |
+| --- | --- |
+| `orgs`, `projects` | Tenants. Balance belongs to the organization, keys to projects. |
+| `api_keys` | SHA-256 hash and prefix of the key, limits (RPM, TPM, concurrency, budgets), model allow-list, disabled flag. |
+| `providers` | Upstream providers: kind, base URL, encrypted credential, enabled flag. |
+| `models`, `model_routes` | Model aliases and their routes (provider, upstream model, priority, weight). |
+| `prices` | Price per million input/output tokens for a provider and upstream model; the newest row wins. |
+| `accounts` | Balance and reserved amount per organization. |
+| `balance_txns` | Append-only ledger: `topup`, `freeze`, `settle`, `release`; unique per request and type. |
+| `usage_events` | One row per request (tokens, cost, latency, status); primary key is the request id; kept 90 days. |
+| `usage_hourly` | Hourly rollup per key, model and provider, recomputed idempotently; kept indefinitely. |
+| `config_version` | Counter that triggers snapshot reloads. |
+| `admins`, `audit_logs` | Console users (bcrypt) and the change history. |
+
+## Repository layout
+
+```
+cmd/gateway, cmd/mockprovider   binaries
+internal/api                    public API and request pipeline
+internal/admin                  admin API (auth, tenants, catalog, usage)
+internal/{auth,config,billing,budget,cache,idempotency,ratelimit,
+          resilience,routing,providers,stream,usage,crypto,tracing,
+          observability,seed,db,mockprovider,testutil}
+migrations/                     SQL migrations, applied at startup
+web/                            React console
+deploy/                         docker compose, Prometheus and collector config
+loadtest/                       k6 scripts and results
+```

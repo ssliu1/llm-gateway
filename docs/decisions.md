@@ -1,0 +1,63 @@
+# Engineering decisions
+
+Short records of choices that shaped the design. Each one was made while building and testing the gateway.
+
+## Conditional UPDATE for balance reservation
+
+**Problem.** With a balance that covers 5 requests, 100 concurrent requests must produce exactly 5 successes and never a negative balance.
+**Decision.** Reserve with `UPDATE accounts SET balance = balance - ? WHERE org_id = ? AND balance >= ?` and check the affected rows. A `CHECK (balance >= 0)` constraint and a unique ledger key per request and type back it up.
+**Trade-off.** The check and the deduction are one atomic statement, so locks are short. All requests of one organization still serialize on one row, which limits a single organization to roughly 650-900 requests/s (see `loadtest/results.md`).
+
+## First byte defines the point of no return
+
+**Problem.** Retrying a failed stream after the client received output would duplicate or corrupt it, but `http.Client.Do` returns as soon as headers arrive.
+**Decision.** For streams, wait for one byte with `Peek(1)` before counting the attempt as successful; for non-streaming calls, read the whole body first. Retry and failover only happen before that point.
+**Trade-off.** One extra byte of waiting. An upstream that fails after the first byte ends the stream with an error instead of recovering.
+
+## Active health probes can open the breaker
+
+**Problem.** A provider that hangs produces no failed calls: clients give up first, and a client cancellation is not the provider's fault. A fault drill showed no failover at all for about 85 seconds.
+**Decision.** The breaker also opens after 3 consecutive failed health probes, independent of the call window.
+**Trade-off.** Detection takes about three probe intervals (about 30 s by default, about 10 s with 2 s probes). Shortening upstream timeouts instead would break slow models; counting client cancellations as failures would let users trip the breaker.
+
+## Weighted random permutation for routing
+
+**Problem.** Picking one provider by weight does not say where a retry should go.
+**Decision.** Build the whole attempt order per request: priority groups ascending, and a weighted random permutation without replacement inside each group.
+**Trade-off.** The first choice follows the weights, retries stay within the group, and a lower-priority group is reached only when the group above is exhausted. The order is computed per request, which costs a few allocations.
+
+## Cache before balance reservation
+
+**Problem.** Checking the cache after reserving the balance makes every hit pay for two database writes.
+**Decision.** Look up the cache first; a hit returns without touching balance, budget settlement or the database.
+**Trade-off.** An organization with zero balance can still read responses that are already cached, which costs the operator nothing.
+
+## Recompute the hourly rollup instead of accumulating
+
+**Problem.** Usage events are written asynchronously, so late events can land in hours that were already counted; accumulating needs a watermark and breaks when a job runs twice.
+**Decision.** Every minute, recompute the last 48 hours from `usage_events` and overwrite the rollup rows; backfill everything at startup.
+**Trade-off.** Idempotent and self-healing, at the cost of rescanning two days of events each run. Details are purged after 90 days; the rollup keeps the history.
+
+## Concurrency limit as an expiring sorted set
+
+**Problem.** A plain counter leaks slots when an instance crashes mid-request.
+**Decision.** Store active request ids in a Redis sorted set scored by expiry; a Lua script prunes expired entries and admits atomically.
+**Trade-off.** Slots heal by themselves after the TTL. A request that runs longer than the TTL loses its slot early; there is no renewal.
+
+## Credentials encrypted with a versioned format
+
+**Problem.** Provider keys must not sit in the database in plaintext, and the scheme must be replaceable later.
+**Decision.** AES-256-GCM with a random nonce per value, stored as `enc:v1:<base64>`; the master key comes from the environment. Unprefixed values are legacy plaintext and are migrated at startup. A wrong key fails startup instead of sending garbage upstream.
+**Trade-off.** Simple and authenticated, but there is no key rotation yet.
+
+## Hand-written HS256 tokens for the admin API
+
+**Problem.** Console authentication must be separate from API keys, and a general JWT library is more than the fixed use needs.
+**Decision.** About 40 lines on the standard library: the algorithm is fixed on the server (so `alg: none` is meaningless), signatures are compared in constant time, and unknown users still pay for a bcrypt comparison.
+**Trade-off.** No refresh tokens or other algorithms; tokens expire after 12 hours.
+
+## Tracing is a no-op unless configured
+
+**Problem.** Instrumentation should not cost deployments that do not use tracing.
+**Decision.** Real exporters exist only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. The trace-context propagator is always installed, so an incoming `traceparent` is continued and forwarded upstream either way.
+**Trade-off.** Traces only; metrics stay in Prometheus rather than being duplicated in OpenTelemetry.

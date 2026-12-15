@@ -313,7 +313,7 @@ func (h *Handler) serve(ep endpoint, w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 5. Cache: a hit needs no reservation and no upstream call. (The design doc checks the cache after the
-	// reservation; looking first avoids two MySQL writes for every hit, see docs/开发过程.md.)
+	// reservation; looking first avoids two MySQL writes for every hit.)
 	if h.Cache != nil && cacheable(ep, body, isStream) {
 		if ck, err := cache.Key(key.OrgID, ep.kind, st.alias, body); err == nil {
 			_, cSpan := tracing.Tracer().Start(ctx, "cache.lookup")

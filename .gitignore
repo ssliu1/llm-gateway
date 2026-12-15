@@ -1,9 +1,9 @@
-# 密钥和本地配置
+# Secrets and local configuration
 .env
 .env.*
 !.env.example
 
-# 构建产物
+# Build output
 /bin/
 /dist/
 *.exe
@@ -11,20 +11,24 @@
 *.out
 coverage.*
 
-# 数据卷
+# Data volumes
 /data/
 deploy/data/
 
-# 前端
+# Console
 web/node_modules/
 web/dist/
+*.tsbuildinfo
 
-# 系统和编辑器
+# Load test raw output
+loadtest/*.csv
+loadtest/*.json
+
+# OS and editors
 .DS_Store
 .idea/
 .vscode/
-loadtest/*.csv
-loadtest/*.json
+
+# Private working notes
 notes/
 CLAUDE.md
-.DS_Store
