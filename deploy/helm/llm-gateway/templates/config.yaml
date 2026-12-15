@@ -1,0 +1,37 @@
+{{- /* Gateway configuration: plain settings in a ConfigMap, secrets in a Secret (placeholders only, see values.yaml). */ -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gateway-config
+  labels: {{- include "llmgw.labels" . | nindent 4 }}
+data:
+  REDIS_ADDR: "redis:6379"
+  HTTP_ADDR: ":8080"
+  ADMIN_USERNAME: {{ .Values.gateway.adminUsername | quote }}
+  UPSTREAM_HEADER_TIMEOUT_SEC: {{ .Values.gateway.upstreamHeaderTimeoutSec | quote }}
+  HEALTH_INTERVAL_SEC: {{ .Values.gateway.healthIntervalSec | quote }}
+  SHUTDOWN_DRAIN_DELAY_SEC: {{ .Values.gateway.shutdown.drainDelaySeconds | quote }}
+  SHUTDOWN_TIMEOUT_SEC: {{ .Values.gateway.shutdown.timeoutSeconds | quote }}
+  {{- if .Values.gateway.seed.enabled }}
+  SEED_DEV: "true"
+  SEED_RPM: {{ .Values.gateway.seed.rpm | quote }}
+  SEED_TPM: {{ .Values.gateway.seed.tpm | quote }}
+  MOCK_BASE_URL: "http://mockprovider:9000"
+  {{- end }}
+{{- if not .Values.secrets.existingSecret }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "llmgw.secretName" . }}
+  labels: {{- include "llmgw.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  MASTER_KEY: {{ .Values.secrets.masterKey | quote }}
+  ADMIN_PASSWORD: {{ .Values.secrets.adminPassword | quote }}
+  ADMIN_JWT_SECRET: {{ .Values.secrets.adminJwtSecret | quote }}
+  MYSQL_ROOT_PASSWORD: {{ .Values.secrets.mysqlRootPassword | quote }}
+  # The DSN contains the password, so it lives in the Secret too.
+  MYSQL_DSN: {{ printf "root:%s@tcp(mysql:3306)/llmgw" .Values.secrets.mysqlRootPassword | quote }}
+  SEED_API_KEY: {{ .Values.secrets.seedApiKey | quote }}
+{{- end }}

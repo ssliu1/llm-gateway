@@ -183,6 +183,7 @@ type call struct {
 // authenticate -> parse -> idempotency -> rate limit -> concurrency -> budget -> cache -> reserve balance -> upstream.
 // The deferred finish call releases or settles everything the stages acquired, whatever the exit path.
 func (h *Handler) serve(ep endpoint, w http.ResponseWriter, r *http.Request) {
+	h.Metrics.APIRequests.Inc() // counted before anything can reject the request: it is load either way
 	st := &reqState{id: newRequestID(), start: time.Now(), status: http.StatusOK}
 	w.Header().Set("X-Request-Id", st.id)
 	ctx := h.startTrace(w, r, ep, st)

@@ -1,0 +1,124 @@
+{{- $sd := .Values.gateway.shutdown }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  labels: {{- include "llmgw.labels" . | nindent 4 }}
+    app.kubernetes.io/name: gateway
+spec:
+  {{- if not .Values.gateway.autoscaling.enabled }}
+  replicas: {{ .Values.gateway.replicas }}
+  {{- end }}
+  selector:
+    matchLabels: {{- include "llmgw.selector" (dict "ctx" $ "name" "gateway") | nindent 6 }}
+  strategy:
+    type: RollingUpdate
+    # Start a new pod before an old one stops, so capacity never drops during an update.
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  template:
+    metadata:
+      labels: {{- include "llmgw.selector" (dict "ctx" $ "name" "gateway") | nindent 8 }}
+      annotations:
+        # Roll the pods when the configuration or the secrets change.
+        checksum/config: {{ include (print $.Template.BasePath "/config.yaml") . | sha256sum }}
+    spec:
+      # Must cover preStop + drain delay + shutdown timeout, plus a margin for the final wrap-up (6 s).
+      terminationGracePeriodSeconds: {{ add $sd.preStopSeconds $sd.drainDelaySeconds $sd.timeoutSeconds 10 }}
+      initContainers:
+        # Wait for MySQL and Redis so the gateway does not crash-loop while they start (it runs migrations at startup).
+        - name: wait-for-deps
+          image: {{ .Values.images.gateway }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          command: ["sh", "-c", "until nc -z mysql 3306 && nc -z redis 6379; do echo waiting for mysql and redis; sleep 2; done"]
+      containers:
+        - name: gateway
+          image: {{ .Values.images.gateway }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          ports:
+            - { name: http, containerPort: 8080 }
+          envFrom:
+            - configMapRef: { name: gateway-config }
+            - secretRef: { name: {{ include "llmgw.secretName" . }} }
+          # Startup: migrations and the first config load happen before the server listens.
+          startupProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 2
+            failureThreshold: 60
+          # Liveness only checks that the process serves HTTP; a dependency outage must not restart pods.
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+            failureThreshold: 3
+          # Readiness fails once graceful shutdown has started. It does not check Redis: the gateway is fail-open
+          # on Redis, and failing every pod's readiness at once would turn a degradation into an outage.
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 2
+            failureThreshold: 1
+          {{- if gt (int $sd.preStopSeconds) 0 }}
+          lifecycle:
+            preStop:
+              # The pod is removed from the Service when it starts terminating, but kube-proxy on every node needs a
+              # moment to apply that. Sleeping before SIGTERM keeps serving the requests that still arrive meanwhile.
+              exec: { command: ["sleep", "{{ $sd.preStopSeconds }}"] }
+          {{- end }}
+          resources: {{- toYaml .Values.gateway.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+  labels: {{- include "llmgw.labels" . | nindent 4 }}
+    app.kubernetes.io/name: gateway
+spec:
+  type: {{ .Values.gateway.service.type }}
+  selector: {{- include "llmgw.selector" (dict "ctx" $ "name" "gateway") | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      {{- if .Values.gateway.service.nodePort }}
+      nodePort: {{ .Values.gateway.service.nodePort }}
+      {{- end }}
+---
+# At most one gateway pod may be taken down voluntarily (node drain, cluster upgrade) at a time.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: gateway
+  labels: {{- include "llmgw.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: {{ .Values.gateway.pdb.maxUnavailable }}
+  selector:
+    matchLabels: {{- include "llmgw.selector" (dict "ctx" $ "name" "gateway") | nindent 6 }}
+{{- if .Values.gateway.autoscaling.enabled }}
+---
+# Scales on requests per second per pod, a custom metric served by the Prometheus Adapter from gw_api_requests_total.
+# CPU is a poor signal for this gateway: a pod holding hundreds of idle streams uses little CPU.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: gateway
+  labels: {{- include "llmgw.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: gateway }
+  minReplicas: {{ .Values.gateway.autoscaling.minReplicas }}
+  maxReplicas: {{ .Values.gateway.autoscaling.maxReplicas }}
+  metrics:
+    - type: Pods
+      pods:
+        metric: { name: gw_requests_per_second }
+        target: { type: AverageValue, averageValue: {{ .Values.gateway.autoscaling.targetRequestsPerPod | quote }} }
+  behavior:
+    # Scale up without waiting (double, or add 4 pods, every 15 s); scale down slowly to avoid flapping.
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      selectPolicy: Max
+      policies:
+        - { type: Percent, value: 100, periodSeconds: 15 }
+        - { type: Pods, value: 4, periodSeconds: 15 }
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+        - { type: Pods, value: 1, periodSeconds: 60 }
+{{- end }}

@@ -1,0 +1,91 @@
+{{- if .Values.console.enabled }}
+# nginx config for the console in Kubernetes. The image's own config re-resolves the gateway through Docker's DNS
+# (127.0.0.11), which does not exist here; a Service's ClusterIP never changes, so a plain proxy_pass is enough.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: console-nginx
+  labels: {{- include "llmgw.labels" . | nindent 4 }}
+data:
+  default.conf: |
+    server {
+      listen 80;
+      root /usr/share/nginx/html;
+      index index.html;
+
+      location /admin/api/ {
+        proxy_pass http://gateway:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_http_version 1.1;
+        proxy_buffering off;      # live traffic is Server-Sent Events
+        proxy_read_timeout 1h;
+      }
+
+      location /v1/ {
+        proxy_pass http://gateway:8080;
+        proxy_set_header Host $host;
+        proxy_http_version 1.1;
+        proxy_buffering off;      # streaming replies in the Playground
+        proxy_read_timeout 300s;
+      }
+
+      location / {
+        try_files $uri /index.html;
+      }
+
+      location /assets/ {
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: console
+  labels: {{- include "llmgw.labels" . | nindent 4 }}
+    app.kubernetes.io/name: console
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {{- include "llmgw.selector" (dict "ctx" $ "name" "console") | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "llmgw.selector" (dict "ctx" $ "name" "console") | nindent 8 }}
+      annotations:
+        checksum/nginx: {{ .Values.console | toJson | sha256sum }}
+    spec:
+      containers:
+        - name: console
+          image: {{ .Values.images.console }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          ports:
+            - { name: http, containerPort: 80 }
+          readinessProbe:
+            httpGet: { path: /, port: http }
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 20m, memory: 16Mi }
+          volumeMounts:
+            - { name: nginx, mountPath: /etc/nginx/conf.d }
+      volumes:
+        - name: nginx
+          configMap: { name: console-nginx }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: console
+  labels: {{- include "llmgw.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.console.service.type }}
+  selector: {{- include "llmgw.selector" (dict "ctx" $ "name" "console") | nindent 4 }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      {{- if .Values.console.service.nodePort }}
+      nodePort: {{ .Values.console.service.nodePort }}
+      {{- end }}
+{{- end }}
