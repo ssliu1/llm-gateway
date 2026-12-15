@@ -27,10 +27,16 @@ type BreakerConfig struct {
 	MinCalls     int           // minimum calls in the window before judging, to avoid "one failure = 100%"
 	FailureRatio float64       // failure ratio threshold
 	OpenFor      time.Duration // how long to stay open before going half-open
+
+	// ProbeFailuresToOpen opens a closed breaker after this many consecutive failed active health probes, whatever the
+	// call window says. 0 disables the rule. Why it exists: a provider that hangs produces no failed *calls* (the clients
+	// give up first and a client cancellation is not counted against the provider), so the window never fills with
+	// failures. A load test with a hanging provider showed no failover at all for the whole outage; see loadtest/results.md.
+	ProbeFailuresToOpen int
 }
 
 func DefaultBreakerConfig() BreakerConfig {
-	return BreakerConfig{WindowSize: 20, MinCalls: 10, FailureRatio: 0.5, OpenFor: 30 * time.Second}
+	return BreakerConfig{WindowSize: 20, MinCalls: 10, FailureRatio: 0.5, OpenFor: 30 * time.Second, ProbeFailuresToOpen: 3}
 }
 
 // Breaker is a hand-written circuit breaker state machine:
@@ -52,6 +58,8 @@ type Breaker struct {
 	failures int
 	openedAt time.Time
 	probing  bool // whether a probe request is in flight while half-open
+
+	probeFails int // consecutive failed active probes while closed
 }
 
 func NewBreaker(cfg BreakerConfig) *Breaker {
@@ -122,7 +130,8 @@ func (b *Breaker) recordClosed(success bool) {
 //   - Open and the probe succeeded: move to half-open now instead of waiting out the rest of OpenFor, so the next real
 //     request acts as the trial request. This is what makes recovery faster than purely passive breaking.
 //   - Open and the probe failed: restart the open period, the provider is still down.
-//   - Closed and the probe failed: count it as a failure in the window.
+//   - Closed and the probe failed: count it as a failure in the window, and open at once after ProbeFailuresToOpen
+//     consecutive failed probes.
 func (b *Breaker) ReportProbe(ok bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -135,8 +144,14 @@ func (b *Breaker) ReportProbe(ok bool) {
 			b.openedAt = b.now()
 		}
 	case Closed:
-		if !ok {
-			b.recordClosed(false)
+		if ok {
+			b.probeFails = 0
+			return
+		}
+		b.recordClosed(false)
+		b.probeFails++
+		if b.state == Closed && b.cfg.ProbeFailuresToOpen > 0 && b.probeFails >= b.cfg.ProbeFailuresToOpen {
+			b.toOpen()
 		}
 	}
 }
@@ -158,6 +173,7 @@ func (b *Breaker) State() State {
 }
 
 func (b *Breaker) toOpen() {
+	b.probeFails = 0
 	b.state = Open
 	b.openedAt = b.now()
 	b.probing = false

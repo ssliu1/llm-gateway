@@ -23,3 +23,5 @@ web/dist/
 .DS_Store
 .idea/
 .vscode/
+loadtest/*.csv
+loadtest/*.json

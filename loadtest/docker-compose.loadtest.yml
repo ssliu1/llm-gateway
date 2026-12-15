@@ -1,0 +1,29 @@
+# Extra services for the multi-instance load tests. Start the base stack first, then:
+#   docker compose -f deploy/docker-compose.yml -f loadtest/docker-compose.loadtest.yml up --build -d gateway-2 gateway-3 mockprovider-b
+# The extra gateways share MySQL and Redis with the first one, so they behave like three instances of one deployment.
+services:
+  gateway-2: &gw
+    build:
+      context: ..
+      args: { TARGET: gateway }
+    environment: &gwenv
+      MYSQL_DSN: root:root@tcp(mysql:3306)/llmgw
+      REDIS_ADDR: redis:6379
+      HTTP_ADDR: ":8080"
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin123}
+      ADMIN_JWT_SECRET: ${ADMIN_JWT_SECRET:-dev-only-jwt-secret-change-me}
+      MASTER_KEY: ${MASTER_KEY:-ZGV2LW9ubHktbWFzdGVyLWtleS0zMi1ieXRlcy0hISE=}
+      SEED_DEV: "false"        # the first gateway already seeded the demo data
+      UPSTREAM_HEADER_TIMEOUT_SEC: ${UPSTREAM_HEADER_TIMEOUT_SEC:-60}
+      HEALTH_INTERVAL_SEC: ${HEALTH_INTERVAL_SEC:-10}
+    depends_on: [mysql, redis]
+  gateway-3:
+    <<: *gw
+    environment: *gwenv
+
+  # A second mock provider, used as the failover target.
+  mockprovider-b:
+    build:
+      context: ..
+      args: { TARGET: mockprovider }
+    command: ["-addr", ":9000"]
