@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/csv"
 	"fmt"
 	"log/slog"
@@ -26,6 +27,7 @@ func timeRange(r *http.Request) (from, to time.Time) {
 
 // ---- overview ----
 
+// hourPoint is one hour of the overview time series.
 type hourPoint struct {
 	Hour         time.Time `json:"hour"`
 	Requests     int64     `json:"requests"`
@@ -34,74 +36,46 @@ type hourPoint struct {
 	AvgLatencyMs float64   `json:"avg_latency_ms"`
 }
 
+// overviewTotals holds the sums over the whole overview window.
+type overviewTotals struct {
+	Requests, Cached, Errors, TokensIn, TokensOut, CostMicros, LatencySum int64
+}
+
+// modelPoint is one row of the "top models" list.
+type modelPoint struct {
+	Model      string `json:"model"`
+	Requests   int64  `json:"requests"`
+	CostMicros int64  `json:"cost_micros"`
+}
+
+// overview returns the dashboard data for a time range: totals, an hourly series, the busiest models and latency
+// percentiles. Everything except the percentiles is read from the hourly rollup, which keeps the query cheap.
 func (s *Server) overview(w http.ResponseWriter, r *http.Request, _ Claims) {
 	ctx := r.Context()
 	s.refreshRollup(ctx)
 	hours := clamp(queryInt(r, "hours", 24), 1, 24*90)
 	since := time.Now().UTC().Truncate(time.Hour).Add(-time.Duration(hours-1) * time.Hour)
 
-	var t struct {
-		Requests, Cached, Errors, TokensIn, TokensOut, CostMicros, LatencySum int64
-	}
-	if err := s.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(requests),0), COALESCE(SUM(cached_requests),0), COALESCE(SUM(errors),0),
-		COALESCE(SUM(tokens_in),0), COALESCE(SUM(tokens_out),0), COALESCE(SUM(cost_micros),0), COALESCE(SUM(latency_ms_sum),0)
-		FROM usage_hourly WHERE hour >= ?`, since).Scan(&t.Requests, &t.Cached, &t.Errors, &t.TokensIn, &t.TokensOut, &t.CostMicros, &t.LatencySum); err != nil {
-		serverErr(w, err)
-		return
-	}
-
-	series := []hourPoint{}
-	rows, err := s.DB.QueryContext(ctx, `SELECT hour, SUM(requests), SUM(errors), SUM(cost_micros), SUM(latency_ms_sum)
-		FROM usage_hourly WHERE hour >= ? GROUP BY hour ORDER BY hour`, since)
+	t, err := s.overviewTotals(ctx, since)
 	if err != nil {
 		serverErr(w, err)
 		return
 	}
-	for rows.Next() {
-		var p hourPoint
-		var lat int64
-		if err := rows.Scan(&p.Hour, &p.Requests, &p.Errors, &p.CostMicros, &lat); err != nil {
-			rows.Close()
-			serverErr(w, err)
-			return
-		}
-		if p.Requests > 0 {
-			p.AvgLatencyMs = float64(lat) / float64(p.Requests)
-		}
-		series = append(series, p)
-	}
-	rows.Close()
-
-	type modelPoint struct {
-		Model      string `json:"model"`
-		Requests   int64  `json:"requests"`
-		CostMicros int64  `json:"cost_micros"`
-	}
-	byModel := []modelPoint{}
-	mrows, err := s.DB.QueryContext(ctx, `SELECT model_alias, SUM(requests), SUM(cost_micros) FROM usage_hourly
-		WHERE hour >= ? GROUP BY model_alias ORDER BY SUM(requests) DESC LIMIT 10`, since)
+	series, err := s.hourlySeries(ctx, since)
 	if err != nil {
 		serverErr(w, err)
 		return
 	}
-	for mrows.Next() {
-		var m modelPoint
-		if err := mrows.Scan(&m.Model, &m.Requests, &m.CostMicros); err != nil {
-			mrows.Close()
-			serverErr(w, err)
-			return
-		}
-		byModel = append(byModel, m)
+	byModel, err := s.topModels(ctx, since)
+	if err != nil {
+		serverErr(w, err)
+		return
 	}
-	mrows.Close()
 
 	p50, p99 := s.latencyPercentiles(r, since)
-	avg := 0.0
+	avg, errRate, hitRate := 0.0, 0.0, 0.0
 	if t.Requests > 0 {
 		avg = float64(t.LatencySum) / float64(t.Requests)
-	}
-	errRate, hitRate := 0.0, 0.0
-	if t.Requests > 0 {
 		errRate = float64(t.Errors) / float64(t.Requests)
 		hitRate = float64(t.Cached) / float64(t.Requests)
 	}
@@ -115,6 +89,56 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request, _ Claims) {
 		"series":   series,
 		"by_model": byModel,
 	})
+}
+
+// overviewTotals sums the hourly rollup since the given hour.
+func (s *Server) overviewTotals(ctx context.Context, since time.Time) (t overviewTotals, err error) {
+	err = s.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(requests),0), COALESCE(SUM(cached_requests),0), COALESCE(SUM(errors),0),
+		COALESCE(SUM(tokens_in),0), COALESCE(SUM(tokens_out),0), COALESCE(SUM(cost_micros),0), COALESCE(SUM(latency_ms_sum),0)
+		FROM usage_hourly WHERE hour >= ?`, since).Scan(&t.Requests, &t.Cached, &t.Errors, &t.TokensIn, &t.TokensOut, &t.CostMicros, &t.LatencySum)
+	return t, err
+}
+
+// hourlySeries returns one point per hour that had traffic; the console fills the gaps.
+func (s *Server) hourlySeries(ctx context.Context, since time.Time) ([]hourPoint, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT hour, SUM(requests), SUM(errors), SUM(cost_micros), SUM(latency_ms_sum)
+		FROM usage_hourly WHERE hour >= ? GROUP BY hour ORDER BY hour`, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	series := []hourPoint{}
+	for rows.Next() {
+		var p hourPoint
+		var latencySum int64
+		if err := rows.Scan(&p.Hour, &p.Requests, &p.Errors, &p.CostMicros, &latencySum); err != nil {
+			return nil, err
+		}
+		if p.Requests > 0 {
+			p.AvgLatencyMs = float64(latencySum) / float64(p.Requests)
+		}
+		series = append(series, p)
+	}
+	return series, rows.Err()
+}
+
+// topModels returns the ten model aliases with the most requests.
+func (s *Server) topModels(ctx context.Context, since time.Time) ([]modelPoint, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT model_alias, SUM(requests), SUM(cost_micros) FROM usage_hourly
+		WHERE hour >= ? GROUP BY model_alias ORDER BY SUM(requests) DESC LIMIT 10`, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	byModel := []modelPoint{}
+	for rows.Next() {
+		var m modelPoint
+		if err := rows.Scan(&m.Model, &m.Requests, &m.CostMicros); err != nil {
+			return nil, err
+		}
+		byModel = append(byModel, m)
+	}
+	return byModel, rows.Err()
 }
 
 // latencyPercentiles computes P50/P99 over successful, uncached requests from the detail table.
@@ -143,6 +167,7 @@ func (s *Server) latencyPercentiles(r *http.Request, since time.Time) (p50, p99 
 
 // ---- summary ----
 
+// groupSpec describes one allowed group_by value: the SQL expression and the column alias.
 type groupSpec struct {
 	key   string // SQL expression that identifies the group
 	label string // SQL expression shown to humans
@@ -159,6 +184,7 @@ var groupings = map[string]groupSpec{
 	"provider": {"h.provider_id", "COALESCE(pr.name, '(cache / none)')"},
 }
 
+// summaryRow is one row of the grouped usage summary.
 type summaryRow struct {
 	Group          string  `json:"group"`
 	Label          string  `json:"label"`
@@ -203,6 +229,7 @@ func summaryQuery(r *http.Request) (string, []any, error) {
 	return q + " GROUP BY g, label ORDER BY g", args, nil
 }
 
+// loadSummary runs the grouped query and returns its rows with the total row count.
 func (s *Server) loadSummary(r *http.Request) ([]summaryRow, int, error) {
 	s.refreshRollup(r.Context())
 	q, args, err := summaryQuery(r)
@@ -229,6 +256,7 @@ func (s *Server) loadSummary(r *http.Request) ([]summaryRow, int, error) {
 	return out, http.StatusInternalServerError, rows.Err()
 }
 
+// usageSummary returns usage grouped by key, model, provider, project or day.
 func (s *Server) usageSummary(w http.ResponseWriter, r *http.Request, _ Claims) {
 	rows, status, err := s.loadSummary(r)
 	if err != nil {
@@ -268,6 +296,7 @@ func (s *Server) usageExport(w http.ResponseWriter, r *http.Request, _ Claims) {
 	}
 }
 
+// i formats an int64 for CSV output.
 func i(v int64) string { return strconv.FormatInt(v, 10) }
 
 // csvSafe defuses spreadsheet formula injection: a cell that starts with = + - @ would be executed by Excel.
@@ -280,6 +309,7 @@ func csvSafe(s string) string {
 
 // ---- event details ----
 
+// usageEvents returns individual request records, newest first.
 func (s *Server) usageEvents(w http.ResponseWriter, r *http.Request, _ Claims) {
 	from, to := timeRange(r)
 	where := " WHERE e.created_at >= ? AND e.created_at < ?"
@@ -349,6 +379,7 @@ func (s *Server) usageEvents(w http.ResponseWriter, r *http.Request, _ Claims) {
 
 // ---- audit log ----
 
+// listAudit returns the audit log, newest first.
 func (s *Server) listAudit(w http.ResponseWriter, r *http.Request, _ Claims) {
 	where, args := "", []any{}
 	if v := r.URL.Query().Get("action"); v != "" {

@@ -11,6 +11,7 @@ import (
 	"github.com/ssliu1/llm-gateway/internal/auth"
 )
 
+// orgView is an organization with its balance.
 type orgView struct {
 	ID            int64     `json:"id"`
 	Name          string    `json:"name"`
@@ -20,6 +21,7 @@ type orgView struct {
 	Projects      int       `json:"projects"`
 }
 
+// listOrgs returns organizations with balance and reserved amount.
 func (s *Server) listOrgs(w http.ResponseWriter, r *http.Request, _ Claims) {
 	rows, err := s.DB.QueryContext(r.Context(), `
 		SELECT o.id, o.name, o.created_at, COALESCE(a.balance_micros,0), COALESCE(a.frozen_micros,0),
@@ -42,6 +44,7 @@ func (s *Server) listOrgs(w http.ResponseWriter, r *http.Request, _ Claims) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// createOrg creates an organization and its zero-balance account in one transaction.
 func (s *Server) createOrg(w http.ResponseWriter, r *http.Request, who Claims) {
 	var in struct {
 		Name string `json:"name"`
@@ -83,6 +86,7 @@ func (s *Server) createOrg(w http.ResponseWriter, r *http.Request, who Claims) {
 	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "name": in.Name})
 }
 
+// topUp adds balance to an organization and records it in the ledger. A repeated ref credits only once.
 func (s *Server) topUp(w http.ResponseWriter, r *http.Request, who Claims) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -122,6 +126,7 @@ func (s *Server) topUp(w http.ResponseWriter, r *http.Request, who Claims) {
 	writeJSON(w, http.StatusOK, map[string]any{"balance_micros": after.Balance, "frozen_micros": after.Frozen})
 }
 
+// listTxns returns the balance ledger, newest first.
 func (s *Server) listTxns(w http.ResponseWriter, r *http.Request, _ Claims) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -154,6 +159,7 @@ func (s *Server) listTxns(w http.ResponseWriter, r *http.Request, _ Claims) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// clamp limits v to the range [lo, hi].
 func clamp(v, lo, hi int64) int64 {
 	if v < lo {
 		return lo
@@ -166,6 +172,7 @@ func clamp(v, lo, hi int64) int64 {
 
 // ---- projects ----
 
+// listProjects returns the projects of an organization.
 func (s *Server) listProjects(w http.ResponseWriter, r *http.Request, _ Claims) {
 	q := `SELECT p.id, p.org_id, o.name, p.name, (SELECT COUNT(*) FROM api_keys k WHERE k.project_id = p.id)
 	      FROM projects p JOIN orgs o ON o.id = p.org_id`
@@ -199,6 +206,7 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request, _ Claims) 
 	writeJSON(w, http.StatusOK, out)
 }
 
+// createProject adds a project to an organization.
 func (s *Server) createProject(w http.ResponseWriter, r *http.Request, who Claims) {
 	var in struct {
 		OrgID int64  `json:"org_id"`
@@ -237,6 +245,7 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request, who Claim
 
 // ---- API keys ----
 
+// keyView is the API representation of an API key. The secret is never included, only its prefix.
 type keyView struct {
 	ID                  int64     `json:"id"`
 	ProjectID           int64     `json:"project_id"`
@@ -258,6 +267,7 @@ const keySelect = `SELECT k.id, k.project_id, p.name, p.org_id, o.name, k.prefix
 	k.daily_budget_micros, k.monthly_budget_micros, k.model_allowlist, k.disabled, k.created_at
 	FROM api_keys k JOIN projects p ON p.id = k.project_id JOIN orgs o ON o.id = p.org_id`
 
+// scanKey reads one key row; it works with both *sql.Row and *sql.Rows.
 func scanKey(sc interface{ Scan(...any) error }) (keyView, error) {
 	var k keyView
 	var allow sql.NullString
@@ -274,10 +284,12 @@ func scanKey(sc interface{ Scan(...any) error }) (keyView, error) {
 	return k, nil
 }
 
+// getKey loads one key view by id.
 func (s *Server) getKey(r *http.Request, id int64) (keyView, error) {
 	return scanKey(s.DB.QueryRowContext(r.Context(), keySelect+" WHERE k.id = ?", id))
 }
 
+// listKeys returns API keys, optionally filtered by project or organization.
 func (s *Server) listKeys(w http.ResponseWriter, r *http.Request, _ Claims) {
 	q, args := keySelect, []any{}
 	var conds []string
@@ -310,6 +322,7 @@ func (s *Server) listKeys(w http.ResponseWriter, r *http.Request, _ Claims) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// keyInput is the request body for creating a key and for the fields patchKey may change.
 type keyInput struct {
 	ProjectID           int64     `json:"project_id"`
 	RPM                 *int      `json:"rpm"`
@@ -321,6 +334,7 @@ type keyInput struct {
 	Disabled            *bool     `json:"disabled"`
 }
 
+// validate returns a message describing the first invalid field, or "" when the input is valid.
 func (in keyInput) validate() string {
 	for name, v := range map[string]*int{"rpm": in.RPM, "tpm": in.TPM, "max_concurrency": in.MaxConcurrency} {
 		if v != nil && *v < 0 {
@@ -380,6 +394,7 @@ func (s *Server) createKey(w http.ResponseWriter, r *http.Request, who Claims) {
 	writeJSON(w, http.StatusCreated, map[string]any{"key": k, "secret": plain})
 }
 
+// patchKey changes limits, the model allow-list or the disabled flag of a key.
 func (s *Server) patchKey(w http.ResponseWriter, r *http.Request, who Claims) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -449,6 +464,7 @@ func (s *Server) patchKey(w http.ResponseWriter, r *http.Request, who Claims) {
 	writeJSON(w, http.StatusOK, after)
 }
 
+// intOr dereferences p, or returns 0 when it is nil.
 func intOr(p *int) int {
 	if p == nil {
 		return 0
@@ -456,6 +472,7 @@ func intOr(p *int) int {
 	return *p
 }
 
+// int64Or dereferences p, or returns 0 when it is nil.
 func int64Or(p *int64) int64 {
 	if p == nil {
 		return 0

@@ -20,11 +20,13 @@ import (
 
 const maxValueBytes = 1 << 20
 
+// Store is the exact-match response cache in Redis.
 type Store struct {
 	rdb redis.Cmdable
 	ttl time.Duration
 }
 
+// New returns a cache whose entries expire after ttl.
 func New(rdb redis.Cmdable, ttl time.Duration) *Store { return &Store{rdb: rdb, ttl: ttl} }
 
 // Key builds the cache key. Maps are marshaled with sorted keys and every raw value is compacted, so field order and

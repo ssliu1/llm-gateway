@@ -1,10 +1,11 @@
 package api_test
 
 import (
-	"github.com/ssliu1/llm-gateway/internal/config"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/ssliu1/llm-gateway/internal/config"
 
 	"github.com/ssliu1/llm-gateway/internal/mockprovider"
 )

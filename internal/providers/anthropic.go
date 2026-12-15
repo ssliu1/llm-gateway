@@ -7,12 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/propagation"
 	"io"
 	"net/http"
 	"strings"
 	"time"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
 
 	"github.com/ssliu1/llm-gateway/internal/config"
 )
@@ -186,23 +187,37 @@ func ToAnthropicRequest(body ChatBody, upstreamModel string) ([]byte, error) {
 	if v := body.Int("max_completion_tokens"); v > 0 {
 		req.MaxTokens = v
 	}
+	req.System, req.Messages = convertMessages(msgs)
+	applySampling(&req, body)
 
-	var system []string
+	toolsDisabled, err := applyTools(&req, body)
+	if err != nil {
+		return nil, err
+	}
+	if toolsDisabled || len(req.Tools) == 0 {
+		req.ToolChoice = nil
+	}
+	return json.Marshal(req)
+}
+
+// convertMessages splits OpenAI messages into the Anthropic system prompt and an alternating user/assistant list.
+func convertMessages(msgs []oaMessage) (system string, out []aMessage) {
+	var systemParts []string
 	appendMsg := func(role string, blocks []aBlock) {
 		if len(blocks) == 0 {
 			return
 		}
-		if n := len(req.Messages); n > 0 && req.Messages[n-1].Role == role {
-			req.Messages[n-1].Content = append(req.Messages[n-1].Content, blocks...)
+		if n := len(out); n > 0 && out[n-1].Role == role {
+			out[n-1].Content = append(out[n-1].Content, blocks...)
 			return
 		}
-		req.Messages = append(req.Messages, aMessage{Role: role, Content: blocks})
+		out = append(out, aMessage{Role: role, Content: blocks})
 	}
 	for _, m := range msgs {
 		switch m.Role {
 		case "system", "developer":
 			if t := textOf(m.Content); t != "" {
-				system = append(system, t)
+				systemParts = append(systemParts, t)
 			}
 		case "assistant":
 			blocks := contentBlocks(m.Content)
@@ -220,8 +235,11 @@ func ToAnthropicRequest(body ChatBody, upstreamModel string) ([]byte, error) {
 			appendMsg("user", contentBlocks(m.Content))
 		}
 	}
-	req.System = strings.Join(system, "\n\n")
+	return strings.Join(systemParts, "\n\n"), out
+}
 
+// applySampling copies temperature, top_p and stop sequences. Fields that cannot be parsed are dropped.
+func applySampling(req *aRequest, body ChatBody) {
 	if raw, ok := body["temperature"]; ok {
 		var t float64
 		if json.Unmarshal(raw, &t) == nil {
@@ -246,8 +264,11 @@ func ToAnthropicRequest(body ChatBody, upstreamModel string) ([]byte, error) {
 			req.StopSequences = many
 		}
 	}
+}
 
-	toolsDisabled := false
+// applyTools converts tool definitions and tool_choice. It reports whether tool_choice was "none", in which case
+// no tools are sent at all (Anthropic has no "none" option).
+func applyTools(req *aRequest, body ChatBody) (toolsDisabled bool, err error) {
 	if raw, ok := body["tool_choice"]; ok {
 		var s string
 		var obj struct {
@@ -263,29 +284,28 @@ func ToAnthropicRequest(body ChatBody, upstreamModel string) ([]byte, error) {
 			case "required":
 				req.ToolChoice = map[string]string{"type": "any"}
 			case "none":
-				toolsDisabled = true // Anthropic has no "none": simply do not offer the tools
+				toolsDisabled = true
 			}
 		case json.Unmarshal(raw, &obj) == nil && obj.Function.Name != "":
 			req.ToolChoice = map[string]string{"type": "tool", "name": obj.Function.Name}
 		}
 	}
-	if raw, ok := body["tools"]; ok && !toolsDisabled {
-		var tools []oaTool
-		if err := json.Unmarshal(raw, &tools); err != nil {
-			return nil, fmt.Errorf("parse tools: %w", err)
-		}
-		for _, t := range tools {
-			schema := t.Function.Parameters
-			if len(schema) == 0 {
-				schema = json.RawMessage(`{"type":"object","properties":{}}`)
-			}
-			req.Tools = append(req.Tools, aTool{Name: t.Function.Name, Description: t.Function.Description, InputSchema: schema})
-		}
+	raw, ok := body["tools"]
+	if !ok || toolsDisabled {
+		return toolsDisabled, nil
 	}
-	if toolsDisabled || len(req.Tools) == 0 {
-		req.ToolChoice = nil
+	var tools []oaTool
+	if err := json.Unmarshal(raw, &tools); err != nil {
+		return false, fmt.Errorf("parse tools: %w", err)
 	}
-	return json.Marshal(req)
+	for _, t := range tools {
+		schema := t.Function.Parameters
+		if len(schema) == 0 {
+			schema = json.RawMessage(`{"type":"object","properties":{}}`)
+		}
+		req.Tools = append(req.Tools, aTool{Name: t.Function.Name, Description: t.Function.Description, InputSchema: schema})
+	}
+	return false, nil
 }
 
 // textOf flattens an OpenAI message content (a string or an array of parts) into plain text.
@@ -530,8 +550,10 @@ func NewAnthropicStream(src io.ReadCloser, model string, now func() int64) io.Re
 	return &anthropicStream{src: src, sc: sc, model: model, created: now(), blockToTool: map[int]int{}}
 }
 
+// Close closes the upstream stream.
 func (s *anthropicStream) Close() error { return s.src.Close() }
 
+// Read returns OpenAI-format SSE converted on the fly from the Anthropic event stream.
 func (s *anthropicStream) Read(p []byte) (int, error) {
 	for s.buf.Len() == 0 {
 		if s.done {

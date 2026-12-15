@@ -9,10 +9,12 @@ type Registry struct {
 	m   map[int64]*Breaker
 }
 
+// NewRegistry returns a registry that creates breakers with cfg.
 func NewRegistry(cfg BreakerConfig) *Registry {
 	return &Registry{cfg: cfg, m: make(map[int64]*Breaker)}
 }
 
+// Get returns the breaker of a provider, creating it on first use.
 func (r *Registry) Get(providerID int64) *Breaker {
 	r.mu.Lock()
 	defer r.mu.Unlock()

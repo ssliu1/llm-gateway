@@ -9,6 +9,7 @@ import (
 
 // ---- providers ----
 
+// providerView is the API representation of a provider; the credential is never included, only has_secret.
 type providerView struct {
 	ID        int64  `json:"id"`
 	Name      string `json:"name"`
@@ -26,6 +27,7 @@ type providerView struct {
 
 var providerKinds = map[string]bool{"openai_compat": true, "anthropic": true, "mock": true}
 
+// listProviders returns all providers with their live breaker state and last health probe.
 func (s *Server) listProviders(w http.ResponseWriter, r *http.Request, _ Claims) {
 	rows, err := s.DB.QueryContext(r.Context(),
 		`SELECT id, name, kind, base_url, secret_enc IS NOT NULL AND secret_enc <> '', enabled FROM providers ORDER BY id`)
@@ -47,6 +49,7 @@ func (s *Server) listProviders(w http.ResponseWriter, r *http.Request, _ Claims)
 	writeJSON(w, http.StatusOK, out)
 }
 
+// fillHealth adds the breaker state and the last active probe result to a provider view.
 func (s *Server) fillHealth(p *providerView) {
 	p.Breaker = "closed"
 	if s.Breakers != nil {
@@ -60,6 +63,7 @@ func (s *Server) fillHealth(p *providerView) {
 	}
 }
 
+// getProvider loads one provider view by id.
 func (s *Server) getProvider(r *http.Request, id int64) (providerView, error) {
 	var p providerView
 	err := s.DB.QueryRowContext(r.Context(),
@@ -68,6 +72,7 @@ func (s *Server) getProvider(r *http.Request, id int64) (providerView, error) {
 	return p, err
 }
 
+// createProvider adds a provider and encrypts its credential before it is stored.
 func (s *Server) createProvider(w http.ResponseWriter, r *http.Request, who Claims) {
 	var in struct {
 		Name    string `json:"name"`
@@ -113,6 +118,7 @@ func (s *Server) createProvider(w http.ResponseWriter, r *http.Request, who Clai
 	writeJSON(w, http.StatusCreated, p)
 }
 
+// patchProvider updates the given fields of a provider. A new credential replaces the old one; the audit entry only says it changed.
 func (s *Server) patchProvider(w http.ResponseWriter, r *http.Request, who Claims) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -173,6 +179,7 @@ func (s *Server) patchProvider(w http.ResponseWriter, r *http.Request, who Claim
 
 // ---- models and routes ----
 
+// routeView is one (provider, upstream model, priority, weight) route of a model alias.
 type routeView struct {
 	ID            int64  `json:"id"`
 	ProviderID    int64  `json:"provider_id"`
@@ -183,6 +190,7 @@ type routeView struct {
 	Enabled       bool   `json:"enabled"`
 }
 
+// modelView is a model alias with its routes.
 type modelView struct {
 	ID          int64       `json:"id"`
 	Alias       string      `json:"alias"`
@@ -190,6 +198,7 @@ type modelView struct {
 	Routes      []routeView `json:"routes"`
 }
 
+// loadModels returns all model aliases with their routes, or only the one with id onlyID when it is non-zero.
 func (s *Server) loadModels(r *http.Request, onlyID int64) ([]modelView, error) {
 	q := "SELECT id, alias, description FROM models"
 	args := []any{}
@@ -232,6 +241,7 @@ func (s *Server) loadModels(r *http.Request, onlyID int64) ([]modelView, error) 
 	return models, nil
 }
 
+// listModels returns all model aliases and their routes.
 func (s *Server) listModels(w http.ResponseWriter, r *http.Request, _ Claims) {
 	m, err := s.loadModels(r, 0)
 	if err != nil {
@@ -241,6 +251,7 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request, _ Claims) {
 	writeJSON(w, http.StatusOK, m)
 }
 
+// createModel adds a model alias; routes are set separately with putRoutes.
 func (s *Server) createModel(w http.ResponseWriter, r *http.Request, who Claims) {
 	var in struct {
 		Alias       string `json:"alias"`
@@ -340,6 +351,7 @@ func (s *Server) putRoutes(w http.ResponseWriter, r *http.Request, who Claims) {
 
 // ---- prices ----
 
+// priceView is one price row; the newest row per (provider, upstream model) is the effective one.
 type priceView struct {
 	ID            int64     `json:"id"`
 	ProviderID    int64     `json:"provider_id"`
@@ -350,6 +362,7 @@ type priceView struct {
 	EffectiveFrom time.Time `json:"effective_from"`
 }
 
+// listPrices returns the price history.
 func (s *Server) listPrices(w http.ResponseWriter, r *http.Request, _ Claims) {
 	rows, err := s.DB.QueryContext(r.Context(), `SELECT x.id, x.provider_id, p.name, x.upstream_model,
 		x.input_per_mtok_micros, x.output_per_mtok_micros, x.effective_from

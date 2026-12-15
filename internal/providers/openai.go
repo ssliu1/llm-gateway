@@ -6,12 +6,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/propagation"
 	"net"
 	"net/http"
 	"strings"
 	"time"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
 
 	"github.com/ssliu1/llm-gateway/internal/config"
 )
@@ -46,6 +47,7 @@ func ParseChatBody(b []byte) (ChatBody, error) {
 	return m, nil
 }
 
+// String returns a top-level string field, or "" if it is missing or not a string.
 func (b ChatBody) String(key string) string {
 	var s string
 	if raw, ok := b[key]; ok {
@@ -54,6 +56,7 @@ func (b ChatBody) String(key string) string {
 	return s
 }
 
+// Int returns a top-level integer field, or 0 if it is missing or not a number.
 func (b ChatBody) Int(key string) int {
 	var n int
 	if raw, ok := b[key]; ok {
@@ -62,6 +65,7 @@ func (b ChatBody) Int(key string) int {
 	return n
 }
 
+// Bool returns a top-level boolean field, or false if it is missing or not a boolean.
 func (b ChatBody) Bool(key string) bool {
 	var v bool
 	if raw, ok := b[key]; ok {

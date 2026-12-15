@@ -37,6 +37,7 @@ type Server struct {
 	active   atomic.Int64 // requests currently in flight; tests use it to assert upstream was cancelled after the client disconnected
 }
 
+// New returns a mock provider with no faults enabled.
 func New() *Server { return &Server{} }
 
 // Active returns the number of chat requests currently in flight.
@@ -49,6 +50,7 @@ func (s *Server) Requests() int64 {
 	return s.requests
 }
 
+// SetFaults replaces the fault configuration; it takes effect for the next request.
 func (s *Server) SetFaults(f Faults) {
 	s.mu.Lock()
 	s.faults = f
@@ -428,6 +430,11 @@ func (s *Server) anthropicMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.anthropicStream(w, r, f, id, req.Model, inputTokens, n, stop)
+}
+
+// anthropicStream writes the Anthropic streaming event sequence: message_start, content blocks, message_delta, message_stop.
+func (s *Server) anthropicStream(w http.ResponseWriter, r *http.Request, f Faults, id, model string, inputTokens, n int, stop string) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
@@ -438,7 +445,7 @@ func (s *Server) anthropicMessages(w http.ResponseWriter, r *http.Request) {
 		fl.Flush()
 	}
 	send("message_start", map[string]any{"type": "message_start", "message": map[string]any{
-		"id": id, "type": "message", "role": "assistant", "model": req.Model, "content": []any{},
+		"id": id, "type": "message", "role": "assistant", "model": model, "content": []any{},
 		"stop_reason": nil, "usage": map[string]any{"input_tokens": inputTokens, "output_tokens": 1}}})
 	send("content_block_start", map[string]any{"type": "content_block_start", "index": 0,
 		"content_block": map[string]any{"type": "text", "text": ""}})

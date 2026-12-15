@@ -1,4 +1,4 @@
-// mockprovider is a standalone service that simulates an LLM provider, used for load tests, fault drills and CI.
+// Command mockprovider is a standalone service that simulates an LLM provider, used for load tests, fault drills and CI.
 package main
 
 import (

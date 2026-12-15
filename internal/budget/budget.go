@@ -12,10 +12,12 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+// Store keeps per-key daily and monthly spend counters in Redis.
 type Store struct {
 	rdb redis.Cmdable
 }
 
+// New returns a budget store on top of Redis.
 func New(rdb redis.Cmdable) *Store { return &Store{rdb: rdb} }
 
 // Counters are keyed by UTC calendar day / month, so they reset by themselves when the period changes;

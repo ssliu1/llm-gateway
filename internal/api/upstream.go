@@ -1,0 +1,167 @@
+package api
+
+import (
+	"bufio"
+	"context"
+	"io"
+	"net/http"
+	"strconv"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/ssliu1/llm-gateway/internal/config"
+	"github.com/ssliu1/llm-gateway/internal/providers"
+	"github.com/ssliu1/llm-gateway/internal/resilience"
+	"github.com/ssliu1/llm-gateway/internal/tracing"
+)
+
+// ---- Upstream calls: circuit breaking + retry + failover ----
+
+type upstreamOK struct {
+	prov   *config.Provider
+	route  config.Route
+	br     *resilience.Breaker
+	resp   *http.Response
+	reader *bufio.Reader // streaming: the first byte has already been peeked
+	body   []byte        // non-streaming: the response body, already fully read
+	cancel context.CancelFunc
+}
+
+type upstreamFail struct {
+	clientGone  bool
+	status      int
+	code, msg   string
+	passthrough *struct {
+		status int
+		body   []byte
+	} // upstream returned 4xx: pass it through to the client unchanged
+}
+
+func (h *Handler) setBreakerGauge(p *config.Provider, br *resilience.Breaker) {
+	h.Metrics.BreakerState.WithLabelValues(p.Name).Set(float64(br.State()))
+}
+
+// pick selects the first route whose breaker allows a request; routes that already failed for this request are skipped first and only retried when nothing else is left.
+func (h *Handler) pick(routes []config.Route, failed []bool) (int, *resilience.Breaker) {
+	for pass := 0; pass < 2; pass++ {
+		for i, rt := range routes {
+			if pass == 0 && failed[i] {
+				continue
+			}
+			if br := h.Breakers.Get(rt.ProviderID); br.Allow() {
+				return i, br
+			}
+		}
+	}
+	return -1, nil
+}
+
+// Rules of callUpstream:
+//   - Failure = connection error, timeout, 5xx, 429 (counted by the breaker); other 4xx are the caller's fault, returned as is and not counted.
+//   - Retry and failover only happen before "the client has received any byte": a streaming request counts as successful only once Peek got the first byte,
+//     a non-streaming request only once the body has been read completely.
+//   - Backoff listens to ctx and stops immediately when the client disconnects.
+func (h *Handler) callUpstream(ctx context.Context, snap *config.Snapshot, path string, routes []config.Route, body providers.ChatBody, isStream bool) (*upstreamOK, *upstreamFail) {
+	failed := make([]bool, len(routes))
+	lastMsg := ""
+	for attempt := 0; attempt <= h.Opt.MaxRetries; attempt++ {
+		if attempt > 0 {
+			if err := resilience.Sleep(ctx, resilience.Backoff(attempt-1, h.Opt.RetryBase, h.Opt.RetryMax)); err != nil {
+				return nil, &upstreamFail{clientGone: true}
+			}
+		}
+		idx, br := h.pick(routes, failed)
+		if idx < 0 {
+			break // every provider is circuit-broken
+		}
+		rt := routes[idx]
+		prov := snap.Providers[rt.ProviderID]
+
+		reqCtx, cancel := ctx, context.CancelFunc(func() {})
+		if !isStream {
+			reqCtx, cancel = context.WithTimeout(ctx, h.Opt.NonStreamTimeout)
+		}
+		ok, fail, retryable := h.tryOnce(reqCtx, cancel, path, prov, rt, br, body, isStream)
+		if ok != nil {
+			return ok, nil
+		}
+		cancel()
+		if ctx.Err() != nil {
+			br.Release()
+			return nil, &upstreamFail{clientGone: true}
+		}
+		if !retryable {
+			return nil, fail
+		}
+		failed[idx] = true
+		lastMsg = fail.msg
+		h.Metrics.Failover.WithLabelValues(prov.Name).Inc()
+	}
+	if lastMsg == "" {
+		return nil, &upstreamFail{status: http.StatusServiceUnavailable, code: "no_available_provider", msg: "all upstream providers are currently unavailable (circuit open)"}
+	}
+	return nil, &upstreamFail{status: http.StatusBadGateway, code: "upstream_failed", msg: "upstream call failed: " + lastMsg}
+}
+
+// tryOnce makes one upstream attempt. It returns (success result, failure info, whether it may be retried).
+func (h *Handler) tryOnce(ctx context.Context, cancel context.CancelFunc, path string, prov *config.Provider, rt config.Route,
+	br *resilience.Breaker, body providers.ChatBody, isStream bool) (*upstreamOK, *upstreamFail, bool) {
+
+	markFail := func(msg string) (*upstreamOK, *upstreamFail, bool) {
+		if ctx.Err() == nil { // a client cancellation is not the provider's fault
+			br.Record(false)
+		}
+		h.setBreakerGauge(prov, br)
+		return nil, &upstreamFail{msg: msg}, true
+	}
+
+	// One span per upstream attempt (retries and failover each get their own). For streams it ends at the first byte.
+	ctx, span := tracing.Tracer().Start(ctx, "upstream.attempt", trace.WithSpanKind(trace.SpanKindClient),
+		trace.WithAttributes(attribute.String("provider", prov.Name), attribute.String("upstream_model", rt.UpstreamModel), attribute.Bool("stream", isStream)))
+	defer span.End()
+
+	resp, err := providers.Do(ctx, h.HTTP, prov, path, rt.UpstreamModel, body)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "upstream call failed")
+		return markFail(err.Error())
+	}
+	span.SetAttributes(attribute.Int("http.status_code", resp.StatusCode))
+	if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		resp.Body.Close()
+		span.SetStatus(codes.Error, "upstream returned "+strconv.Itoa(resp.StatusCode))
+		return markFail("upstream returned " + strconv.Itoa(resp.StatusCode))
+	}
+	if resp.StatusCode >= 400 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		resp.Body.Close()
+		br.Record(true) // 4xx means the provider is alive; the request itself is at fault
+		h.setBreakerGauge(prov, br)
+		return nil, &upstreamFail{passthrough: &struct {
+			status int
+			body   []byte
+		}{resp.StatusCode, b}}, false
+	}
+
+	ok := &upstreamOK{prov: prov, route: rt, br: br, resp: resp, cancel: cancel}
+	if isStream {
+		ok.reader = bufio.NewReaderSize(resp.Body, 64<<10)
+		if _, err := ok.reader.Peek(1); err != nil { // wait for the first byte: if it never comes nothing was output yet, so retry is still possible
+			resp.Body.Close()
+			return markFail("waiting for first byte failed: " + err.Error())
+		}
+	} else {
+		b, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+		if err != nil {
+			resp.Body.Close()
+			return markFail("reading upstream response failed: " + err.Error())
+		}
+		ok.body = b
+	}
+	br.Record(true)
+	h.setBreakerGauge(prov, br)
+	return ok, nil, false
+}

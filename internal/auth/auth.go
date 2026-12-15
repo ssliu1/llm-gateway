@@ -13,9 +13,12 @@ import (
 )
 
 var (
+	// ErrMissingKey means the request had no Bearer token.
 	ErrMissingKey = errors.New("missing Authorization: Bearer <key>")
+	// ErrInvalidKey means no API key matches the token.
 	ErrInvalidKey = errors.New("invalid API key")
-	ErrDisabled   = errors.New("API key is disabled")
+	// ErrDisabled means the key exists but has been disabled.
+	ErrDisabled = errors.New("API key is disabled")
 )
 
 // Hash returns the hex SHA-256 of a plaintext key. Only the hash is stored, so a leaked database

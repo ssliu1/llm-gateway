@@ -17,6 +17,7 @@ const (
 	HalfOpen              // half-open: allow a single probe request
 )
 
+// String returns the state name used in metrics and logs.
 func (s State) String() string {
 	return [...]string{"closed", "open", "half_open"}[s]
 }
@@ -35,6 +36,7 @@ type BreakerConfig struct {
 	ProbeFailuresToOpen int
 }
 
+// DefaultBreakerConfig returns the production thresholds.
 func DefaultBreakerConfig() BreakerConfig {
 	return BreakerConfig{WindowSize: 20, MinCalls: 10, FailureRatio: 0.5, OpenFor: 30 * time.Second, ProbeFailuresToOpen: 3}
 }
@@ -62,6 +64,7 @@ type Breaker struct {
 	probeFails int // consecutive failed active probes while closed
 }
 
+// NewBreaker returns a closed breaker.
 func NewBreaker(cfg BreakerConfig) *Breaker {
 	return &Breaker{cfg: cfg, now: time.Now, ring: make([]bool, cfg.WindowSize)}
 }

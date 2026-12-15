@@ -47,7 +47,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   }
   const text = await resp.text();
   const data = text ? JSON.parse(text) : null;
-  if (!resp.ok) throw new ApiError(resp.status, data?.error ?? resp.statusText);
+  if (!resp.ok) throw new ApiError(resp.status, data?.error?.message ?? resp.statusText);
   return data as T;
 }
 

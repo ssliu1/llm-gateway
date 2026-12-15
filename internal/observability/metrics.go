@@ -2,10 +2,11 @@
 package observability
 
 import (
+	"net/http"
+
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
-	"net/http"
 )
 
 // Metrics defines all metrics in one place. It uses its own Registry so tests can create instances freely without duplicate-registration panics.
@@ -28,6 +29,7 @@ type Metrics struct {
 	LimiterDegrade prometheus.Counter     // times the local fallback limiter was used because Redis was down
 }
 
+// NewMetrics creates the gateway metrics on a private registry.
 func NewMetrics() *Metrics {
 	m := &Metrics{
 		Reg: prometheus.NewRegistry(),

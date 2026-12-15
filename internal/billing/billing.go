@@ -26,6 +26,7 @@ type Service struct {
 	db *sql.DB
 }
 
+// New returns a billing service backed by the given database.
 func New(db *sql.DB) *Service { return &Service{db: db} }
 
 // TopUp adds money to an org account (manual credit; there is no online payment).

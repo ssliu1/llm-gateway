@@ -1,0 +1,156 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"strconv"
+	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/ssliu1/llm-gateway/internal/tracing"
+	"github.com/ssliu1/llm-gateway/internal/usage"
+)
+
+// finish is the wrap-up that runs once when a request ends, whichever way it ended. Every resource a pipeline
+// stage acquired (rate-limit tokens, concurrency slot, balance reservation, idempotency lock) is settled or
+// released here, so no early return in the pipeline can leak one.
+func (h *Handler) finish(ctx context.Context, st *reqState) {
+	if st.status == -1 { // idempotent replay
+		return
+	}
+	// The client may be gone and ctx cancelled, but the wrap-up must still run: use an independent context.
+	bg, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	defer annotateSpan(st) // the span itself is ended by serve after finish returns
+
+	// If the stream was cut before upstream reported usage, charge at least the estimated input.
+	prompt, completed := st.prompt, st.completed
+	if prompt == 0 && st.provider != nil && !st.cached && (st.status == 499 || st.status == http.StatusBadGateway) {
+		prompt = st.estInput
+	}
+
+	st.slot.Release(bg) // nil-safe
+	h.settleRateLimit(bg, st, prompt+completed)
+	h.settleBalance(bg, st, prompt, completed)
+	h.recordSpend(bg, st)
+	h.storeCache(bg, st)
+	h.completeIdempotency(bg, st)
+	if st.reachedUp {
+		h.recordUsage(st, prompt, completed)
+	}
+}
+
+// annotateSpan puts the outcome on the request span.
+func annotateSpan(st *reqState) {
+	st.span.SetAttributes(
+		attribute.Int("http.status_code", st.status), attribute.String("model", st.alias),
+		attribute.Bool("cached", st.cached), attribute.Int("tokens.prompt", st.prompt), attribute.Int("tokens.completion", st.completed),
+		attribute.Int64("cost_micros", st.cost), attribute.Int64("ttft_ms", st.ttft.Milliseconds()))
+	if st.provider != nil {
+		st.span.SetAttributes(attribute.String("provider", st.provider.Name))
+	}
+	if st.status >= 500 {
+		st.span.SetStatus(codes.Error, "request failed")
+	}
+}
+
+// settleRateLimit refunds the part of the token reservation that was not used.
+func (h *Handler) settleRateLimit(ctx context.Context, st *reqState, actualTokens int) {
+	if st.reserved == 0 {
+		return
+	}
+	if st.cached {
+		actualTokens = 0 // nothing was consumed upstream: give the whole reservation back
+	}
+	h.Limiter.Settle(ctx, st.key.ID, st.limit, st.reserved, actualTokens)
+}
+
+// settleBalance charges the real cost and returns the rest of the reservation. A request that never reached a
+// provider, or produced no billable tokens, releases the whole reservation.
+func (h *Handler) settleBalance(ctx context.Context, st *reqState, prompt, completed int) {
+	if st.frozen == 0 || h.Billing == nil {
+		return
+	}
+	var cost int64
+	if st.provider != nil {
+		cost = st.price.Cost(prompt, completed)
+	}
+	_, span := tracing.Tracer().Start(trace.ContextWithSpan(ctx, st.span), "billing.settle", trace.WithAttributes(attribute.Int64("cost_micros", cost)))
+	var err error
+	if cost == 0 {
+		err = h.Billing.Release(ctx, st.key.OrgID, st.id)
+	} else {
+		st.cost, err = h.Billing.Settle(ctx, st.key.OrgID, st.id, cost)
+	}
+	span.End()
+	if err != nil {
+		// The reconciler returns the reservation later, so the customer is not overcharged.
+		st.log.Error("balance settlement failed", "err", err)
+	}
+}
+
+// recordSpend adds the charged amount to the cost metric and the key's budget counters.
+func (h *Handler) recordSpend(ctx context.Context, st *reqState) {
+	if st.cost <= 0 {
+		return
+	}
+	h.Metrics.Cost.WithLabelValues(st.alias).Add(float64(st.cost))
+	if h.Budget == nil {
+		return
+	}
+	if err := h.Budget.Add(ctx, st.key.ID, st.cost, time.Now()); err != nil {
+		st.log.Warn("recording budget spend failed", "err", err)
+	}
+}
+
+// storeCache writes a fresh successful response to the cache.
+func (h *Handler) storeCache(ctx context.Context, st *reqState) {
+	if st.cacheBody == nil || h.Cache == nil || st.status != http.StatusOK {
+		return
+	}
+	if err := h.Cache.Set(ctx, st.cacheKey, st.cacheBody); err != nil {
+		st.log.Warn("writing cache failed", "err", err)
+	}
+}
+
+// completeIdempotency stores a successful response for replay, or releases the lock after a failure.
+func (h *Handler) completeIdempotency(ctx context.Context, st *reqState) {
+	if st.idemKey == "" || h.Idem == nil {
+		return
+	}
+	if st.idemRec == nil {
+		h.Idem.Abort(ctx, st.key.ID, st.idemKey) // failures are not stored, so the client may retry with the same key
+		return
+	}
+	if err := h.Idem.Complete(ctx, st.key.ID, st.idemKey, st.idemFP, *st.idemRec); err != nil {
+		st.log.Warn("failed to save idempotent response", "err", err)
+	}
+}
+
+// recordUsage updates the Prometheus metrics and queues the usage event.
+func (h *Handler) recordUsage(st *reqState, prompt, completed int) {
+	latency := time.Since(st.start)
+	provName, provID := "none", int64(0)
+	if st.provider != nil {
+		provName, provID = st.provider.Name, st.provider.ID
+	}
+	if st.cached {
+		provName = "cache"
+	}
+	h.Metrics.Requests.WithLabelValues(st.alias, provName, strconv.Itoa(st.status)).Inc()
+	h.Metrics.Duration.WithLabelValues(st.alias).Observe(latency.Seconds())
+	if st.ttft > 0 {
+		h.Metrics.TTFT.WithLabelValues(st.alias).Observe(st.ttft.Seconds())
+	}
+	h.Metrics.Tokens.WithLabelValues(st.alias, "prompt").Add(float64(prompt))
+	h.Metrics.Tokens.WithLabelValues(st.alias, "completion").Add(float64(completed))
+	h.Usage.Record(usage.Event{
+		RequestID: st.id, KeyID: st.key.ID, ProjectID: st.key.ProjectID, OrgID: st.key.OrgID,
+		ModelAlias: st.alias, ProviderID: provID, UpstreamModel: st.upModel,
+		PromptTokens: prompt, CompletionTokens: completed, CostMicros: st.cost, Cached: st.cached,
+		LatencyMs: int(latency.Milliseconds()), TTFTMs: int(st.ttft.Milliseconds()), Status: st.status,
+	})
+}

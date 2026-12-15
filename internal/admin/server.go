@@ -119,6 +119,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request, who Claims) {
 
 // ---- helpers ----
 
+// writeJSON writes v as a JSON response with the given status.
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -127,10 +128,22 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	}
 }
 
+// writeErr answers with the same error envelope as the public API ({"error": {"message", "type", "code"}}),
+// so clients only have to understand one error format.
 func writeErr(w http.ResponseWriter, status int, msg string) {
-	writeJSON(w, status, map[string]string{"error": msg})
+	typ := "invalid_request_error"
+	switch {
+	case status == http.StatusUnauthorized:
+		typ = "authentication_error"
+	case status >= 500:
+		typ = "server_error"
+	}
+	writeJSON(w, status, map[string]any{"error": map[string]any{
+		"message": msg, "type": typ, "code": strings.ReplaceAll(strings.ToLower(http.StatusText(status)), " ", "_"),
+	}})
 }
 
+// serverErr logs the real error and answers with a generic 500, so internals never reach the client.
 func serverErr(w http.ResponseWriter, err error) {
 	slog.Error("admin api error", "err", err)
 	writeErr(w, http.StatusInternalServerError, "internal error")

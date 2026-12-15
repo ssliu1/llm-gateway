@@ -26,8 +26,10 @@ type Claims struct {
 }
 
 var (
+	// ErrBadCredentials is returned for an unknown user or a wrong password; the two are indistinguishable on purpose.
 	ErrBadCredentials = errors.New("invalid username or password")
-	ErrBadToken       = errors.New("invalid or expired token")
+	// ErrBadToken is returned for a malformed, tampered or expired admin token.
+	ErrBadToken = errors.New("invalid or expired token")
 )
 
 var b64 = base64.RawURLEncoding

@@ -43,10 +43,12 @@ type entry struct {
 	Rec         *Record `json:"rec,omitempty"`
 }
 
+// Store records idempotent requests in Redis.
 type Store struct {
 	rdb redis.Cmdable
 }
 
+// New returns an idempotency store on top of Redis.
 func New(rdb redis.Cmdable) *Store { return &Store{rdb: rdb} }
 
 func redisKey(keyID int64, idemKey string) string {
