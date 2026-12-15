@@ -78,7 +78,12 @@ export async function streamEvents<T>(path: string, onData: (v: T) => void, sign
     onUnauthorized();
   }
   if (!resp.ok || !resp.body) throw new ApiError(resp.status, resp.statusText || "stream failed");
-  const reader = resp.body.pipeThrough(new TextDecoderStream()).getReader();
+  await readSSE(resp.body, (d) => onData(JSON.parse(d) as T));
+}
+
+// Parses a Server-Sent Events body, calling onData with the raw payload of every "data:" line. Resolves at the end.
+export async function readSSE(body: NonNullable<Response["body"]>, onData: (data: string) => void) {
+  const reader = body.pipeThrough(new TextDecoderStream()).getReader();
   let buf = "";
   for (;;) {
     const { value, done } = await reader.read();
@@ -90,10 +95,10 @@ export async function streamEvents<T>(path: string, onData: (v: T) => void, sign
       buf = buf.slice(end + 2);
       const data = block
         .split("\n")
-        .filter((l) => l.startsWith("data: "))
-        .map((l) => l.slice(6))
+        .filter((l) => l.startsWith("data:"))
+        .map((l) => l.slice(5).trimStart())
         .join("\n");
-      if (data) onData(JSON.parse(data) as T);
+      if (data) onData(data);
     }
   }
 }
@@ -131,6 +136,7 @@ export interface Meta {
   live: boolean;
   jaeger_url: string;
   chaos: boolean;
+  demo_key: string;
 }
 export interface TopologyProvider extends Provider {
   requests_60s: number;

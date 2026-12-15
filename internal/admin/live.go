@@ -99,5 +99,6 @@ func (s *Server) meta(w http.ResponseWriter, _ *http.Request, _ Claims) {
 		"live":       s.Live != nil,
 		"jaeger_url": s.JaegerURL,
 		"chaos":      s.ChaosEnabled,
+		"demo_key":   s.DemoKey,
 	})
 }

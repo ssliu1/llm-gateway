@@ -17,10 +17,18 @@ func TestChaosIsDisabledByDefault(t *testing.T) {
 	if st := e.call("POST", "/admin/api/chaos/faults", map[string]any{"base_url": "http://x", "faults": map[string]any{"down": true}}, nil, true); st != 404 {
 		t.Fatalf("chaos inject must be refused when disabled: %d", st)
 	}
-	var meta struct{ Chaos bool }
+	var meta struct {
+		Chaos   bool
+		DemoKey string `json:"demo_key"`
+	}
 	e.call("GET", "/admin/api/meta", nil, &meta, true)
-	if meta.Chaos {
-		t.Fatal("meta must report chaos as disabled")
+	if meta.Chaos || meta.DemoKey != "" {
+		t.Fatalf("meta must not offer chaos or a demo key by default: %+v", meta)
+	}
+	e.srv.DemoKey = "sk-demo"
+	e.call("GET", "/admin/api/meta", nil, &meta, true)
+	if meta.DemoKey != "sk-demo" {
+		t.Fatalf("demo key missing: %+v", meta)
 	}
 }
 
