@@ -49,6 +49,9 @@ services:
       UPSTREAM_HEADER_TIMEOUT_SEC: ${UPSTREAM_HEADER_TIMEOUT_SEC:-60}
       HEALTH_INTERVAL_SEC: ${HEALTH_INTERVAL_SEC:-10}
       JAEGER_UI_URL: ${JAEGER_UI_URL:-http://localhost:16686}
+      # No load balancer has to stop routing here, so skip the drain delay; running streams still get up to 30 s.
+      SHUTDOWN_DRAIN_DELAY_SEC: "0"
+    stop_grace_period: 35s
     depends_on:
       mysql: { condition: service_healthy }
       redis: { condition: service_healthy }

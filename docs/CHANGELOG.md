@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.7 - Kubernetes (in progress)
+- Readiness endpoint `GET /readyz`, which fails once shutdown has started; `/healthz` stays a pure liveness check.
+- Graceful shutdown in three phases (drain, wait for running requests and streams, cut and wrap up), configured with `SHUTDOWN_DRAIN_DELAY_SEC` and `SHUTDOWN_TIMEOUT_SEC`. Console live streams end when shutdown starts.
+
 ## v0.6 - console redesign and demo mode
 - Console: dark theme by default with a light toggle, design tokens, monospace numbers, animated metric cards with sparklines and period-over-period change, designed loading, empty and error states.
 - **Live Traffic** page: finished requests streamed over SSE from an in-memory ring buffer (no new storage), with pause and filters. Admin API: `/admin/api/live/stream`, `/live/recent`, `/live/requests/{id}`, `/meta`.

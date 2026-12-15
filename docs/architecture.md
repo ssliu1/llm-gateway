@@ -78,6 +78,12 @@ Authentication reads only this snapshot: the key is hashed and looked up in memo
 
 **Credentials and admin access.** Provider credentials are encrypted with AES-256-GCM (`enc:v1:` prefix) and decrypted only into the in-memory snapshot. Admin API calls use a separate HS256 token, and every change writes an audit row with before and after state (never secrets).
 
+**Probes and graceful shutdown.** `/healthz` (liveness) only says the process is up; `/readyz` (readiness) fails once shutdown has started. Neither checks Redis or MySQL: the gateway is fail-open on Redis, so failing readiness when Redis is down would remove every instance from the load balancer at once and turn a slower gateway into an unreachable one. On SIGTERM (`internal/shutdown`):
+
+1. Readiness fails and keep-alives are switched off, but requests are still served for `SHUTDOWN_DRAIN_DELAY_SEC` while the load balancer stops routing here. Clients with an open connection get `Connection: close` and reconnect elsewhere.
+2. The listener closes; running requests, including SSE streams, get up to `SHUTDOWN_TIMEOUT_SEC` to finish. Console live streams end at once (the console reconnects).
+3. Anything still running is cut off, and the process waits up to 6 s for those handlers' deferred wrap-up, so their balance reservations are settled or released before it exits. The usage writer is flushed last.
+
 **Observability.** Prometheus metrics at `/metrics`; OpenTelemetry traces with a span per pipeline stage and per upstream attempt, W3C `traceparent` accepted and forwarded; JSON logs carry `request_id` and `trace_id`.
 
 ## Live view
