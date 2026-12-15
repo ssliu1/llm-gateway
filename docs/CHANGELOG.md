@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.6 - console redesign and demo mode
+- Console: dark theme by default with a light toggle, design tokens, monospace numbers, animated metric cards with sparklines and period-over-period change, designed loading, empty and error states.
+- **Live Traffic** page: finished requests streamed over SSE from an in-memory ring buffer (no new storage), with pause and filters. Admin API: `/admin/api/live/stream`, `/live/recent`, `/live/requests/{id}`, `/meta`.
+- **Request drawer**: per-stage timing waterfall (auth, rate limit, cache, balance freeze, upstream, response, settle) and a Jaeger link (`JAEGER_UI_URL`).
+- **Topology** page and `/admin/api/topology`: providers with breaker state, probe latency and traffic.
+- **Chaos** page: fault injection into mock providers, enabled only with `CHAOS_ENABLED=true`; every injection is audited.
+- **Playground** page: streaming chat through the gateway with provider, tokens, cost and latency.
+- `make demo`: backup provider `mock-b`, chaos panel, demo key, and `cmd/trafficgen` (display-only traffic).
+- Build: route-level code splitting and vendor chunks (no chunk over 500 kB); GitHub Actions upgraded to Node 24 versions; nginx re-resolves the gateway address.
+
 ## v0.5 - release
 - GitHub Actions CI: build, vet, `go test -race` with real Redis and MySQL (testcontainers), golangci-lint, console build, compose smoke test.
 - k6 load tests and fault drills against the mock provider; results in `loadtest/results.md`.

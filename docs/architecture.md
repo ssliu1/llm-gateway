@@ -70,6 +70,12 @@ Every step that must be undone (limiter tokens, concurrency slot, balance reserv
 
 **Observability.** Prometheus metrics at `/metrics`; OpenTelemetry traces with a span per pipeline stage and per upstream attempt, W3C `traceparent` accepted and forwarded; JSON logs carry `request_id` and `trace_id`.
 
+## Live view
+
+Finished requests are published to an in-memory ring buffer (`internal/livefeed`, 2000 entries) by the request pipeline's deferred `finish()`. Each event carries the per-stage timings recorded by the pipeline (`mark()` after auth, rate limit, cache, balance freeze, upstream, response and settle). The console reads them over Server-Sent Events (`/admin/api/live/stream`, sent with `fetch` because `EventSource` cannot set the Authorization header) and one request at a time for the drawer. Subscribers have a bounded queue; a slow one loses events instead of blocking a request. The buffer is per instance and lost on restart: it is for watching, not for accounting (usage is stored in MySQL).
+
+The topology page combines the breaker state and last probe of each provider with request and error counts from the same buffer. The chaos page forwards faults to the `/admin/faults` endpoint of registered `mock` providers, and only when `CHAOS_ENABLED=true`.
+
 ## Data model
 
 | Table | Purpose |
@@ -89,9 +95,10 @@ Every step that must be undone (limiter tokens, concurrency slot, balance reserv
 ## Repository layout
 
 ```
-cmd/gateway, cmd/mockprovider   binaries
+cmd/gateway, cmd/mockprovider, cmd/trafficgen   binaries (trafficgen is the demo traffic generator)
 internal/api                    public API and request pipeline
-internal/admin                  admin API (auth, tenants, catalog, usage)
+internal/admin                  admin API (auth, tenants, catalog, usage, live, topology, chaos)
+internal/livefeed               in-memory request ring buffer with fan-out
 internal/{auth,config,billing,budget,cache,idempotency,ratelimit,
           resilience,routing,providers,stream,usage,crypto,tracing,
           observability,seed,db,mockprovider,testutil}
