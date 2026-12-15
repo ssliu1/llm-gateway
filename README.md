@@ -1,5 +1,7 @@
 # LLM Gateway
 
+[![CI](https://github.com/ssliu1/llm-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/ssliu1/llm-gateway/actions/workflows/ci.yml)
+
 A self-hostable, multi-tenant API gateway for LLM providers, written in Go. Design and roadmap: [docs/DESIGN.md](docs/DESIGN.md) (Chinese).
 
 ## Quick start
@@ -16,6 +18,30 @@ the admin console (`localhost:3000`), an OpenTelemetry collector and Jaeger (`lo
 Open the console at <http://localhost:3000> and sign in with `ADMIN_USERNAME` / `ADMIN_PASSWORD` (compose defaults are for local use only; see `.env.example`).
 `SEED_DEV=true` seeds a demo org/project, the key from `SEED_API_KEY`, a mock provider and the `chat-default` alias.
 Tests and load tests only ever use the mock provider, never a paid API.
+
+## Using it from an application
+
+Any OpenAI-compatible client works by pointing it at the gateway and using a gateway key (create one in the console under *Organizations & Keys*; the key is shown once):
+
+```bash
+export OPENAI_BASE_URL=http://localhost:8080/v1
+export OPENAI_API_KEY=sk-gw-...          # a gateway key, not a provider key
+```
+
+The model name is a gateway alias (for example `chat-default`), mapped to real provider models in the console under *Providers & Models*.
+Send `Idempotency-Key` on requests you may retry, and a W3C `traceparent` header to join the gateway's trace to yours.
+
+## Using it from an application
+
+Any OpenAI-compatible client works by pointing it at the gateway and using a gateway key (create one in the console under *Organizations & Keys*; the key is shown once):
+
+```bash
+export OPENAI_BASE_URL=http://localhost:8080/v1
+export OPENAI_API_KEY=sk-gw-...          # a gateway key, not a provider key
+```
+
+The model name is a gateway alias (for example `chat-default`), mapped to real provider models in the console under *Providers & Models*.
+Send `Idempotency-Key` on requests you may retry, and a W3C `traceparent` header to join the gateway's trace to yours.
 
 ## Admin console
 
@@ -39,7 +65,23 @@ cd web && npm install && npm run dev      # http://localhost:5173
 
 ```bash
 go build ./... && go vet ./... && go test -race ./...   # integration tests need Docker (testcontainers)
+docker run --rm -v "$PWD":/app -w /app golangci/golangci-lint:latest golangci-lint run ./...   # lint, same as CI
 ```
+
+CI (`.github/workflows/ci.yml`) runs build, vet, `go test -race`, golangci-lint, the console build, and a compose smoke test on every push.
+
+## Load tests
+
+[`loadtest/results.md`](loadtest/results.md) has the full tables with commands, machine and date. Everything runs against the mock provider on one laptop, so read the numbers as "what this code does on this machine". Highlights from the measured runs:
+
+- Gateway overhead at 500 requests/s: median about 1.4-1.5 ms over a direct call to the mock provider; p99 6-27 ms over three runs (direct p99 0.5-5.5 ms).
+- Rate limit with three instances sharing Redis: a 300 requests/minute key let 301-302 of a 1000-request burst through.
+- Balance: 200 concurrent requests against a balance that covers 25 reservations gave exactly 25 successes and 175 `402`s; the balance never went negative.
+- Primary provider returning 503: 18,001 of 18,001 requests succeeded through the backup. A *hanging* provider exposed a gap (no failover for about 85 s); it was fixed by opening the breaker after consecutive failed health probes and then measured again.
+- Redis stopped for 25 s: no failed requests (fail-open), median latency rose from 1.8 ms to about 85-94 ms until Redis came back.
+- Known limit: one organization is limited to about 650-900 requests/s by its balance row; many organizations reach about 2000 requests/s per gateway.
+
+Run it yourself with the commands at the top of `loadtest/results.md` (k6 runs in Docker, nothing to install).
 
 ## Version log
 
@@ -94,3 +136,20 @@ docker compose -f deploy/docker-compose.yml up --build
 #   console: http://localhost:3000        traces: http://localhost:16686 (service "llm-gateway")
 curl -s localhost:3000/admin/api/login -d '{"username":"admin","password":"admin123"}'   # dev defaults
 ```
+
+### v0.5 - release
+- **CI** (GitHub Actions): build + vet, `go test -race` with testcontainers (real Redis and MySQL), golangci-lint, console type-check and build, and a docker compose smoke test.
+- **Load tests and fault drills** with k6 against the mock provider, with every result recorded in [`loadtest/results.md`](loadtest/results.md): gateway overhead, throughput limits, rate limit accuracy over three instances, concurrent balance deduction, provider outage, provider hang, Redis outage, hot reload, cache, streaming time to first byte.
+- **Fix found by a fault drill**: a hanging provider was never detected by the circuit breaker, because hung calls never fail and client cancellations are not counted. The breaker now also opens after 3 consecutive failed active health probes (`HEALTH_INTERVAL_SEC`, `UPSTREAM_HEADER_TIMEOUT_SEC` are configurable). Before and after numbers are in the results file.
+- **Lint clean**: unchecked errors that could change behaviour (for example a failed existence check reported as "not found") are now handled.
+
+How to run and verify:
+
+```bash
+go build ./... && go vet ./... && go test -race ./...
+docker compose -f deploy/docker-compose.yml up --build -d
+docker compose -f deploy/docker-compose.yml -f loadtest/docker-compose.loadtest.yml up --build -d gateway-2 gateway-3 mockprovider-b
+source loadtest/lib.sh && k6 -e BASE_URLS=http://gateway:8080 -e RATE=200 -e DURATION=20s /loadtest/chat.js
+```
+
+Not done: deploying together with a real application (the first real tenant) needs that application and a host; the gateway side is ready (see "Using it from an application").
