@@ -5,10 +5,12 @@ package mockprovider
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/rand"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -29,10 +31,14 @@ type Server struct {
 	faults Faults
 
 	reqMu    sync.Mutex
-	requests int64 // 收到的 chat 请求总数，测试里用来断言"上游只被调用了几次"
+	requests int64        // 收到的 chat 请求总数，测试里用来断言"上游只被调用了几次"
+	active   atomic.Int64 // 正在处理中的请求数，测试里用来断言"客户端断开后上游被取消"
 }
 
 func New() *Server { return &Server{} }
+
+// Active 返回正在处理中的聊天请求数。
+func (s *Server) Active() int64 { return s.active.Load() }
 
 // Requests 返回目前收到的聊天类请求数。
 func (s *Server) Requests() int64 {
@@ -99,6 +105,8 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	s.reqMu.Lock()
 	s.requests++
 	s.reqMu.Unlock()
+	s.active.Add(1)
+	defer s.active.Add(-1)
 
 	f := s.getFaults()
 	if f.Down {
@@ -106,7 +114,10 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if f.Hang {
-		<-r.Context().Done() // 一直挂着，直到网关的超时或取消把连接关掉
+		// Net/http only detects a closed connection (and cancels r.Context()) after the request body
+		// has been fully read, so drain it first, then block until the gateway gives up.
+		io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
 		return
 	}
 	if f.ErrorRate > 0 && rand.Float64() < f.ErrorRate {

@@ -3,6 +3,7 @@ package observability
 
 import (
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"net/http"
 )
@@ -48,6 +49,8 @@ func NewMetrics() *Metrics {
 		LimiterDegrade: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "gw_ratelimit_degraded_total", Help: "Redis 不可用，使用本地兜底限流的次数"}),
 	}
+	// Go runtime metrics (goroutines, memory, GC) are needed for the concurrent-stream load test.
+	m.Reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	m.Reg.MustRegister(m.Requests, m.Duration, m.TTFT, m.Tokens, m.RateLimited, m.Failover,
 		m.BreakerState, m.UsageDropped, m.IdemReplays, m.LimiterDegrade)
 	return m
