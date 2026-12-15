@@ -1,17 +1,21 @@
 import { Suspense, lazy, useEffect, useState } from "react";
 import { Navigate, Outlet, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-import { Avatar, Button, Dropdown, Layout, Menu, Spin } from "antd";
+import { Avatar, Button, Dropdown, Layout, Menu, Tooltip } from "antd";
 import {
   ApiOutlined,
   AuditOutlined,
   BarChartOutlined,
   DashboardOutlined,
   LogoutOutlined,
+  MoonOutlined,
+  SunOutlined,
   TeamOutlined,
   UserOutlined,
 } from "@ant-design/icons";
 import { session, setUnauthorizedHandler } from "./api";
 import Login from "./pages/Login";
+import { ErrorBoundary, LoadingState } from "./components/States";
+import { useTheme } from "./useTheme";
 
 // Pages are loaded on demand so the first screen (login) does not download the charting and table code.
 const Overview = lazy(() => import("./pages/Overview"));
@@ -34,13 +38,14 @@ const menuItems = [
 function Shell() {
   const location = useLocation();
   const navigate = useNavigate();
+  const { mode, toggle } = useTheme();
   const selected = menuItems
     .map((m) => m.key)
     .filter((k) => (k === "/" ? location.pathname === "/" : location.pathname.startsWith(k)));
 
   return (
     <Layout style={{ minHeight: "100vh" }}>
-      <Sider width={260} theme="light" style={{ borderRight: "1px solid #eceef5" }}>
+      <Sider width={260} theme={mode} style={{ borderRight: "1px solid var(--border)" }}>
         <div className="brand">
           <div className="brand-logo">G</div>
           LLM Gateway
@@ -59,10 +64,19 @@ function Shell() {
             display: "flex",
             justifyContent: "flex-end",
             alignItems: "center",
-            borderBottom: "1px solid #eceef5",
+            borderBottom: "1px solid var(--border)",
+            gap: 8,
             padding: "0 24px",
           }}
         >
+          <Tooltip title={mode === "dark" ? "Switch to light theme" : "Switch to dark theme"}>
+            <Button
+              type="text"
+              shape="circle"
+              icon={mode === "dark" ? <SunOutlined /> : <MoonOutlined />}
+              onClick={toggle}
+            />
+          </Tooltip>
           <Dropdown
             menu={{
               items: [
@@ -79,15 +93,17 @@ function Shell() {
             }}
           >
             <Button type="text">
-              <Avatar size="small" icon={<UserOutlined />} style={{ background: "#4f46e5" }} /> {session.name()}
+              <Avatar size="small" icon={<UserOutlined />} style={{ background: "var(--accent)" }} /> {session.name()}
             </Button>
           </Dropdown>
         </Header>
         <Content>
           <div className="content">
-            <Suspense fallback={<Spin style={{ display: "block", margin: "80px auto" }} />}>
-              <Outlet />
-            </Suspense>
+            <ErrorBoundary>
+              <Suspense fallback={<LoadingState />}>
+                <Outlet />
+              </Suspense>
+            </ErrorBoundary>
           </div>
         </Content>
       </Layout>

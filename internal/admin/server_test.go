@@ -15,6 +15,7 @@ import (
 	"github.com/ssliu1/llm-gateway/internal/config"
 	"github.com/ssliu1/llm-gateway/internal/crypto"
 	"github.com/ssliu1/llm-gateway/internal/testutil"
+	"github.com/ssliu1/llm-gateway/internal/usage"
 )
 
 type env struct {
@@ -261,14 +262,30 @@ func TestUsageEndpoints(t *testing.T) {
 			CostMicros int64   `json:"cost_micros"`
 			P99        int64   `json:"p99_latency_ms"`
 		}
+		Previous struct {
+			Requests int64 `json:"requests"`
+			Errors   int64 `json:"errors"`
+		}
 		Series  []hourPoint
 		ByModel []struct{ Model string } `json:"by_model"`
+	}
+	// One event in the window before the selected 24 hours feeds the period-over-period numbers.
+	if _, err := e.srv.DB.Exec(`INSERT INTO usage_events (request_id, key_id, project_id, org_id, model_alias, prompt_tokens,
+		completion_tokens, cost_micros, latency_ms, status, created_at) VALUES ('req-old', ?, ?, ?, 'chat-default', 1, 1, 10, 50, 502, ?)`,
+		k.Key.ID, proj.ID, org.ID, time.Now().UTC().Add(-30*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := usage.Backfill(context.Background(), e.srv.DB); err != nil {
+		t.Fatal(err)
 	}
 	if st := e.do("GET", "/admin/api/overview", nil, &ov); st != 200 {
 		t.Fatalf("overview: %d", st)
 	}
 	if ov.Totals.Requests != 4 || ov.Totals.Errors != 1 || ov.Totals.ErrorRate != 0.25 || ov.Totals.CostMicros != 400 {
 		t.Fatalf("totals: %+v", ov.Totals)
+	}
+	if ov.Previous.Requests != 1 || ov.Previous.Errors != 1 {
+		t.Fatalf("previous period: %+v", ov.Previous)
 	}
 	if ov.Totals.P99 != 300 { // successful requests only: latencies 100, 200, 300
 		t.Fatalf("p99 over successful requests expected 300, got %d", ov.Totals.P99)

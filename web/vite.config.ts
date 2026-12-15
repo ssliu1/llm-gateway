@@ -26,6 +26,11 @@ export default defineConfig({
             },
             { name: "antd-rc", test: /node_modules[\\/](rc-[^\\/]+|@rc-component)[\\/]/, priority: 20 },
             { name: "antd-icons", test: /node_modules[\\/]@ant-design[\\/]/, priority: 15 },
+            {
+              name: "antd-data",
+              test: /node_modules[\\/]antd[\\/](es|lib)[\\/](table|date-picker|form|select|pagination|tabs|calendar|upload|tree|transfer|config-provider|theme)[\\/]/,
+              priority: 12,
+            },
             { name: "antd", test: /node_modules[\\/]antd[\\/]/, priority: 10 },
           ],
         },
