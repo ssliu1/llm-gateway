@@ -76,6 +76,8 @@ func (s *Server) liveStream(w http.ResponseWriter, r *http.Request, _ Claims) {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-s.Stopping:
+			return
 		case e := <-events:
 			if e.Seq < next {
 				continue

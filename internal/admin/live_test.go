@@ -2,6 +2,7 @@ package admin
 
 import (
 	"bufio"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -77,5 +78,33 @@ func TestLiveStreamSendsBacklogThenNewEvents(t *testing.T) {
 	e.srv.Live.Publish(livefeed.Event{RequestID: "req_new", Status: 200})
 	if l := next(); !strings.Contains(l, "req_new") {
 		t.Fatalf("live event: %s", l)
+	}
+}
+
+// When the instance starts shutting down, open live streams end, so a console left open does not hold up the
+// graceful shutdown until its timeout.
+func TestLiveStreamEndsWhenStopping(t *testing.T) {
+	e := newEnv(t)
+	e.srv.Live = livefeed.New(10)
+	stopping := make(chan struct{})
+	e.srv.Stopping = stopping
+
+	req, _ := http.NewRequest("GET", e.ts.URL+"/admin/api/live/stream", nil)
+	req.Header.Set("Authorization", "Bearer "+e.token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	ended := make(chan struct{})
+	go func() {
+		io.Copy(io.Discard, resp.Body)
+		close(ended)
+	}()
+	close(stopping)
+	select {
+	case <-ended:
+	case <-time.After(3 * time.Second):
+		t.Fatal("live stream still open after shutdown started")
 	}
 }
