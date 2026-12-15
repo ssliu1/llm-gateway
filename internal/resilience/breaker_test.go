@@ -133,3 +133,29 @@ func TestSleepCancel(t *testing.T) {
 		t.Fatal("should return immediately after cancel")
 	}
 }
+
+func TestBreakerReportsEveryStateChange(t *testing.T) {
+	cfg := BreakerConfig{WindowSize: 4, MinCalls: 2, FailureRatio: 0.5, OpenFor: time.Second}
+	b := NewBreaker(cfg)
+	now := time.Now()
+	b.now = func() time.Time { return now }
+	var got []string
+	b.onChange = func(from, to State) { got = append(got, from.String()+">"+to.String()) }
+
+	b.Allow()
+	b.Record(false)
+	b.Allow()
+	b.Record(false) // trips
+	now = now.Add(2 * time.Second)
+	b.Allow()      // open -> half-open
+	b.Record(true) // half-open -> closed
+	want := []string{"closed>open", "open>half_open", "half_open>closed"}
+	if len(got) != len(want) {
+		t.Fatalf("transitions: got %v want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("transitions: got %v want %v", got, want)
+		}
+	}
+}

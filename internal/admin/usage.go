@@ -52,6 +52,10 @@ type modelPoint struct {
 // percentiles. Everything except the percentiles is read from the hourly rollup, which keeps the query cheap.
 func (s *Server) overview(w http.ResponseWriter, r *http.Request, _ Claims) {
 	ctx := r.Context()
+	if minutes := clamp(queryInt(r, "minutes", 0), 0, 360); minutes > 0 {
+		s.overviewByMinute(w, r, minutes)
+		return
+	}
 	s.refreshRollup(ctx)
 	hours := clamp(queryInt(r, "hours", 24), 1, 24*90)
 	since := time.Now().UTC().Truncate(time.Hour).Add(-time.Duration(hours-1) * time.Hour)
@@ -80,6 +84,87 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request, _ Claims) {
 	}
 
 	p50, p99 := s.latencyPercentiles(r, since)
+	writeJSON(w, http.StatusOK, overviewResponse(int(hours), "hour", t, prev, p50, p99, series, byModel))
+}
+
+// overviewByMinute is the short "last hour" view. The hourly rollup is too coarse for it, so it reads the detail table,
+// which keeps 90 days and is indexed by time. Points are one per minute that had traffic; the response has the same
+// shape as the hourly one, with "bucket":"minute" telling the console what each point means.
+func (s *Server) overviewByMinute(w http.ResponseWriter, r *http.Request, minutes int64) {
+	ctx := r.Context()
+	end := time.Now().UTC().Truncate(time.Minute).Add(time.Minute)
+	since := end.Add(-time.Duration(minutes) * time.Minute)
+	const sums = `COUNT(*), COALESCE(SUM(cached),0), COALESCE(SUM(status >= 400 AND status <> 499),0),
+		COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), COALESCE(SUM(cost_micros),0), COALESCE(SUM(latency_ms),0)`
+	totals := func(from, to time.Time) (t overviewTotals, err error) {
+		err = s.DB.QueryRowContext(ctx, "SELECT "+sums+" FROM usage_events WHERE created_at >= ? AND created_at < ?", from, to).
+			Scan(&t.Requests, &t.Cached, &t.Errors, &t.TokensIn, &t.TokensOut, &t.CostMicros, &t.LatencySum)
+		return t, err
+	}
+	t, err := totals(since, end)
+	if err != nil {
+		serverErr(w, err)
+		return
+	}
+	prev, err := totals(since.Add(-time.Duration(minutes)*time.Minute), since)
+	if err != nil {
+		serverErr(w, err)
+		return
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:00'), COUNT(*),
+		SUM(status >= 400 AND status <> 499), SUM(cost_micros), SUM(latency_ms)
+		FROM usage_events WHERE created_at >= ? AND created_at < ? GROUP BY 1 ORDER BY 1`, since, end)
+	if err != nil {
+		serverErr(w, err)
+		return
+	}
+	defer rows.Close()
+	series := []hourPoint{}
+	for rows.Next() {
+		var p hourPoint
+		var at string
+		var latencySum int64
+		if err := rows.Scan(&at, &p.Requests, &p.Errors, &p.CostMicros, &latencySum); err != nil {
+			serverErr(w, err)
+			return
+		}
+		if p.Hour, err = time.Parse("2006-01-02 15:04:05", at); err != nil {
+			serverErr(w, err)
+			return
+		}
+		p.AvgLatencyMs = float64(latencySum) / float64(p.Requests)
+		series = append(series, p)
+	}
+	if err := rows.Err(); err != nil {
+		serverErr(w, err)
+		return
+	}
+	mrows, err := s.DB.QueryContext(ctx, `SELECT model_alias, COUNT(*), SUM(cost_micros) FROM usage_events
+		WHERE created_at >= ? AND created_at < ? GROUP BY model_alias ORDER BY COUNT(*) DESC LIMIT 10`, since, end)
+	if err != nil {
+		serverErr(w, err)
+		return
+	}
+	defer mrows.Close()
+	byModel := []modelPoint{}
+	for mrows.Next() {
+		var m modelPoint
+		if err := mrows.Scan(&m.Model, &m.Requests, &m.CostMicros); err != nil {
+			serverErr(w, err)
+			return
+		}
+		byModel = append(byModel, m)
+	}
+	if err := mrows.Err(); err != nil {
+		serverErr(w, err)
+		return
+	}
+	p50, p99 := s.latencyPercentiles(r, since)
+	writeJSON(w, http.StatusOK, overviewResponse(int(minutes), "minute", t, prev, p50, p99, series, byModel))
+}
+
+// overviewResponse builds the JSON shared by the hourly and the per-minute overview.
+func overviewResponse(window int, bucket string, t, prev overviewTotals, p50, p99 int64, series []hourPoint, byModel []modelPoint) map[string]any {
 	avg, errRate, hitRate := 0.0, 0.0, 0.0
 	if t.Requests > 0 {
 		avg = float64(t.LatencySum) / float64(t.Requests)
@@ -91,8 +176,8 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request, _ Claims) {
 		prevAvg = float64(prev.LatencySum) / float64(prev.Requests)
 		prevErrRate = float64(prev.Errors) / float64(prev.Requests)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"hours": hours,
+	return map[string]any{
+		"hours": window, "bucket": bucket,
 		"totals": map[string]any{
 			"requests": t.Requests, "errors": t.Errors, "error_rate": errRate,
 			"cost_micros": t.CostMicros, "tokens_in": t.TokensIn, "tokens_out": t.TokensOut,
@@ -104,7 +189,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request, _ Claims) {
 		},
 		"series":   series,
 		"by_model": byModel,
-	})
+	}
 }
 
 // overviewTotals sums the hourly rollup for the hours in [since, until).

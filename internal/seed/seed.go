@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"time"
 
 	"github.com/ssliu1/llm-gateway/internal/auth"
 	"github.com/ssliu1/llm-gateway/internal/billing"
@@ -14,11 +15,13 @@ import (
 
 // Options configures the development seed.
 type Options struct {
-	APIKey        string // plaintext key; if empty no key is created
-	MockBaseURL   string // mock provider address
-	MockBaseURLB  string // optional second mock provider, added as a lower-priority backup for chat-default (failover demos)
-	RPM, TPM      int
-	BalanceMicros int64 // initial balance credited to the demo org (once)
+	APIKey            string // plaintext key; if empty no key is created
+	MockBaseURL       string // mock provider address
+	MockBaseURLClaude string // optional: separate mock instance for mock-claude, so it fails independently of mock-a
+	DemoHistory       bool   // also create seven days of synthetic usage history (demo mode only)
+	MockBaseURLB      string // optional second mock provider, added as a lower-priority backup for chat-default (failover demos)
+	RPM, TPM          int
+	BalanceMicros     int64 // initial balance credited to the demo org (once)
 }
 
 // Run is idempotent: running it repeatedly does not create duplicate data.
@@ -39,6 +42,16 @@ func Run(ctx context.Context, db *sql.DB, o Options) error {
 	}
 	if o.MockBaseURL != "" && o.MockBaseURLB != "" {
 		if err := seedBackupProvider(ctx, db, o.MockBaseURLB); err != nil {
+			return err
+		}
+	}
+	if o.MockBaseURLClaude != "" {
+		if _, err := db.ExecContext(ctx, "UPDATE providers SET base_url = ? WHERE name = 'mock-claude'", o.MockBaseURLClaude); err != nil {
+			return fmt.Errorf("point mock-claude at its own mock: %w", err)
+		}
+	}
+	if o.DemoHistory {
+		if err := SeedHistory(ctx, db, time.Now()); err != nil {
 			return err
 		}
 	}
