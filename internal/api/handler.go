@@ -61,10 +61,11 @@ func DefaultOptions() Options {
 type Handler struct {
 	Cfg      *config.Holder
 	Limiter  *ratelimit.Limiter
-	Idem     *idempotency.Store // may be nil (idempotency disabled)
-	Billing  *billing.Service   // may be nil (billing disabled: no balance check, no cost)
-	Budget   *budget.Store      // may be nil (budgets not enforced)
-	Cache    *cache.Store       // may be nil (no response cache)
+	Sem      *ratelimit.Semaphore // may be nil (no concurrency limit)
+	Idem     *idempotency.Store   // may be nil (idempotency disabled)
+	Billing  *billing.Service     // may be nil (billing disabled: no balance check, no cost)
+	Budget   *budget.Store        // may be nil (budgets not enforced)
+	Cache    *cache.Store         // may be nil (no response cache)
 	Usage    *usage.Writer
 	Metrics  *observability.Metrics
 	Breakers *resilience.Registry
@@ -112,6 +113,7 @@ type reqState struct {
 	alias     string
 	limit     ratelimit.Limit
 	reserved  int // tokens pre-deducted from the rate limiter
+	slot      *ratelimit.Slot
 	reachedUp bool
 	status    int
 	provider  *config.Provider
@@ -255,6 +257,22 @@ func (h *Handler) serve(ep endpoint, w http.ResponseWriter, r *http.Request) {
 	}
 	if key.TPM > 0 {
 		w.Header().Set("X-RateLimit-Remaining-Tokens", strconv.Itoa(res.TPMLeft))
+	}
+
+	// Concurrency: streams can last long, so RPM alone cannot bound how many requests are in flight.
+	if h.Sem != nil && key.MaxConcurrency > 0 {
+		slot, ok, degraded := h.Sem.Acquire(ctx, key.ID, key.MaxConcurrency)
+		if degraded {
+			h.Metrics.LimiterDegrade.Inc()
+		}
+		if !ok {
+			h.Metrics.RateLimited.WithLabelValues("concurrency").Inc()
+			w.Header().Set("Retry-After", "1")
+			reject(http.StatusTooManyRequests, "rate_limit_error", "rate_limit_concurrency",
+				fmt.Sprintf("too many concurrent requests (limit %d)", key.MaxConcurrency))
+			return
+		}
+		st.slot = slot
 	}
 
 	// 4. Budget (soft limit, per key). Redis errors fail open.
@@ -428,6 +446,8 @@ func (h *Handler) finish(ctx context.Context, st *reqState) {
 	if prompt == 0 && st.provider != nil && !st.cached && (st.status == 499 || st.status == http.StatusBadGateway) {
 		prompt = st.estInput
 	}
+
+	st.slot.Release(bg) // nil-safe
 
 	if st.reserved > 0 {
 		actual := prompt + completed

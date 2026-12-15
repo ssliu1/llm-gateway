@@ -48,6 +48,7 @@ type setup struct {
 	idem      bool
 	header    time.Duration
 
+	maxConc      int   // per-key concurrency limit
 	samePriority bool  // all providers in one priority group (load is spread by weight)
 	billing      bool  // enable billing, budget and cache with mock prices
 	balance      int64 // initial org balance in micro-units
@@ -72,8 +73,8 @@ func newEnv(t *testing.T, s setup) (*env, func(path, body string, hdr map[string
 	if s.allowlist != "" {
 		allow = s.allowlist
 	}
-	if _, err := d.Exec(`INSERT INTO api_keys (project_id, key_hash, prefix, rpm, daily_budget_micros, model_allowlist) VALUES (1, ?, 'sk-gw-inte', ?, ?, ?)`,
-		auth.Hash(testKey), s.rpm, s.dailyBudget, allow); err != nil {
+	if _, err := d.Exec(`INSERT INTO api_keys (project_id, key_hash, prefix, rpm, max_concurrency, daily_budget_micros, model_allowlist) VALUES (1, ?, 'sk-gw-inte', ?, ?, ?, ?)`,
+		auth.Hash(testKey), s.rpm, s.maxConc, s.dailyBudget, allow); err != nil {
 		t.Fatal(err)
 	}
 	d.Exec("INSERT INTO models (alias) VALUES ('chat-default')")
@@ -117,6 +118,9 @@ func newEnv(t *testing.T, s setup) (*env, func(path, body string, hdr map[string
 		Cfg: config.NewHolder(snap), Limiter: ratelimit.New(rdb), Usage: uw,
 		Metrics: observability.NewMetrics(), Breakers: resilience.NewRegistry(resilience.DefaultBreakerConfig()),
 		HTTP: providers.NewHTTPClient(s.header), Opt: opt,
+	}
+	if s.maxConc > 0 {
+		h.Sem = ratelimit.NewSemaphore(rdb, time.Minute)
 	}
 	if s.idem {
 		h.Idem = idempotency.New(rdb)
