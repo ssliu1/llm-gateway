@@ -53,6 +53,13 @@ services:
       otel-collector: { condition: service_started }
     ports: ["8080:8080"]
 
+  # Admin console (React). Open http://localhost:3000 and sign in with ADMIN_USERNAME / ADMIN_PASSWORD.
+  web:
+    build:
+      context: ../web
+    ports: ["3000:80"]
+    depends_on: [gateway]
+
   prometheus:
     image: prom/prometheus:v2.54.1
     volumes:

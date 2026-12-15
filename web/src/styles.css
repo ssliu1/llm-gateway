@@ -1,0 +1,13 @@
+body { margin: 0; background: #f5f6fa; }
+.brand { display: flex; align-items: center; gap: 10px; padding: 18px 20px; font-weight: 700; font-size: 17px; color: #1f2337; }
+.brand-logo { width: 28px; height: 28px; border-radius: 8px; background: linear-gradient(135deg, #4f46e5, #7c3aed); display: grid; place-items: center; color: #fff; font-size: 15px; }
+.page-title { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+.page-title h2 { margin: 0; font-size: 20px; font-weight: 650; }
+.content { padding: 24px; max-width: 1400px; margin: 0 auto; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+.muted { color: #8a8fa3; }
+.card-title { font-weight: 600; margin-bottom: 8px; }
+.login-wrap { min-height: 100vh; display: grid; place-items: center; background: radial-gradient(1200px 600px at 20% -10%, #e0e7ff 0%, transparent 60%), radial-gradient(900px 500px at 100% 100%, #ede9fe 0%, transparent 55%), #f5f6fa; }
+.login-card { width: 380px; }
+.stat-card .ant-statistic-title { font-size: 13px; }
+pre.json { margin: 0; font-size: 12px; background: #f7f8fc; padding: 8px 10px; border-radius: 6px; max-height: 240px; overflow: auto; }
