@@ -72,7 +72,7 @@ Every step that must be undone (limiter tokens, concurrency slot, balance reserv
 
 ## Live view
 
-Finished requests are published to an in-memory ring buffer (`internal/livefeed`, 2000 entries) by the request pipeline's deferred `finish()`. Each event carries the per-stage timings recorded by the pipeline (`mark()` after auth, rate limit, cache, balance freeze, upstream, response and settle). The console reads them over Server-Sent Events (`/admin/api/live/stream`, sent with `fetch` because `EventSource` cannot set the Authorization header) and one request at a time for the drawer. Subscribers have a bounded queue and are dropped events instead of blocking a request. The buffer is per instance and lost on restart: it is for watching, not for accounting (usage is stored in MySQL).
+Finished requests are published to an in-memory ring buffer (`internal/livefeed`, 2000 entries) by the request pipeline's deferred `finish()`. Each event carries the per-stage timings recorded by the pipeline (`mark()` after auth, rate limit, cache, balance freeze, upstream, response and settle). The console reads them over Server-Sent Events (`/admin/api/live/stream`, sent with `fetch` because `EventSource` cannot set the Authorization header) and one request at a time for the drawer. Subscribers have a bounded queue; a slow one loses events instead of blocking a request. The buffer is per instance and lost on restart: it is for watching, not for accounting (usage is stored in MySQL).
 
 The topology page combines the breaker state and last probe of each provider with request and error counts from the same buffer. The chaos page forwards faults to the `/admin/faults` endpoint of registered `mock` providers, and only when `CHAOS_ENABLED=true`.
 
