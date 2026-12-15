@@ -50,7 +50,10 @@ type setup struct {
 	rpm       int
 	allowlist string
 	idem      bool
-	header    time.Duration
+	// idemDown points the idempotency store at a Redis that does not answer, as in a Redis outage. The rest of the
+	// gateway keeps the working Redis, so only the idempotency check fails.
+	idemDown bool
+	header   time.Duration
 
 	maxConc      int   // per-key concurrency limit
 	reload       bool  // run the config hot-reloader
@@ -130,6 +133,11 @@ func newEnv(t *testing.T, s setup) (*env, func(path, body string, hdr map[string
 	}
 	if s.idem {
 		h.Idem = idempotency.New(rdb)
+	}
+	if s.idemDown {
+		dead := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1, DialTimeout: 100 * time.Millisecond})
+		t.Cleanup(func() { dead.Close() })
+		h.Idem = idempotency.New(dead)
 	}
 	if s.billing {
 		h.Billing, h.Budget, h.Cache = e.bill, budget.New(rdb), cache.New(rdb, time.Minute)

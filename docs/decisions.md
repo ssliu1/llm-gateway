@@ -8,6 +8,12 @@ Short records of choices that shaped the design. Each one was made while buildin
 **Decision.** Reserve with `UPDATE accounts SET balance = balance - ? WHERE org_id = ? AND balance >= ?` and check the affected rows. A `CHECK (balance >= 0)` constraint and a unique ledger key per request and type back it up.
 **Trade-off.** The check and the deduction are one atomic statement, so locks are short. All requests of one organization still serialize on one row, which limits a single organization to roughly 650-900 requests/s (see `loadtest/results.md`).
 
+## Idempotency survives a Redis outage through the balance ledger
+
+**Found** while reading the code, not in production. Each request had a random `request_id`, and when Redis failed the idempotency check logged a warning and let the request through. A retry with the same `Idempotency-Key` during a Redis outage was sent upstream and billed again. The primary key on `usage_events.request_id`, described as a second line of defense, could not help: the two attempts had different random ids.
+**Decision.** An idempotent request reserves balance under an id derived from the API key and the `Idempotency-Key` (hashed), so a repeat hits `UNIQUE(request_id, type)` on `balance_txns` and gets `409` before the upstream call. Attempts are numbered by how many earlier attempts were released without a charge, so a failed attempt can still be retried with the same key, as with Redis.
+**Trade-off.** Requests that reserve nothing (billing off, no price) are not covered. While Redis is down a repeat gets `409` instead of the stored response. A stream that broke after it started was charged, so retrying it needs a new key; and a key reused after its 24-hour Redis record expired is refused instead of being treated as new.
+
 ## First byte defines the point of no return
 
 **Problem.** Retrying a failed stream after the client received output would duplicate or corrupt it, but `http.Client.Do` returns as soon as headers arrive.
@@ -19,6 +25,12 @@ Short records of choices that shaped the design. Each one was made while buildin
 **Problem.** A provider that hangs produces no failed calls: clients give up first, and a client cancellation is not the provider's fault. A fault drill showed no failover at all for about 85 seconds.
 **Decision.** The breaker also opens after 3 consecutive failed health probes, independent of the call window.
 **Trade-off.** Detection takes about three probe intervals (about 30 s by default, about 10 s with 2 s probes). Shortening upstream timeouts instead would break slow models; counting client cancellations as failures would let users trip the breaker.
+
+## Every exit path returns the half-open trial slot
+
+**Found** while reading the code. A non-streaming attempt has its own 120 s timeout. When the headers arrived but the body read timed out, the attempt's context was done, so the code took it for a client cancellation and recorded nothing; the caller saw the client still connected and did not release the slot either. If that attempt was the half-open trial, the breaker refused every request from then on, and health probes could not help because `ReportProbe` ignored the half-open state. In the closed state the same timeout was never counted as a failure.
+**Decision.** Tell the two cases apart by the client's context, not the attempt's: client gone means `Release` (no verdict on the provider), anything else, including the attempt's own timeout, means `Record(false)`. `tryOnce` reports exactly once on every path and the caller no longer releases a second time (that could free a slot another request had just taken). A failed probe in half-open reopens the breaker. As a safety net, a trial slot older than `TrialTimeout` (3 minutes, longer than any attempt) is taken back by the next `Allow`.
+**Trade-off.** A slow but healthy provider whose responses exceed 120 s now counts as failing, which is the intent of that timeout. The safety net means a genuinely stuck trial blocks the provider for up to 3 minutes instead of forever.
 
 ## Authentication reads only the in-memory snapshot
 

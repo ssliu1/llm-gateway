@@ -115,8 +115,10 @@ func (w *Writer) loop(ctx context.Context) {
 	}
 }
 
-// insert uses INSERT IGNORE: request_id is the primary key, so writing the same request twice keeps only the first row.
-// This is the second line of defense for idempotency (no double accounting even if the Redis idempotency key is lost).
+// insert uses INSERT IGNORE: request_id is the primary key, so writing the same event twice (for example when a
+// batch is retried) keeps only the first row. It does not stop a client retry from being served twice: every
+// attempt has its own random request id. Repeated idempotent requests are stopped earlier, by the Redis check and,
+// when Redis is unavailable, by the balance reservation (see idemBillingBase in internal/api).
 func (w *Writer) insert(ctx context.Context, evs []Event) error {
 	var sb strings.Builder
 	sb.WriteString(`INSERT IGNORE INTO usage_events (request_id, key_id, project_id, org_id, model_alias, provider_id,

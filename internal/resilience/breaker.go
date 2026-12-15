@@ -34,11 +34,18 @@ type BreakerConfig struct {
 	// give up first and a client cancellation is not counted against the provider), so the window never fills with
 	// failures. A load test with a hanging provider showed no failover at all for the whole outage; see loadtest/results.md.
 	ProbeFailuresToOpen int
+
+	// TrialTimeout is how long a half-open trial request may hold the single trial slot. Every exit path of a call
+	// returns the slot (Record or Release); this is the safety net in case one ever does not, so the breaker cannot
+	// stay half-open for good. It must be longer than the longest upstream attempt (120 s for non-streaming calls).
+	// 0 disables it.
+	TrialTimeout time.Duration
 }
 
 // DefaultBreakerConfig returns the production thresholds.
 func DefaultBreakerConfig() BreakerConfig {
-	return BreakerConfig{WindowSize: 20, MinCalls: 10, FailureRatio: 0.5, OpenFor: 30 * time.Second, ProbeFailuresToOpen: 3}
+	return BreakerConfig{WindowSize: 20, MinCalls: 10, FailureRatio: 0.5, OpenFor: 30 * time.Second, ProbeFailuresToOpen: 3,
+		TrialTimeout: 3 * time.Minute}
 }
 
 // Breaker is a hand-written circuit breaker state machine:
@@ -59,7 +66,8 @@ type Breaker struct {
 	count    int // number of valid records currently in the window
 	failures int
 	openedAt time.Time
-	probing  bool // whether a probe request is in flight while half-open
+	probing  bool      // whether a probe request is in flight while half-open
+	trialAt  time.Time // when the current trial request took the slot
 
 	probeFails int // consecutive failed active probes while closed
 
@@ -92,13 +100,13 @@ func (b *Breaker) Allow() bool {
 			return false
 		}
 		b.setState(HalfOpen)
-		b.probing = true // this request is the probe
+		b.probing, b.trialAt = true, b.now() // this request is the probe
 		return true
 	case HalfOpen:
-		if b.probing {
+		if b.probing && (b.cfg.TrialTimeout <= 0 || b.now().Sub(b.trialAt) < b.cfg.TrialTimeout) {
 			return false // a probe is already in flight, others must wait
 		}
-		b.probing = true
+		b.probing, b.trialAt = true, b.now() // free slot, or a stale one taken back (see TrialTimeout)
 		return true
 	}
 	return true
@@ -148,6 +156,9 @@ func (b *Breaker) recordClosed(success bool) {
 //   - Open and the probe failed: restart the open period, the provider is still down.
 //   - Closed and the probe failed: count it as a failure in the window, and open at once after ProbeFailuresToOpen
 //     consecutive failed probes.
+//   - Half-open and the probe failed: the provider is still down, so open again. A trial request that is still
+//     running finishes later and its result is ignored (Record does nothing while open).
+//   - Half-open and the probe succeeded: nothing; the trial request decides. A stuck trial is handled by TrialTimeout.
 func (b *Breaker) ReportProbe(ok bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -158,6 +169,10 @@ func (b *Breaker) ReportProbe(ok bool) {
 			b.probing = false
 		} else {
 			b.openedAt = b.now()
+		}
+	case HalfOpen:
+		if !ok {
+			b.toOpen()
 		}
 	case Closed:
 		if ok {

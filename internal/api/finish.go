@@ -85,9 +85,9 @@ func (h *Handler) settleBalance(ctx context.Context, st *reqState, prompt, compl
 	defer func() { st.mark("billing.settle", t0) }()
 	var err error
 	if cost == 0 {
-		err = h.Billing.Release(ctx, st.key.OrgID, st.id)
+		err = h.Billing.Release(ctx, st.key.OrgID, st.billingID)
 	} else {
-		st.cost, err = h.Billing.Settle(ctx, st.key.OrgID, st.id, cost)
+		st.cost, err = h.Billing.Settle(ctx, st.key.OrgID, st.billingID, cost)
 	}
 	span.End()
 	if err != nil {
