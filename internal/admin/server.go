@@ -42,6 +42,8 @@ type Server struct {
 	JaegerURL string               // optional: base URL of the Jaeger UI, used for trace links in the console
 	// ChaosEnabled turns on the fault-injection endpoints. Meant for development and demos only.
 	ChaosEnabled bool
+	// DemoKey is a development API key the Playground may offer with one click. Only set in demo mode.
+	DemoKey string
 
 	lastRollup atomic.Int64 // unix nanos of the last on-demand rollup refresh
 }

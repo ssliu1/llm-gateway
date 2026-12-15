@@ -280,6 +280,7 @@ func newAdminServer(ctx context.Context, sqlDB *sql.DB, rdb *redis.Client, bill 
 		DB: sqlDB, RDB: rdb, Billing: bill, Cipher: cph, JWTSecret: []byte(jwtSecret),
 		TokenTTL: 12 * time.Hour, Breakers: breakers, Health: health, Live: live, JaegerURL: env("JAEGER_UI_URL", ""),
 		ChaosEnabled: env("CHAOS_ENABLED", "") == "true",
+		DemoKey:      demoKey(),
 	}, nil
 }
 
@@ -304,4 +305,13 @@ func listenAndServe(ctx context.Context, srv *http.Server) error {
 		slog.Error("shutting down HTTP server", "err", err)
 	}
 	return nil
+}
+
+// demoKey returns the development API key for the console Playground, but only in demo mode (seeded data and chaos
+// both switched on), so a normal or production deployment never hands a key to the browser.
+func demoKey() string {
+	if env("SEED_DEV", "") == "true" && env("CHAOS_ENABLED", "") == "true" {
+		return env("SEED_API_KEY", "")
+	}
+	return ""
 }
