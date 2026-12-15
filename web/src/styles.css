@@ -258,3 +258,34 @@ pre.json {
     animation: none;
   }
 }
+
+/* Playground */
+.playground-out {
+  min-height: 160px;
+  padding: 14px 16px;
+  background: var(--surfaceRaised);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  white-space: pre-wrap;
+  line-height: 1.65;
+}
+.playground-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 32px;
+  padding-top: 6px;
+}
+.caret {
+  display: inline-block;
+  width: 8px;
+  height: 1.1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: var(--accent);
+  animation: blink 1s steps(2) infinite;
+}
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}
