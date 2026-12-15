@@ -18,6 +18,9 @@ var (
 	ErrAlreadyClosed = errors.New("reservation already settled or released")
 	// ErrNoFreeze means there is no reservation for the request.
 	ErrNoFreeze = errors.New("no reservation for request")
+	// ErrDuplicateRequest means a reservation with this request id already exists. With idempotent requests this is
+	// how a repeated request is caught when the Redis idempotency check is not available.
+	ErrDuplicateRequest = errors.New("a reservation for this request id already exists")
 )
 
 // Service owns all balance changes. Balance is real money, so it lives in MySQL (not Redis):
@@ -89,6 +92,9 @@ func (s *Service) Freeze(ctx context.Context, orgID int64, requestID string, amo
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO balance_txns (org_id, request_id, type, amount_micros) VALUES (?, ?, 'freeze', ?)`,
 		orgID, requestID, amount); err != nil {
+		if isDuplicate(err) {
+			return 0, ErrDuplicateRequest // the transaction rolls back, so the balance is untouched
+		}
 		return 0, fmt.Errorf("insert freeze ledger row: %w", err)
 	}
 	var balance int64
@@ -99,6 +105,20 @@ func (s *Service) Freeze(ctx context.Context, orgID int64, requestID string, amo
 		return 0, fmt.Errorf("commit freeze: %w", err)
 	}
 	return balance, nil
+}
+
+// ReleasedAttempts counts the reservations whose request id starts with prefix and that were released in full
+// (the attempt failed and nothing was charged). The gateway uses it to number the attempts of one idempotent
+// request: a failed attempt may be retried under the next number, a charged or running one may not.
+// prefix must not contain the LIKE wildcards % and _.
+func (s *Service) ReleasedAttempts(ctx context.Context, prefix string) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM balance_txns WHERE request_id LIKE ? AND type = 'release'`, prefix+"%").Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("count released attempts: %w", err)
+	}
+	return n, nil
 }
 
 // Settle finishes a reservation with the actual cost: the cost is charged, the rest is returned.

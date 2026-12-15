@@ -56,7 +56,7 @@ CREATE TABLE model_routes (
   KEY idx_model (model_id)
 ) ENGINE=InnoDB;
 
--- request_id is the primary key: writing the same request twice (INSERT IGNORE) keeps only one row, the second line of defense for idempotency.
+-- request_id is the primary key: writing the same event twice (INSERT IGNORE) keeps only one row. Client retries are stopped elsewhere (Redis check, then the balance ledger).
 CREATE TABLE usage_events (
   request_id        VARCHAR(64)  NOT NULL PRIMARY KEY,
   key_id            BIGINT       NOT NULL,
