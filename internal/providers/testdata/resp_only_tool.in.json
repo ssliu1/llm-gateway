@@ -1,0 +1,9 @@
+{
+  "id": "msg_03GHI",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-test",
+  "content": [{"type": "tool_use", "id": "toolu_02", "name": "get_weather", "input": {}}],
+  "stop_reason": "max_tokens",
+  "usage": {"input_tokens": 5, "output_tokens": 1}
+}

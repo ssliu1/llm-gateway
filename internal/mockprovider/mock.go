@@ -66,6 +66,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/chat/completions", s.chat)
 	mux.HandleFunc("GET /v1/models", s.models)
+	mux.HandleFunc("POST /v1/messages", s.anthropicMessages)
 	mux.HandleFunc("POST /v1/embeddings", s.embeddings)
 	mux.HandleFunc("POST /v1/rerank", s.rerank)
 	mux.HandleFunc("POST /admin/faults", s.setFaults)
@@ -359,4 +360,109 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"object": "list", "data": []any{map[string]any{"id": "mock-chat", "object": "model"}}})
+}
+
+// anthropicMessages simulates the Anthropic Messages API (non-streaming and the streaming event sequence).
+// Like the real API it rejects requests without max_tokens or without the anthropic-version header.
+func (s *Server) anthropicMessages(w http.ResponseWriter, r *http.Request) {
+	f, done, ok := s.begin(w, r)
+	defer done()
+	if !ok {
+		return
+	}
+	writeAnthropicErr := func(status int, typ, msg string) {
+		writeJSON(w, status, map[string]any{"type": "error", "error": map[string]any{"type": typ, "message": msg}})
+	}
+	if r.Header.Get("anthropic-version") == "" {
+		writeAnthropicErr(400, "invalid_request_error", "anthropic-version header is required")
+		return
+	}
+	var req struct {
+		Model     string            `json:"model"`
+		MaxTokens int               `json:"max_tokens"`
+		System    string            `json:"system"`
+		Messages  []json.RawMessage `json:"messages"`
+		Stream    bool              `json:"stream"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeAnthropicErr(400, "invalid_request_error", "invalid json")
+		return
+	}
+	if req.MaxTokens <= 0 {
+		writeAnthropicErr(400, "invalid_request_error", "max_tokens: Field required")
+		return
+	}
+	for _, m := range req.Messages {
+		var probe struct {
+			Role string `json:"role"`
+		}
+		json.Unmarshal(m, &probe)
+		if probe.Role == "system" {
+			writeAnthropicErr(400, "invalid_request_error", "messages: system role is not allowed, use the top-level system field")
+			return
+		}
+	}
+	inputTokens := len(req.System)/4 + 1
+	for _, m := range req.Messages {
+		inputTokens += len(m)/4 + 1
+	}
+	n := len(words)
+	stop := "end_turn"
+	if req.MaxTokens < n {
+		n, stop = req.MaxTokens, "max_tokens"
+	}
+	if !sleepCtx(r, time.Duration(f.FirstTokenDelayMs)*time.Millisecond) {
+		return
+	}
+	id := fmt.Sprintf("msg_mock_%d", time.Now().UnixNano())
+	if !req.Stream {
+		if f.TokensPerSec > 0 && !sleepCtx(r, time.Duration(float64(n)/f.TokensPerSec*float64(time.Second))) {
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"id": id, "type": "message", "role": "assistant", "model": req.Model,
+			"content":     []any{map[string]any{"type": "text", "text": strings.Join(words[:n], " ")}},
+			"stop_reason": stop, "stop_sequence": nil,
+			"usage": map[string]any{"input_tokens": inputTokens, "output_tokens": n},
+		})
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	fl := w.(http.Flusher)
+	send := func(event string, v any) {
+		b, _ := json.Marshal(v)
+		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b)
+		fl.Flush()
+	}
+	send("message_start", map[string]any{"type": "message_start", "message": map[string]any{
+		"id": id, "type": "message", "role": "assistant", "model": req.Model, "content": []any{},
+		"stop_reason": nil, "usage": map[string]any{"input_tokens": inputTokens, "output_tokens": 1}}})
+	send("content_block_start", map[string]any{"type": "content_block_start", "index": 0,
+		"content_block": map[string]any{"type": "text", "text": ""}})
+	send("ping", map[string]any{"type": "ping"})
+	var gap time.Duration
+	if f.TokensPerSec > 0 {
+		gap = time.Duration(float64(time.Second) / f.TokensPerSec)
+	}
+	for i := 0; i < n; i++ {
+		if f.BreakStreamAfter > 0 && i >= f.BreakStreamAfter {
+			panic(http.ErrAbortHandler)
+		}
+		if !sleepCtx(r, gap) {
+			return
+		}
+		text := words[i]
+		if i > 0 {
+			text = " " + text
+		}
+		send("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0,
+			"delta": map[string]any{"type": "text_delta", "text": text}})
+	}
+	send("content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
+	send("message_delta", map[string]any{"type": "message_delta",
+		"delta": map[string]any{"stop_reason": stop, "stop_sequence": nil}, "usage": map[string]any{"output_tokens": n}})
+	send("message_stop", map[string]any{"type": "message_stop"})
 }

@@ -1,0 +1,7 @@
+{
+  "model": "chat-default",
+  "max_completion_tokens": 50,
+  "tool_choice": "none",
+  "tools": [{"type": "function", "function": {"name": "f", "parameters": {"type": "object"}}}],
+  "messages": [{"role": "user", "content": "hello"}]
+}

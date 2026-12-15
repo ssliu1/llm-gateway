@@ -642,7 +642,7 @@ func (h *Handler) tryOnce(ctx context.Context, cancel context.CancelFunc, path s
 		return nil, &upstreamFail{msg: msg}, true
 	}
 
-	resp, err := providers.OpenAIPost(ctx, h.HTTP, prov, path, rt.UpstreamModel, body)
+	resp, err := providers.Do(ctx, h.HTTP, prov, path, rt.UpstreamModel, body)
 	if err != nil {
 		return markFail(err.Error())
 	}

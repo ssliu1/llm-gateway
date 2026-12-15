@@ -435,3 +435,21 @@ func cancelAfterFirstLine(t *testing.T, e *env, body string) {
 	cancel()
 	resp.Body.Close()
 }
+
+// addAnthropicProvider adds a provider of kind anthropic (served by the mock's /v1/messages) and an alias that
+// routes only to it, plus a price so the request is billed.
+func (e *env) addAnthropicProvider(t *testing.T) *mockprovider.Server {
+	t.Helper()
+	m := mockprovider.New()
+	ms := httptest.NewServer(m.Handler())
+	t.Cleanup(ms.Close)
+	e.db.Exec("INSERT INTO providers (name, kind, base_url) VALUES ('claude-mock', 'anthropic', ?)", ms.URL)
+	var pid, mid int64
+	e.db.QueryRow("SELECT id FROM providers WHERE name='claude-mock'").Scan(&pid)
+	e.db.Exec("INSERT INTO models (alias) VALUES ('claude-default')")
+	e.db.QueryRow("SELECT id FROM models WHERE alias='claude-default'").Scan(&mid)
+	e.db.Exec("INSERT INTO model_routes (model_id, provider_id, upstream_model, priority) VALUES (?, ?, 'claude-mock-1', 0)", mid, pid)
+	e.db.Exec("INSERT INTO prices (provider_id, upstream_model, input_per_mtok_micros, output_per_mtok_micros) VALUES (?, 'claude-mock-1', 3000000, 15000000)", pid)
+	e.reloadConfig(t)
+	return m
+}

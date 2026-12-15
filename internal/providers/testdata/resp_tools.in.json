@@ -1,0 +1,12 @@
+{
+  "id": "msg_02DEF",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-test",
+  "content": [
+    {"type": "text", "text": "I will look that up."},
+    {"type": "tool_use", "id": "toolu_01", "name": "get_weather", "input": {"city": "Paris"}}
+  ],
+  "stop_reason": "tool_use",
+  "usage": {"input_tokens": 80, "output_tokens": 33}
+}

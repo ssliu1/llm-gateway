@@ -1,0 +1,50 @@
+{
+  "model": "claude-test",
+  "max_tokens": 1024,
+  "system": "You are a helpful assistant.\n\nAnswer briefly.",
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Hi"
+        },
+        {
+          "type": "text",
+          "text": "What is in this image?"
+        },
+        {
+          "type": "image",
+          "source": {
+            "type": "base64",
+            "media_type": "image/png",
+            "data": "iVBORw0KGgo="
+          }
+        },
+        {
+          "type": "image",
+          "source": {
+            "type": "url",
+            "url": "https://example.com/cat.jpg"
+          }
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "Let me check the weather too."
+        }
+      ]
+    }
+  ],
+  "temperature": 1,
+  "top_p": 0.9,
+  "stop_sequences": [
+    "END"
+  ],
+  "stream": true
+}

@@ -1,0 +1,18 @@
+{
+  "model": "chat-default",
+  "temperature": 1.5,
+  "top_p": 0.9,
+  "stop": "END",
+  "stream": true,
+  "messages": [
+    {"role": "system", "content": "You are a helpful assistant."},
+    {"role": "developer", "content": "Answer briefly."},
+    {"role": "user", "content": "Hi"},
+    {"role": "user", "content": [
+      {"type": "text", "text": "What is in this image?"},
+      {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}},
+      {"type": "image_url", "image_url": {"url": "https://example.com/cat.jpg"}}
+    ]},
+    {"role": "assistant", "content": "Let me check the weather too."}
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "model": "chat-default",
+  "max_tokens": 256,
+  "stop": ["A", "B"],
+  "tool_choice": {"type": "function", "function": {"name": "get_weather"}},
+  "tools": [
+    {"type": "function", "function": {
+      "name": "get_weather",
+      "description": "Get the weather of a city",
+      "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}
+    }}
+  ],
+  "messages": [
+    {"role": "user", "content": "Weather in Paris and Rome?"},
+    {"role": "assistant", "content": null, "tool_calls": [
+      {"id": "call_1", "type": "function", "function": {"name": "get_weather", "arguments": "{\"city\":\"Paris\"}"}},
+      {"id": "call_2", "type": "function", "function": {"name": "get_weather", "arguments": "{\"city\":\"Rome\"}"}}
+    ]},
+    {"role": "tool", "tool_call_id": "call_1", "content": "Sunny, 21C"},
+    {"role": "tool", "tool_call_id": "call_2", "content": "Rain, 15C"}
+  ]
+}
