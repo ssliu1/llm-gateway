@@ -69,3 +69,36 @@ jobs:
       - name: Stop
         if: always()
         run: docker compose -f deploy/docker-compose.yml down
+
+  kind:
+    # Deploys the Helm chart to a kind cluster (make k8s-up) and checks the gateway, the console and the HPA metric.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: helm/kind-action@v1
+        with:
+          install_only: true
+      - uses: azure/setup-helm@v4
+      - name: Create the cluster and deploy
+        run: make k8s-up
+      - name: Smoke test
+        run: |
+          curl -sf localhost:18080/readyz
+          curl -sf localhost:18080/v1/chat/completions \
+            -H "Authorization: Bearer sk-gw-dev-local-key" -H "Content-Type: application/json" \
+            -d '{"model":"chat-default","messages":[{"role":"user","content":"hi"}]}'
+          curl -sf -o /dev/null localhost:13000/
+          # The HPA must get a per-pod request rate from the Prometheus Adapter (it needs a scrape and a relist).
+          for i in $(seq 1 40); do
+            t=$(kubectl -n llm-gateway get hpa gateway -o jsonpath='{.status.currentMetrics[0].pods.current.averageValue}')
+            [ -n "$t" ] && echo "HPA metric: $t" && exit 0
+            sleep 5
+          done
+          kubectl -n llm-gateway describe hpa gateway
+          exit 1
+      - name: State on failure
+        if: failure()
+        run: |
+          kubectl -n llm-gateway get all
+          kubectl -n llm-gateway describe pods
+          kubectl -n llm-gateway logs deploy/gateway --tail=100

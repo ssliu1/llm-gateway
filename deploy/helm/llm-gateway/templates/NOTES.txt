@@ -1,0 +1,11 @@
+LLM Gateway is starting in namespace {{ .Release.Namespace }}.
+
+  kubectl -n {{ .Release.Namespace }} get pods
+  kubectl -n {{ .Release.Namespace }} port-forward svc/gateway 8080:8080    # API, admin API and /metrics
+  kubectl -n {{ .Release.Namespace }} port-forward svc/console 3000:80      # console
+
+{{- if not .Values.secrets.existingSecret }}
+
+WARNING: the Secret uses the chart's placeholder values (MASTER_KEY, admin password, JWT secret, MySQL password).
+They are for local clusters only; override them or set secrets.existingSecret for anything else.
+{{- end }}

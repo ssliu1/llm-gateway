@@ -81,6 +81,20 @@ make demo
 
 Starts the same stack plus a backup provider (`mock-b`), the Chaos panel, a demo key for the Playground, faster health probes, a traffic generator (several models, streaming, cache hits, a few deliberate failures) and a month of synthetic usage history in a separate `demo-history` organization, so every chart is full. Try Live Traffic, Topology and Chaos. Demo mode is for local use only: the chaos endpoints are disabled unless `CHAOS_ENABLED=true`.
 
+### Kubernetes (local kind cluster)
+
+Requires Docker, [kind](https://kind.sigs.k8s.io) and Helm. No cloud services are used.
+
+```bash
+make k8s-up     # kind cluster + Helm chart (3 gateways, mock provider, console, MySQL, Redis, Prometheus) + Prometheus Adapter
+curl localhost:18080/v1/chat/completions \
+  -H "Authorization: Bearer sk-gw-dev-local-key" -H "Content-Type: application/json" \
+  -d '{"model":"chat-default","messages":[{"role":"user","content":"hi"}]}'
+make k8s-down
+```
+
+The console is at <http://localhost:13000>. The chart is in [`deploy/helm/llm-gateway`](deploy/helm/llm-gateway); its secrets are placeholders for local use (see [configuration](docs/configuration.md#kubernetes-helm-chart)). The gateway scales on requests per second per pod (HPA, 3 to 10 replicas) and shuts down gracefully during rolling updates.
+
 ## Benchmarks
 
 Measured with k6 against the mock provider on one laptop (Apple M4, everything in Docker on the same machine), so read them as relative, not as capacity claims. Commands and caveats are in [loadtest/results.md](loadtest/results.md).
