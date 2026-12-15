@@ -62,6 +62,19 @@ type Breaker struct {
 	probing  bool // whether a probe request is in flight while half-open
 
 	probeFails int // consecutive failed active probes while closed
+
+	// onChange, if set, is called with every state change while b.mu is held, so it must return quickly and must
+	// not call back into the breaker. The console uses it to keep a log of breaker transitions.
+	onChange func(from, to State)
+}
+
+// setState changes the state and reports the change. The caller holds b.mu.
+func (b *Breaker) setState(to State) {
+	from := b.state
+	b.state = to
+	if from != to && b.onChange != nil {
+		b.onChange(from, to)
+	}
 }
 
 // NewBreaker returns a closed breaker.
@@ -78,7 +91,7 @@ func (b *Breaker) Allow() bool {
 		if b.now().Sub(b.openedAt) < b.cfg.OpenFor {
 			return false
 		}
-		b.state = HalfOpen
+		b.setState(HalfOpen)
 		b.probing = true // this request is the probe
 		return true
 	case HalfOpen:
@@ -141,7 +154,7 @@ func (b *Breaker) ReportProbe(ok bool) {
 	switch b.state {
 	case Open:
 		if ok {
-			b.state = HalfOpen
+			b.setState(HalfOpen)
 			b.probing = false
 		} else {
 			b.openedAt = b.now()
@@ -177,13 +190,13 @@ func (b *Breaker) State() State {
 
 func (b *Breaker) toOpen() {
 	b.probeFails = 0
-	b.state = Open
+	b.setState(Open)
 	b.openedAt = b.now()
 	b.probing = false
 }
 
 func (b *Breaker) toClosed() {
-	b.state = Closed
+	b.setState(Closed)
 	b.pos, b.count, b.failures = 0, 0, 0
 	for i := range b.ring {
 		b.ring[i] = false

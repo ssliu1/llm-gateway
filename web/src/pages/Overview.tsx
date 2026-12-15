@@ -23,11 +23,14 @@ import StatCard, { Delta } from "../components/StatCard";
 import { EmptyState, ErrorState, LoadingState } from "../components/States";
 import { useTheme } from "../useTheme";
 
+// "1 hour" is read per minute from the detail table; the other ranges come from the hourly rollup.
 const RANGES = [
-  { label: "24 hours", value: 24 },
-  { label: "7 days", value: 168 },
-  { label: "30 days", value: 720 },
+  { label: "1 hour", value: "1h" },
+  { label: "24 hours", value: "24h" },
+  { label: "7 days", value: "7d" },
+  { label: "30 days", value: "30d" },
 ];
+const RANGE_HOURS: Record<string, number> = { "24h": 24, "7d": 168, "30d": 720 };
 
 function ChartCard({
   title,
@@ -41,7 +44,10 @@ function ChartCard({
   index: number;
 }) {
   return (
-    <div className="panel fade-in" style={{ height: "100%", padding: 20, animationDelay: `${240 + index * 60}ms` }}>
+    <div
+      className="panel fade-in"
+      style={{ height: "100%", padding: "16px 20px", animationDelay: `${240 + index * 60}ms` }}
+    >
       <div className="card-title">{title}</div>
       {empty ? (
         <EmptyState
@@ -49,14 +55,18 @@ function ChartCard({
           hint="Send some requests through the gateway and they will show up here."
         />
       ) : (
-        <div style={{ height: 260 }}>{children}</div>
+        <div style={{ height: 210 }}>{children}</div>
       )}
     </div>
   );
 }
 
 export default function Overview() {
-  const [hours, setHours] = useState(24);
+  const [range, setRange] = useState("24h");
+  const perMinute = range === "1h";
+  const hours = RANGE_HOURS[range] ?? 1;
+  const buckets = perMinute ? 60 : hours;
+  const bucketMs = perMinute ? 60_000 : 3_600_000;
   // Refreshed every 15 seconds so the dashboard behaves like a live view.
   const { palette } = useTheme();
   const tooltipStyle = {
@@ -67,18 +77,18 @@ export default function Overview() {
   };
   const COLORS = { ok: palette.accent, error: palette.err, latency: palette.info, cost: palette.ok };
   const { data, isLoading, isError, error, refetch, dataUpdatedAt } = useQuery({
-    queryKey: ["overview", hours],
-    queryFn: () => get<OverviewData>(`/overview?hours=${hours}`),
-    refetchInterval: 15_000,
+    queryKey: ["overview", range],
+    queryFn: () => get<OverviewData>(perMinute ? "/overview?minutes=60" : `/overview?hours=${hours}`),
+    refetchInterval: perMinute ? 5_000 : 15_000,
   });
 
   // The API only returns hours that had traffic. Fill the gaps with zeros so charts show a continuous timeline.
-  const fmtHour = (ms: number) => dayjs(ms).format(hours <= 24 ? "HH:mm" : "MM-DD HH:mm");
+  const fmtHour = (ms: number) => dayjs(ms).format(buckets <= 60 || hours <= 24 ? "HH:mm" : "MM-DD HH:mm");
   const byHour = new Map((data?.series ?? []).map((p) => [new Date(p.hour).getTime(), p]));
   // The timeline ends at the hour of the last fetch (a render must not read the clock itself).
-  const thisHour = Math.floor(dataUpdatedAt / 3_600_000) * 3_600_000;
-  const series = Array.from({ length: hours }, (_, i) => {
-    const t0 = thisHour - (hours - 1 - i) * 3_600_000;
+  const thisBucket = Math.floor(dataUpdatedAt / bucketMs) * bucketMs;
+  const series = Array.from({ length: buckets }, (_, i) => {
+    const t0 = thisBucket - (buckets - 1 - i) * bucketMs;
     const p = byHour.get(t0);
     return {
       hour: fmtHour(t0),
@@ -96,7 +106,7 @@ export default function Overview() {
     <>
       <PageTitle
         title="Overview"
-        extra={<Segmented options={RANGES} value={hours} onChange={(v) => setHours(Number(v))} />}
+        extra={<Segmented options={RANGES} value={range} onChange={(v) => setRange(String(v))} />}
       />
       {isError ? (
         <ErrorState error={error} onRetry={() => refetch()} />
@@ -157,7 +167,7 @@ export default function Overview() {
 
           <Row gutter={[16, 16]} style={{ marginTop: 16 }}>
             <Col xs={24} xl={12}>
-              <ChartCard title="Requests per hour" empty={empty} index={0}>
+              <ChartCard title={perMinute ? "Requests per minute" : "Requests per hour"} empty={empty} index={0}>
                 <ResponsiveContainer>
                   <BarChart data={series}>
                     <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={palette.grid} />
@@ -215,7 +225,7 @@ export default function Overview() {
               </ChartCard>
             </Col>
             <Col xs={24} xl={12}>
-              <ChartCard title="Spend per hour ($)" empty={empty} index={2}>
+              <ChartCard title={perMinute ? "Spend per minute ($)" : "Spend per hour ($)"} empty={empty} index={2}>
                 <ResponsiveContainer>
                   <AreaChart data={series}>
                     <defs>
@@ -248,7 +258,7 @@ export default function Overview() {
             <Col xs={24} xl={12}>
               <ChartCard title="Requests by model" empty={(data?.by_model.length ?? 0) === 0} index={3}>
                 <ResponsiveContainer>
-                  <BarChart data={data?.by_model ?? []} layout="vertical" margin={{ left: 24 }}>
+                  <BarChart data={(data?.by_model ?? []).slice(0, 6)} layout="vertical" margin={{ left: 24 }}>
                     <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke={palette.grid} />
                     <XAxis
                       type="number"

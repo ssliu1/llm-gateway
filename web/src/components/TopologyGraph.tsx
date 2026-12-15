@@ -3,7 +3,7 @@ import { useTheme } from "../useTheme";
 
 const W = 920;
 const NODE_W = 210;
-const NODE_H = 84;
+const NODE_H = 96;
 
 // Maps a request rate to a line width: thin when idle, thick under load, flattened with a log scale so one busy
 // provider does not make the others invisible.
@@ -55,17 +55,17 @@ function ProviderNode({ p, x, y }: { p: TopologyProvider; x: number; y: number }
         strokeWidth={1.6}
         className={p.breaker === "open" ? "topo-pulse" : undefined}
       />
-      <circle cx={18} cy={22} r={5} fill={color} />
-      <text x={32} y={26} fill={palette.text} fontSize={14} fontWeight={650}>
+      <circle cx={18} cy={26} r={5} fill={color} />
+      <text x={32} y={31} fill={palette.text} fontSize={14} fontWeight={650}>
         {p.name}
       </text>
-      <text x={NODE_W - 14} y={26} fill={color} fontSize={11} fontWeight={700} textAnchor="end">
+      <text x={NODE_W - 14} y={31} fill={color} fontSize={11} fontWeight={700} textAnchor="end">
         {p.breaker.replace("_", "-").toUpperCase()}
       </text>
-      <text x={18} y={48} fill={p.probe_ok === false ? palette.err : palette.textMuted} fontSize={12} className="num">
+      <text x={18} y={56} fill={p.probe_ok === false ? palette.err : palette.textMuted} fontSize={12} className="num">
         {probe}
       </text>
-      <text x={18} y={68} fill={palette.textMuted} fontSize={12} className="num">
+      <text x={18} y={78} fill={palette.textMuted} fontSize={12} className="num">
         {p.rps_5s.toFixed(1)} req/s · {errPct.toFixed(0)}% err
       </text>
     </g>
@@ -89,11 +89,11 @@ function PlainNode({
   return (
     <g transform={`translate(${x},${y - NODE_H / 2})`}>
       <rect width={NODE_W} height={NODE_H} rx={12} fill={palette.surface} stroke={accent} strokeWidth={1.6} />
-      <text x={18} y={28} fill={palette.text} fontSize={14} fontWeight={650}>
+      <text x={18} y={31} fill={palette.text} fontSize={14} fontWeight={650}>
         {title}
       </text>
       {lines.map((l, i) => (
-        <text key={l} x={18} y={50 + i * 19} fill={palette.textMuted} fontSize={12} className="num">
+        <text key={l} x={18} y={55 + i * 18} fill={palette.textMuted} fontSize={12} className="num">
           {l}
         </text>
       ))}
@@ -109,7 +109,9 @@ export default function TopologyGraph({ data, compact = false }: { data: Topolog
     ...data.providers.map((p) => ({ kind: "provider" as const, p })),
     ...(data.cache.requests_60s > 0 ? [{ kind: "cache" as const }] : []),
   ];
-  const rowH = 112;
+  const upstreamErrPct =
+    data.gateway.requests_60s > 0 ? ((data.gateway.errors_60s / data.gateway.requests_60s) * 100).toFixed(1) : "0.0";
+  const rowH = 120;
   const H = Math.max(260, right.length * rowH + 40);
   const cy = H / 2;
   const clientX = 20;
@@ -158,7 +160,8 @@ export default function TopologyGraph({ data, compact = false }: { data: Topolog
         title="LLM Gateway"
         lines={[
           `${data.gateway.requests_60s} requests / 60 s`,
-          `${data.gateway.requests_60s > 0 ? ((data.gateway.errors_60s / data.gateway.requests_60s) * 100).toFixed(1) : "0.0"}% errors`,
+          `${upstreamErrPct}% upstream errors`,
+          ...(data.gateway.client_errors_60s > 0 ? [`${data.gateway.client_errors_60s} client errors (4xx)`] : []),
         ]}
         accent={palette.accent}
       />

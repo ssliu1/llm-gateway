@@ -7,7 +7,7 @@ import { useTheme } from "../useTheme";
 // Change versus the previous period. goodWhenUp says whether an increase is good news (requests) or bad (errors, latency).
 export function Delta({ current, previous, goodWhenUp }: { current: number; previous: number; goodWhenUp: boolean }) {
   const { palette } = useTheme();
-  if (previous === 0) return <span className="delta muted">no previous data</span>;
+  if (previous === 0) return null; // nothing to compare with, so show no change at all
   const change = (current - previous) / previous;
   if (Math.abs(change) < 0.0005) return <span className="delta muted">no change</span>;
   const up = change > 0;

@@ -294,6 +294,19 @@ func TestUsageEndpoints(t *testing.T) {
 		t.Fatalf("series/by_model: %+v %+v", ov.Series, ov.ByModel)
 	}
 
+	// The one-hour view reads the detail table and groups by minute.
+	var hourView struct {
+		Bucket string
+		Totals struct{ Requests, Errors int64 }
+		Series []hourPoint
+	}
+	if st := e.do("GET", "/admin/api/overview?minutes=60", nil, &hourView); st != 200 {
+		t.Fatalf("overview minutes: %d", st)
+	}
+	if hourView.Bucket != "minute" || hourView.Totals.Requests != 4 || hourView.Totals.Errors != 1 || len(hourView.Series) != 1 || hourView.Series[0].Requests != 4 {
+		t.Fatalf("one-hour view: %+v", hourView)
+	}
+
 	var sum []summaryRow
 	for _, g := range []string{"model", "key", "project", "org", "day", "hour", "provider"} {
 		if st := e.do("GET", "/admin/api/usage/summary?group_by="+g, nil, &sum); st != 200 || len(sum) != 1 || sum[0].Requests != 4 {

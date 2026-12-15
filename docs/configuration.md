@@ -30,6 +30,8 @@ Seeding is meant for local development and tests. Do not enable it in production
 | `SEED_RPM` / `SEED_TPM` | `600` / `600000` | no | Rate limits of the demo key. |
 | `SEED_BALANCE_MICROS` | `100000000` | no | Demo balance in micro-units (1 unit = 1,000,000 micro-units), so the default is 100. |
 | `MOCK_BASE_URL` | `http://127.0.0.1:9000` | no | Base URL of the mock provider the seed points the demo providers at. |
+| `MOCK_BASE_URL_CLAUDE` | none | no | If set, `mock-claude` is pointed at this address instead of `MOCK_BASE_URL`, so it can fail independently of `mock-a` (`make demo` uses a separate mock instance). |
+| `SEED_DEMO_HISTORY` | unset | no | Set to `true` (with `SEED_DEV`) to add a month of synthetic hourly usage to a separate `demo-history` organization, for demos. Created once; it has no request details. Display only, never a measurement. |
 | `MOCK_BASE_URL_B` | none | no | If set, the seed also adds provider `mock-b` at this address as a priority-1 backup route of `chat-default` (used by `make demo` for failover demos). |
 
 The Playground's "Use demo key" button is offered only when `SEED_DEV=true` **and** `CHAOS_ENABLED=true` (demo mode); otherwise the admin API never returns a key.
@@ -42,7 +44,7 @@ Used by `make demo` (`deploy/docker-compose.demo.yml`). Its traffic is for displ
 | --- | --- | --- |
 | `TARGET_URL` | `http://gateway:8080` | Gateway to send requests to. |
 | `API_KEY` | `sk-gw-dev-local-key` | Key used for the successful requests. |
-| `RATE` | `4` | Requests per second. In compose set it with `DEMO_RATE`. |
+| `RATE` | `2` | Requests per second. In compose set it with `DEMO_RATE`. |
 
 ## Mock provider (`cmd/mockprovider`)
 

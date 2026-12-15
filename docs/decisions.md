@@ -78,3 +78,14 @@ Short records of choices that shaped the design. Each one was made while buildin
 
 **Decision.** The Playground sends a normal `/v1/chat/completions` request with a real key (kept in `sessionStorage`) instead of a special admin shortcut, so it exercises auth, limits, billing and failover exactly like a client, and its request appears in Live Traffic.
 **Trade-off.** The user must supply a key; demo mode offers one with a button.
+
+## Provider health counts upstream errors only
+
+**Problem.** The topology showed errors on the gateway while every provider showed 0%: rejected requests (bad key, unknown model, our own rate limit) are 4xx answers that never reach a provider, yet they were counted as errors.
+**Decision.** Provider and gateway health use only upstream failures (status 500 and above, which includes timeouts). Client errors (4xx) are shown separately.
+**Trade-off.** A provider that wrongly answers valid requests with a 4xx is not counted against its health.
+
+## Demo history is rollup rows, not requests
+
+**Decision.** `SEED_DEMO_HISTORY` writes hourly rollup rows (what the dashboards read) into a separate organization instead of millions of request rows. The month then loads in a fraction of a second and cannot be mistaken for real traffic.
+**Trade-off.** Synthetic history has no request details: the request list, the live view and the latency percentiles only see real requests.
