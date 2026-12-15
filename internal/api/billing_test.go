@@ -181,3 +181,29 @@ func TestRerank(t *testing.T) {
 	}
 	_ = fmt.Sprint
 }
+
+func TestChatCacheOnlyForTemperatureZero(t *testing.T) {
+	e, do := newEnv(t, setup{billing: true, balance: 5_000_000})
+	zero := `{"model":"chat-default","temperature":0,"messages":[{"role":"user","content":"hello"}],"max_tokens":5}`
+	warm := `{"model":"chat-default","temperature":0.7,"messages":[{"role":"user","content":"hello"}],"max_tokens":5}`
+
+	// temperature 0: the second identical request is a free cache hit
+	readAll(t, do("/v1/chat/completions", zero, nil))
+	time.Sleep(100 * time.Millisecond)
+	resp := do("/v1/chat/completions", zero, nil)
+	readAll(t, resp)
+	if resp.Header.Get("X-Cache") != "HIT" || e.mocks[0].Requests() != 1 {
+		t.Fatalf("temperature 0 should be cached: header=%q upstream=%d", resp.Header.Get("X-Cache"), e.mocks[0].Requests())
+	}
+	// temperature > 0, no temperature, and streaming are never cached
+	for _, b := range []string{warm, chatBody, strings.Replace(zero, `"temperature":0,`, `"temperature":0,"stream":true,`, 1)} {
+		before := e.mocks[0].Requests()
+		readAll(t, do("/v1/chat/completions", b, nil))
+		time.Sleep(50 * time.Millisecond)
+		r := do("/v1/chat/completions", b, nil)
+		readAll(t, r)
+		if r.Header.Get("X-Cache") == "HIT" || e.mocks[0].Requests() != before+2 {
+			t.Fatalf("must not be cached: %s", b)
+		}
+	}
+}

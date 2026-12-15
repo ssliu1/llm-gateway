@@ -290,7 +290,7 @@ func (h *Handler) serve(ep endpoint, w http.ResponseWriter, r *http.Request) {
 
 	// 5. Cache: a hit needs no reservation and no upstream call. (The design doc checks the cache after the
 	// reservation; looking first avoids two MySQL writes for every hit, see docs/开发过程.md.)
-	if h.Cache != nil && ep.kind == "embeddings" {
+	if h.Cache != nil && cacheable(ep, body, isStream) {
 		if ck, err := cache.Key(key.OrgID, ep.kind, st.alias, body); err == nil {
 			if hit, ok := h.Cache.Get(ctx, ck); ok {
 				h.replyCached(w, st, hit)
@@ -352,6 +352,24 @@ func (h *Handler) serve(ep endpoint, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.replyStream(w, ctx, st, up)
+}
+
+// cacheable says whether a request may be served from / written to the exact-match cache:
+// every embeddings request (same text, same vector), and non-streaming chat requests with temperature explicitly 0
+// (deterministic enough that replaying the previous answer is what the caller asked for).
+func cacheable(ep endpoint, body providers.ChatBody, isStream bool) bool {
+	switch ep.kind {
+	case "embeddings":
+		return true
+	case "chat":
+		raw, ok := body["temperature"]
+		if !ok || isStream {
+			return false
+		}
+		var t float64
+		return json.Unmarshal(raw, &t) == nil && t == 0
+	}
+	return false
 }
 
 // usageOf extracts token usage from an OpenAI-style (chat, embeddings) or rerank-style response body.
