@@ -119,6 +119,10 @@ func run() error {
 	health := startHealthChecks(bgCtx, holder, breakers, httpClient, metrics)
 
 	live := livefeed.New(2000) // recent requests for the console; kept in memory only
+	// Keep a short log of breaker transitions for the console (registered before any breaker is created).
+	breakers.SetOnChange(func(id int64, from, to resilience.State) {
+		live.RecordBreaker(livefeed.BreakerEvent{Time: time.Now(), ProviderID: id, From: from.String(), To: to.String()})
+	})
 	h := &api.Handler{
 		Cfg:      holder,
 		Limiter:  ratelimit.New(rdb),
@@ -193,12 +197,14 @@ func seedIfRequested(ctx context.Context, sqlDB *sql.DB) error {
 		return nil
 	}
 	return seed.Run(ctx, sqlDB, seed.Options{
-		APIKey:        env("SEED_API_KEY", ""),
-		MockBaseURL:   env("MOCK_BASE_URL", "http://127.0.0.1:9000"),
-		MockBaseURLB:  env("MOCK_BASE_URL_B", ""),
-		RPM:           envInt("SEED_RPM", 600),
-		TPM:           envInt("SEED_TPM", 600000),
-		BalanceMicros: int64(envInt("SEED_BALANCE_MICROS", 100_000_000)), // 100 currency units
+		APIKey:            env("SEED_API_KEY", ""),
+		MockBaseURL:       env("MOCK_BASE_URL", "http://127.0.0.1:9000"),
+		MockBaseURLB:      env("MOCK_BASE_URL_B", ""),
+		MockBaseURLClaude: env("MOCK_BASE_URL_CLAUDE", ""),
+		DemoHistory:       env("SEED_DEMO_HISTORY", "") == "true",
+		RPM:               envInt("SEED_RPM", 600),
+		TPM:               envInt("SEED_TPM", 600000),
+		BalanceMicros:     int64(envInt("SEED_BALANCE_MICROS", 100_000_000)), // 100 currency units
 	})
 }
 

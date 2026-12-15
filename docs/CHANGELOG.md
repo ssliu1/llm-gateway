@@ -8,6 +8,8 @@
 - **Chaos** page: fault injection into mock providers, enabled only with `CHAOS_ENABLED=true`; every injection is audited.
 - **Playground** page: streaming chat through the gateway with provider, tokens, cost and latency.
 - `make demo`: backup provider `mock-b`, chaos panel, demo key, and `cmd/trafficgen` (display-only traffic).
+- Demo history: `SEED_DEMO_HISTORY` adds a month of synthetic hourly usage in a separate `demo-history` organization; Overview gains a "1 hour" view (per minute) and hides the change figure when there is no previous period.
+- Chaos page: the breaker log now comes from the gateway (state changes are recorded as they happen) and the rate chart from a server-side timeline; `mock-claude` has its own mock in demo mode. Topology separates client errors (4xx) from upstream errors (5xx), and only upstream errors count against provider health.
 - Build: route-level code splitting and vendor chunks (no chunk over 500 kB); GitHub Actions upgraded to Node 24 versions; nginx re-resolves the gateway address.
 
 ## v0.5 - release

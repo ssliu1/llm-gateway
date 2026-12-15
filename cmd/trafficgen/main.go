@@ -64,7 +64,7 @@ func pick(r *rand.Rand, goodKey string) request {
 func main() {
 	target := env("TARGET_URL", "http://gateway:8080")
 	key := env("API_KEY", "sk-gw-dev-local-key")
-	rate, err := strconv.ParseFloat(env("RATE", "4"), 64)
+	rate, err := strconv.ParseFloat(env("RATE", "2"), 64)
 	if err != nil || rate <= 0 {
 		slog.Error("RATE must be a positive number of requests per second")
 		os.Exit(1)

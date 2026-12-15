@@ -147,7 +147,9 @@ export interface TopologyProvider extends Provider {
 export interface Topology {
   providers: TopologyProvider[];
   cache: { requests_60s: number; rps_5s: number };
-  gateway: { requests_60s: number; errors_60s: number; rps_5s: number };
+  gateway: { requests_60s: number; errors_60s: number; client_errors_60s: number; rps_5s: number };
+  timeline: { bucket_sec: number; end: string; counts: Record<string, number[]> };
+  breaker_events: { time: string; provider: string; from: string; to: string }[];
 }
 export interface Faults {
   first_token_delay_ms: number;
@@ -249,6 +251,7 @@ export interface HourPoint {
 }
 export interface Overview {
   hours: number;
+  bucket: "hour" | "minute";
   totals: {
     requests: number;
     errors: number;
