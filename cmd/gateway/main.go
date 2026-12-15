@@ -15,6 +15,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"github.com/ssliu1/llm-gateway/internal/admin"
 	"github.com/ssliu1/llm-gateway/internal/api"
 	"github.com/ssliu1/llm-gateway/internal/billing"
 	"github.com/ssliu1/llm-gateway/internal/budget"
@@ -133,6 +134,7 @@ func run() error {
 	httpClient := providers.NewHTTPClient(time.Duration(envInt("UPSTREAM_HEADER_TIMEOUT_SEC", 60)) * time.Second)
 
 	// Active health checks (HEALTH_INTERVAL_SEC=0 disables them).
+	var health admin.HealthSource
 	if iv := envInt("HEALTH_INTERVAL_SEC", 10); iv > 0 {
 		checker := &resilience.Checker{
 			Holder: holder, Breakers: breakers, Client: httpClient,
@@ -147,6 +149,7 @@ func run() error {
 			},
 		}
 		go checker.Run(reloadCtx)
+		health = checker
 	}
 
 	opt := api.DefaultOptions()
@@ -165,9 +168,32 @@ func run() error {
 		Opt:      opt,
 	}
 
+	// Hourly usage rollup for the console: backfill at startup, refresh every minute, purge details after 90 days.
+	go usage.RunAggregator(reloadCtx, sqlDB, time.Minute, 48*time.Hour, 90*24*time.Hour)
+
+	// The admin API shares the process and port but has its own routes and its own (JWT) authentication.
+	root := http.NewServeMux()
+	root.Handle("/", h.Routes())
+	adminPass, jwtSecret := env("ADMIN_PASSWORD", ""), env("ADMIN_JWT_SECRET", "")
+	if adminPass == "" || jwtSecret == "" {
+		slog.Warn("admin API disabled: set ADMIN_PASSWORD and ADMIN_JWT_SECRET to enable it")
+	} else {
+		adminUser := env("ADMIN_USERNAME", "admin")
+		if err := admin.EnsureAdmin(ctx, sqlDB, adminUser, adminPass); err != nil {
+			stopUsage()
+			uw.Wait()
+			return err
+		}
+		adm := &admin.Server{
+			DB: sqlDB, RDB: rdb, Billing: bill, Cipher: cph, JWTSecret: []byte(jwtSecret),
+			TokenTTL: 12 * time.Hour, Breakers: breakers, Health: health,
+		}
+		root.Handle("/admin/api/", adm.Routes())
+	}
+
 	srv := &http.Server{
 		Addr:              env("HTTP_ADDR", ":8080"),
-		Handler:           h.Routes(),
+		Handler:           root,
 		ReadHeaderTimeout: 10 * time.Second,
 		// no WriteTimeout: streaming responses can last a long time
 	}
