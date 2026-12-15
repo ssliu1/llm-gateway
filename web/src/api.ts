@@ -166,6 +166,7 @@ export interface Overview {
     p50_latency_ms: number;
     p99_latency_ms: number;
   };
+  previous: { requests: number; errors: number; error_rate: number; cost_micros: number; avg_latency_ms: number };
   series: HourPoint[];
   by_model: { model: string; requests: number; cost_micros: number }[];
 }

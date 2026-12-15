@@ -2,7 +2,8 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { App as AntApp, ConfigProvider, theme } from "antd";
+import { App as AntApp } from "antd";
+import { ThemeProvider } from "./theme";
 import App from "./App";
 import "./styles.css";
 
@@ -13,17 +14,7 @@ const queryClient = new QueryClient({
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <ConfigProvider
-      theme={{
-        algorithm: theme.defaultAlgorithm,
-        token: {
-          colorPrimary: "#4f46e5",
-          borderRadius: 8,
-          fontFamily: "Inter, -apple-system, 'Segoe UI', Roboto, sans-serif",
-        },
-        components: { Layout: { siderBg: "#ffffff", headerBg: "#ffffff" }, Menu: { itemBorderRadius: 8 } },
-      }}
-    >
+    <ThemeProvider>
       <AntApp>
         <QueryClientProvider client={queryClient}>
           <BrowserRouter>
@@ -31,6 +22,6 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
           </BrowserRouter>
         </QueryClientProvider>
       </AntApp>
-    </ConfigProvider>
+    </ThemeProvider>
   </React.StrictMode>,
 );
