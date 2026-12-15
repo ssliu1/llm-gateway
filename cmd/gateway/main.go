@@ -29,6 +29,7 @@ import (
 	"github.com/ssliu1/llm-gateway/internal/ratelimit"
 	"github.com/ssliu1/llm-gateway/internal/resilience"
 	"github.com/ssliu1/llm-gateway/internal/seed"
+	"github.com/ssliu1/llm-gateway/internal/tracing"
 	"github.com/ssliu1/llm-gateway/internal/usage"
 	"github.com/ssliu1/llm-gateway/migrations"
 )
@@ -99,6 +100,19 @@ func run() error {
 	} else if n > 0 {
 		slog.Info("encrypted legacy plaintext provider credentials", "count", n)
 	}
+
+	// Tracing is exported only when OTEL_EXPORTER_OTLP_ENDPOINT is set; otherwise this is a no-op.
+	shutdownTracing, err := tracing.Init(ctx, "llm-gateway")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := shutdownTracing(flushCtx); err != nil {
+			slog.Warn("flushing traces failed", "err", err)
+		}
+	}()
 
 	snap, err := config.LoadWith(ctx, sqlDB, cph.Decrypt)
 	if err != nil {

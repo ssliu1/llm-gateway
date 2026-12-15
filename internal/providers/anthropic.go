@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
 	"io"
 	"net/http"
 	"strings"
@@ -50,6 +52,8 @@ func anthropicChat(ctx context.Context, client *http.Client, p *config.Provider,
 		return nil, fmt.Errorf("build anthropic request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	// Forward the trace context so the provider (or a proxy in front of it) can join the same trace.
+	otel.GetTextMapPropagator().Inject(ctx, propagation.HeaderCarrier(req.Header))
 	req.Header.Set("anthropic-version", anthropicVersion)
 	if p.Secret != "" {
 		req.Header.Set("x-api-key", p.Secret)

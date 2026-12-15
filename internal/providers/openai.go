@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
 	"net"
 	"net/http"
 	"strings"
@@ -90,6 +92,8 @@ func OpenAIPost(ctx context.Context, client *http.Client, p *config.Provider, pa
 		return nil, fmt.Errorf("build upstream request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	// Forward the trace context so the provider (or a proxy in front of it) can join the same trace.
+	otel.GetTextMapPropagator().Inject(ctx, propagation.HeaderCarrier(req.Header))
 	if p.Secret != "" {
 		req.Header.Set("Authorization", "Bearer "+p.Secret)
 	}

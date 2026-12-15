@@ -9,6 +9,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 	"io"
 	"log/slog"
 	"math"
@@ -29,6 +34,7 @@ import (
 	"github.com/ssliu1/llm-gateway/internal/resilience"
 	"github.com/ssliu1/llm-gateway/internal/routing"
 	"github.com/ssliu1/llm-gateway/internal/stream"
+	"github.com/ssliu1/llm-gateway/internal/tracing"
 	"github.com/ssliu1/llm-gateway/internal/usage"
 )
 
@@ -108,6 +114,8 @@ var (
 // so no return branch can forget the wrap-up logic.
 type reqState struct {
 	id        string
+	log       *slog.Logger // carries request_id (and trace_id when tracing is on)
+	span      trace.Span
 	start     time.Time
 	key       *config.APIKey
 	alias     string
@@ -144,7 +152,17 @@ func (h *Handler) proxy(ep endpoint) http.HandlerFunc {
 func (h *Handler) serve(ep endpoint, w http.ResponseWriter, r *http.Request) {
 	st := &reqState{id: newRequestID(), start: time.Now(), status: http.StatusOK}
 	w.Header().Set("X-Request-Id", st.id)
-	ctx := r.Context()
+
+	// Tracing: continue the caller's trace if it sent a W3C traceparent header, otherwise start a new one.
+	ctx := otel.GetTextMapPropagator().Extract(r.Context(), propagation.HeaderCarrier(r.Header))
+	ctx, st.span = tracing.Tracer().Start(ctx, "gateway.request", trace.WithSpanKind(trace.SpanKindServer),
+		trace.WithAttributes(attribute.String("request_id", st.id), attribute.String("http.path", ep.path)))
+	defer st.span.End() // registered first, so it runs last: after finish has put the outcome on the span
+	st.log = slog.With("request_id", st.id)
+	if sc := st.span.SpanContext(); sc.IsValid() {
+		st.log = st.log.With("trace_id", sc.TraceID().String())
+		w.Header().Set("X-Trace-Id", sc.TraceID().String())
+	}
 
 	// 1. Authentication (reads only the in-memory snapshot, no database access)
 	snap := h.Cfg.Load()
@@ -154,10 +172,13 @@ func (h *Handler) serve(ep endpoint, w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, auth.ErrDisabled) {
 			code = http.StatusForbidden
 		}
+		st.span.SetAttributes(attribute.Int("http.status_code", code))
+		st.span.SetStatus(codes.Error, "authentication failed")
 		writeError(w, code, "authentication_error", "invalid_api_key", err.Error())
 		return
 	}
 	st.key = key
+	st.span.SetAttributes(attribute.Int64("org.id", key.OrgID), attribute.Int64("key.id", key.ID))
 
 	// Wrap-up: runs no matter where the function returns
 	defer h.finish(ctx, st)
@@ -217,7 +238,7 @@ func (h *Handler) serve(ep endpoint, w http.ResponseWriter, r *http.Request) {
 		out, rec, err := h.Idem.Begin(ctx, key.ID, idk, fp)
 		switch {
 		case err != nil:
-			slog.Warn("idempotency check failed, continuing without idempotency", "err", err, "request_id", st.id)
+			st.log.Warn("idempotency check failed, continuing without idempotency", "err", err)
 		case out == idempotency.Replay:
 			h.Metrics.IdemReplays.Inc()
 			w.Header().Set("Idempotent-Replayed", "true")
@@ -240,7 +261,10 @@ func (h *Handler) serve(ep endpoint, w http.ResponseWriter, r *http.Request) {
 	// 3. Rate limiting: reservation = estimated input tokens + max output tokens
 	est := st.estInput + maxTokens
 	st.limit = ratelimit.Limit{RPM: key.RPM, TPM: key.TPM}
+	_, rlSpan := tracing.Tracer().Start(ctx, "ratelimit")
 	res := h.Limiter.Allow(ctx, key.ID, st.limit, est)
+	rlSpan.SetAttributes(attribute.Bool("allowed", res.Allowed), attribute.Bool("degraded", res.Degraded))
+	rlSpan.End()
 	if res.Degraded {
 		h.Metrics.LimiterDegrade.Inc()
 	}
@@ -279,7 +303,7 @@ func (h *Handler) serve(ep endpoint, w http.ResponseWriter, r *http.Request) {
 	if h.Budget != nil {
 		which, err := h.Budget.Exceeded(ctx, key.ID, key.DailyBudgetMicros, key.MonthlyBudgetMicros, time.Now())
 		if err != nil {
-			slog.Warn("budget check failed, continuing", "err", err, "request_id", st.id)
+			st.log.Warn("budget check failed, continuing", "err", err)
 		} else if which != "" {
 			h.Metrics.RateLimited.WithLabelValues("budget_" + which).Inc()
 			reject(http.StatusTooManyRequests, "budget_error", "budget_"+which+"_exceeded",
@@ -292,7 +316,11 @@ func (h *Handler) serve(ep endpoint, w http.ResponseWriter, r *http.Request) {
 	// reservation; looking first avoids two MySQL writes for every hit, see docs/开发过程.md.)
 	if h.Cache != nil && cacheable(ep, body, isStream) {
 		if ck, err := cache.Key(key.OrgID, ep.kind, st.alias, body); err == nil {
-			if hit, ok := h.Cache.Get(ctx, ck); ok {
+			_, cSpan := tracing.Tracer().Start(ctx, "cache.lookup")
+			hit, ok := h.Cache.Get(ctx, ck)
+			cSpan.SetAttributes(attribute.Bool("hit", ok))
+			cSpan.End()
+			if ok {
 				h.replyCached(w, st, hit)
 				return
 			}
@@ -308,7 +336,12 @@ func (h *Handler) serve(ep endpoint, w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if h.Billing != nil && maxCost > 0 {
+		_, bSpan := tracing.Tracer().Start(ctx, "billing.freeze", trace.WithAttributes(attribute.Int64("amount_micros", maxCost)))
 		balance, err := h.Billing.Freeze(ctx, key.OrgID, st.id, maxCost)
+		if err != nil && !errors.Is(err, billing.ErrInsufficient) {
+			bSpan.RecordError(err)
+		}
+		bSpan.End()
 		switch {
 		case errors.Is(err, billing.ErrInsufficient):
 			h.Metrics.RateLimited.WithLabelValues("balance").Inc()
@@ -316,7 +349,7 @@ func (h *Handler) serve(ep endpoint, w http.ResponseWriter, r *http.Request) {
 			return
 		case err != nil:
 			// Money is involved, so fail closed: never serve a request we could not reserve for.
-			slog.Error("balance reservation failed", "err", err, "request_id", st.id)
+			st.log.Error("balance reservation failed", "err", err)
 			reject(http.StatusServiceUnavailable, "billing_error", "billing_unavailable", "billing is temporarily unavailable")
 			return
 		}
@@ -459,6 +492,20 @@ func (h *Handler) finish(ctx context.Context, st *reqState) {
 	bg, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
+	// Put the outcome on the request span (the span itself is ended by serve after this function returns).
+	defer func() {
+		st.span.SetAttributes(
+			attribute.Int("http.status_code", st.status), attribute.String("model", st.alias),
+			attribute.Bool("cached", st.cached), attribute.Int("tokens.prompt", st.prompt), attribute.Int("tokens.completion", st.completed),
+			attribute.Int64("cost_micros", st.cost), attribute.Int64("ttft_ms", st.ttft.Milliseconds()))
+		if st.provider != nil {
+			st.span.SetAttributes(attribute.String("provider", st.provider.Name))
+		}
+		if st.status >= 500 {
+			st.span.SetStatus(codes.Error, "request failed")
+		}
+	}()
+
 	// Token accounting. If the stream was cut before upstream reported usage, charge at least the estimated input.
 	prompt, completed := st.prompt, st.completed
 	if prompt == 0 && st.provider != nil && !st.cached && (st.status == 499 || st.status == http.StatusBadGateway) {
@@ -483,34 +530,36 @@ func (h *Handler) finish(ctx context.Context, st *reqState) {
 			cost = st.price.Cost(prompt, completed)
 		}
 		var err error
+		_, sSpan := tracing.Tracer().Start(trace.ContextWithSpan(bg, st.span), "billing.settle", trace.WithAttributes(attribute.Int64("cost_micros", cost)))
 		if cost == 0 {
 			err = h.Billing.Release(bg, st.key.OrgID, st.id)
 		} else {
 			st.cost, err = h.Billing.Settle(bg, st.key.OrgID, st.id, cost)
 		}
+		sSpan.End()
 		if err != nil {
 			// The reconciler will return the reservation later, so the customer is not overcharged.
-			slog.Error("balance settlement failed", "err", err, "request_id", st.id)
+			st.log.Error("balance settlement failed", "err", err)
 		}
 	}
 	if st.cost > 0 {
 		h.Metrics.Cost.WithLabelValues(st.alias).Add(float64(st.cost))
 		if h.Budget != nil {
 			if err := h.Budget.Add(bg, st.key.ID, st.cost, time.Now()); err != nil {
-				slog.Warn("recording budget spend failed", "err", err, "request_id", st.id)
+				st.log.Warn("recording budget spend failed", "err", err)
 			}
 		}
 	}
 
 	if st.cacheBody != nil && h.Cache != nil && st.status == http.StatusOK {
 		if err := h.Cache.Set(bg, st.cacheKey, st.cacheBody); err != nil {
-			slog.Warn("writing cache failed", "err", err, "request_id", st.id)
+			st.log.Warn("writing cache failed", "err", err)
 		}
 	}
 	if st.idemKey != "" && h.Idem != nil {
 		if st.idemRec != nil {
 			if err := h.Idem.Complete(bg, st.key.ID, st.idemKey, st.idemFP, *st.idemRec); err != nil {
-				slog.Warn("failed to save idempotent response", "err", err, "request_id", st.id)
+				st.log.Warn("failed to save idempotent response", "err", err)
 			}
 		} else {
 			h.Idem.Abort(bg, st.key.ID, st.idemKey) // failed results are not cached, so the client may retry with the same key
@@ -642,13 +691,22 @@ func (h *Handler) tryOnce(ctx context.Context, cancel context.CancelFunc, path s
 		return nil, &upstreamFail{msg: msg}, true
 	}
 
+	// One span per upstream attempt (retries and failover each get their own). For streams it ends at the first byte.
+	ctx, span := tracing.Tracer().Start(ctx, "upstream.attempt", trace.WithSpanKind(trace.SpanKindClient),
+		trace.WithAttributes(attribute.String("provider", prov.Name), attribute.String("upstream_model", rt.UpstreamModel), attribute.Bool("stream", isStream)))
+	defer span.End()
+
 	resp, err := providers.Do(ctx, h.HTTP, prov, path, rt.UpstreamModel, body)
 	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "upstream call failed")
 		return markFail(err.Error())
 	}
+	span.SetAttributes(attribute.Int("http.status_code", resp.StatusCode))
 	if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
 		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		resp.Body.Close()
+		span.SetStatus(codes.Error, "upstream returned "+strconv.Itoa(resp.StatusCode))
 		return markFail("upstream returned " + strconv.Itoa(resp.StatusCode))
 	}
 	if resp.StatusCode >= 400 {
