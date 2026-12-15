@@ -40,7 +40,7 @@ function Shell() {
 
   return (
     <Layout style={{ minHeight: "100vh" }}>
-      <Sider width={236} theme="light" style={{ borderRight: "1px solid #eceef5" }}>
+      <Sider width={260} theme="light" style={{ borderRight: "1px solid #eceef5" }}>
         <div className="brand">
           <div className="brand-logo">G</div>
           LLM Gateway

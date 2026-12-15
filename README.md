@@ -71,7 +71,7 @@ Measured with k6 against the mock provider on one laptop (Apple M4, everything i
 - [Architecture](docs/architecture.md): request lifecycle, mechanisms, data model
 - [Engineering decisions](docs/decisions.md): problems, choices and trade-offs
 - [Configuration](docs/configuration.md): every environment variable
-- [Load test results](loadtest/results.md) and [changelog](docs/CHANGELOG.md)
+- [Load test results](loadtest/results.md), [changelog](docs/CHANGELOG.md) and [more console screenshots](docs/screenshots)
 
 ## Development
 

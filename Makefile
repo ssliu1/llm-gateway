@@ -30,7 +30,6 @@ down: ## Stop the stack and the load test extras
 seed: ## Re-run the development seed (demo org, key and providers) by restarting the gateway
 	$(COMPOSE) restart gateway
 
-loadtest: ## Run the default k6 scenario (200 req/s for 20 s) against the running stack
-	$(LOADTEST_COMPOSE) up --build -d gateway-2 gateway-3 mockprovider-b
+loadtest: ## Run a short k6 smoke scenario (5 req/s for 20 s) against the running stack; see loadtest/results.md for the full drills
 	docker run --rm -i --network deploy_default -v "$(CURDIR)/loadtest:/loadtest" grafana/k6:latest run \
-		-e BASE_URLS=http://gateway:8080 -e RATE=200 -e DURATION=20s /loadtest/chat.js
+		-e BASE_URLS=http://gateway:8080 -e RATE=5 -e DURATION=20s /loadtest/chat.js
