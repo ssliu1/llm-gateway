@@ -302,7 +302,10 @@ func (c *call) parseRequest() bool {
 }
 
 // checkIdempotency replays a stored response for a repeated Idempotency-Key.
-// It fails open when Redis errors: the request goes on, and the usage_events primary key still prevents double accounting.
+// It fails open when Redis errors: the request goes on without the Redis check. A repeat is then still refused with
+// 409 before the upstream call, because the balance reservation uses an id derived from the Idempotency-Key and
+// collides with the first attempt's (see idemBillingBase). That only works for requests that reserve balance;
+// with billing off or a zero price, a repeat during a Redis outage is served and recorded again.
 func (c *call) checkIdempotency() bool {
 	idk := c.r.Header.Get("Idempotency-Key")
 	if idk == "" {
