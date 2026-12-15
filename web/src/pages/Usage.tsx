@@ -65,11 +65,11 @@ function Summary({ filters }: { filters: Filters }) {
           <div style={{ height: 220 }}>
             <ResponsiveContainer>
               <BarChart data={chart}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#eceef5" />
+                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--grid)" />
                 <XAxis dataKey="label" tick={{ fontSize: 12 }} minTickGap={16} />
                 <YAxis allowDecimals={false} tick={{ fontSize: 12 }} width={44} />
                 <Tooltip />
-                <Bar dataKey="requests" name="Requests" fill="#4f46e5" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="requests" name="Requests" fill="var(--accent)" radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -116,7 +116,7 @@ function Summary({ filters }: { filters: Filters }) {
             title: "Errors",
             dataIndex: "errors",
             align: "right",
-            render: (v: number) => (v > 0 ? <span style={{ color: "#ef4444" }}>{num(v)}</span> : 0),
+            render: (v: number) => (v > 0 ? <span style={{ color: "var(--err)" }}>{num(v)}</span> : 0),
           },
           { title: "Input tokens", dataIndex: "tokens_in", align: "right", render: num },
           { title: "Output tokens", dataIndex: "tokens_out", align: "right", render: num },

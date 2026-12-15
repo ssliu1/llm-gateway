@@ -412,7 +412,7 @@ function Keys() {
         <Typography.Paragraph
           copyable={{ icon: <CopyOutlined />, text: secret }}
           className="mono"
-          style={{ background: "#f7f8fc", padding: 12, borderRadius: 8, wordBreak: "break-all" }}
+          style={{ background: "var(--surfaceRaised)", padding: 12, borderRadius: 8, wordBreak: "break-all" }}
         >
           {secret}
         </Typography.Paragraph>

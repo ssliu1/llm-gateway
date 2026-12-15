@@ -56,7 +56,14 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request, _ Claims) {
 	hours := clamp(queryInt(r, "hours", 24), 1, 24*90)
 	since := time.Now().UTC().Truncate(time.Hour).Add(-time.Duration(hours-1) * time.Hour)
 
-	t, err := s.overviewTotals(ctx, since)
+	// The window just before the selected one, so the console can show period-over-period change.
+	end := time.Now().UTC().Truncate(time.Hour).Add(time.Hour)
+	t, err := s.overviewTotals(ctx, since, end)
+	if err != nil {
+		serverErr(w, err)
+		return
+	}
+	prev, err := s.overviewTotals(ctx, since.Add(-time.Duration(hours)*time.Hour), since)
 	if err != nil {
 		serverErr(w, err)
 		return
@@ -79,6 +86,11 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request, _ Claims) {
 		errRate = float64(t.Errors) / float64(t.Requests)
 		hitRate = float64(t.Cached) / float64(t.Requests)
 	}
+	prevAvg, prevErrRate := 0.0, 0.0
+	if prev.Requests > 0 {
+		prevAvg = float64(prev.LatencySum) / float64(prev.Requests)
+		prevErrRate = float64(prev.Errors) / float64(prev.Requests)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"hours": hours,
 		"totals": map[string]any{
@@ -86,16 +98,20 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request, _ Claims) {
 			"cost_micros": t.CostMicros, "tokens_in": t.TokensIn, "tokens_out": t.TokensOut,
 			"cache_hit_rate": hitRate, "avg_latency_ms": avg, "p50_latency_ms": p50, "p99_latency_ms": p99,
 		},
+		"previous": map[string]any{
+			"requests": prev.Requests, "errors": prev.Errors, "error_rate": prevErrRate,
+			"cost_micros": prev.CostMicros, "avg_latency_ms": prevAvg,
+		},
 		"series":   series,
 		"by_model": byModel,
 	})
 }
 
-// overviewTotals sums the hourly rollup since the given hour.
-func (s *Server) overviewTotals(ctx context.Context, since time.Time) (t overviewTotals, err error) {
+// overviewTotals sums the hourly rollup for the hours in [since, until).
+func (s *Server) overviewTotals(ctx context.Context, since, until time.Time) (t overviewTotals, err error) {
 	err = s.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(requests),0), COALESCE(SUM(cached_requests),0), COALESCE(SUM(errors),0),
 		COALESCE(SUM(tokens_in),0), COALESCE(SUM(tokens_out),0), COALESCE(SUM(cost_micros),0), COALESCE(SUM(latency_ms_sum),0)
-		FROM usage_hourly WHERE hour >= ?`, since).Scan(&t.Requests, &t.Cached, &t.Errors, &t.TokensIn, &t.TokensOut, &t.CostMicros, &t.LatencySum)
+		FROM usage_hourly WHERE hour >= ? AND hour < ?`, since, until).Scan(&t.Requests, &t.Cached, &t.Errors, &t.TokensIn, &t.TokensOut, &t.CostMicros, &t.LatencySum)
 	return t, err
 }
 

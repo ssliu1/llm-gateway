@@ -304,7 +304,7 @@ function Models() {
                     <Form.Item name={[f.name, "enabled"]} valuePropName="checked" initialValue={true}>
                       <Switch />
                     </Form.Item>
-                    <MinusCircleOutlined onClick={() => remove(f.name)} style={{ marginTop: 9, color: "#ef4444" }} />
+                    <MinusCircleOutlined onClick={() => remove(f.name)} style={{ marginTop: 9, color: "var(--err)" }} />
                   </Space>
                 ))}
                 <Button

@@ -25,7 +25,7 @@ export default function Login() {
 
   return (
     <div className="login-wrap">
-      <Card className="login-card" variant="borderless" style={{ boxShadow: "0 12px 40px rgba(79,70,229,0.12)" }}>
+      <Card className="login-card" variant="borderless">
         <div className="brand" style={{ padding: 0, marginBottom: 4 }}>
           <div className="brand-logo">G</div>
           LLM Gateway
