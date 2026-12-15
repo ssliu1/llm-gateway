@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -147,7 +148,11 @@ type reqState struct {
 
 	idemKey string
 	idemFP  string
-	idemRec *idempotency.Record // non-nil means there is a successful response that can be replayed
+	// idemBase is set whenever the request carries an Idempotency-Key, even when the Redis check failed. The balance
+	// reservation is then made under a request id derived from it (see billingID), not under the random id.
+	idemBase  string
+	billingID string              // request id used in the balance ledger; the random id unless idemBase is set
+	idemRec   *idempotency.Record // non-nil means there is a successful response that can be replayed
 }
 
 // proxy returns the HTTP handler of one endpoint.
@@ -300,10 +305,14 @@ func (c *call) parseRequest() bool {
 // It fails open when Redis errors: the request goes on, and the usage_events primary key still prevents double accounting.
 func (c *call) checkIdempotency() bool {
 	idk := c.r.Header.Get("Idempotency-Key")
-	if idk == "" || c.h.Idem == nil {
+	if idk == "" {
 		return true
 	}
 	st := c.st
+	st.idemBase = idemBillingBase(c.key.ID, idk) // applies even without a working Redis check, see idemBillingBase
+	if c.h.Idem == nil {
+		return true
+	}
 	fp := idempotency.Fingerprint(c.raw)
 	out, rec, err := c.h.Idem.Begin(c.ctx, c.key.ID, idk, fp)
 	switch {
@@ -327,6 +336,16 @@ func (c *call) checkIdempotency() bool {
 	}
 	st.idemKey, st.idemFP = idk, fp
 	return true
+}
+
+// idemBillingBase derives the ledger id prefix of an idempotent request from the API key and the Idempotency-Key.
+// Two requests that carry the same key therefore reserve balance under the same id, and the second reservation
+// fails on UNIQUE(request_id, type) in balance_txns. This is the second line of defense when the Redis check is
+// unavailable: a random per-request id could never collide, so it would let a retry through and bill it again.
+// The key is hashed so client-chosen text never ends up in the ledger and the id has a fixed length.
+func idemBillingBase(keyID int64, idemKey string) string {
+	sum := sha256.Sum256([]byte(strconv.FormatInt(keyID, 10) + ":" + idemKey))
+	return "idem-" + hex.EncodeToString(sum[:16]) + "-"
 }
 
 // checkRateLimit takes RPM and TPM from the key's buckets. The token reservation is the estimated input plus the
@@ -444,13 +463,30 @@ func (c *call) reserveBalance() bool {
 	}
 	_, span := tracing.Tracer().Start(c.ctx, "billing.freeze", trace.WithAttributes(attribute.Int64("amount_micros", maxCost)))
 	t0 := time.Now()
-	balance, err := h.Billing.Freeze(c.ctx, c.key.OrgID, st.id, maxCost)
+	st.billingID = st.id
+	if st.idemBase != "" {
+		// Attempts of one idempotent request are numbered by how many earlier attempts failed without a charge,
+		// so a failed attempt can be retried, while a retry of a charged or still running attempt gets the same
+		// id as that attempt and is refused below.
+		n, err := h.Billing.ReleasedAttempts(c.ctx, st.idemBase)
+		if err != nil {
+			st.log.Error("balance reservation failed", "err", err)
+			c.reject(http.StatusServiceUnavailable, "billing_error", "billing_unavailable", "billing is temporarily unavailable")
+			return false
+		}
+		st.billingID = st.idemBase + strconv.Itoa(n)
+	}
+	balance, err := h.Billing.Freeze(c.ctx, c.key.OrgID, st.billingID, maxCost)
 	st.mark("billing.freeze", t0)
 	if err != nil && !errors.Is(err, billing.ErrInsufficient) {
 		span.RecordError(err)
 	}
 	span.End()
 	switch {
+	case errors.Is(err, billing.ErrDuplicateRequest):
+		c.reject(http.StatusConflict, "invalid_request_error", "idempotency_key_reused",
+			"a request with the same Idempotency-Key was already charged or is still running; use a new key for a new request")
+		return false
 	case errors.Is(err, billing.ErrInsufficient):
 		h.Metrics.RateLimited.WithLabelValues("balance").Inc()
 		c.reject(http.StatusPaymentRequired, "billing_error", "insufficient_balance", "insufficient balance")
