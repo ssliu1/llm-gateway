@@ -32,6 +32,12 @@ Short records of choices that shaped the design. Each one was made while buildin
 **Decision.** Tell the two cases apart by the client's context, not the attempt's: client gone means `Release` (no verdict on the provider), anything else, including the attempt's own timeout, means `Record(false)`. `tryOnce` reports exactly once on every path and the caller no longer releases a second time (that could free a slot another request had just taken). A failed probe in half-open reopens the breaker. As a safety net, a trial slot older than `TrialTimeout` (3 minutes, longer than any attempt) is taken back by the next `Allow`.
 **Trade-off.** A slow but healthy provider whose responses exceed 120 s now counts as failing, which is the intent of that timeout. The safety net means a genuinely stuck trial blocks the provider for up to 3 minutes instead of forever.
 
+## Authentication reads only the in-memory snapshot
+
+**Found** while reading the code: the private design notes said a key missing from the snapshot was looked up in Redis and then MySQL, but `auth.Authenticate` only checks the snapshot. The code is the intended behaviour, so the docs were corrected.
+**Decision.** No fallback. Every admin change to keys bumps the config version, and every instance reloads on the pub/sub message (with a 30 s version poll as backup), so a new key works within seconds.
+**Trade-off.** A brand-new key can get `401` for a moment after it is created (up to about 30 s if the reload message is lost). In return, unknown keys never reach the database, so random keys cannot be used to load MySQL, and the request path has no database dependency for authentication.
+
 ## Weighted random permutation for routing
 
 **Problem.** Picking one provider by weight does not say where a retry should go.
