@@ -138,26 +138,45 @@ func New(client redis.Scripter) *Limiter {
 	}
 }
 
-func bucketKeys(keyID int64) (string, string) {
+func bucketKeys(keyID int64) (string, string) { return namedKeys(strconv.FormatInt(keyID, 10)) }
+
+func namedKeys(name string) (string, string) {
 	// The braces are a Redis Cluster hash tag: they keep both buckets of one key on the same shard so the Lua script can touch both.
-	return fmt.Sprintf("rl:{%d}:rpm", keyID), fmt.Sprintf("rl:{%d}:tpm", keyID)
+	return fmt.Sprintf("rl:{%s}:rpm", name), fmt.Sprintf("rl:{%s}:tpm", name)
 }
 
 func rate(perMinute int) float64 { return float64(perMinute) / 60.0 }
 
 // Allow checks and pre-deducts: the request count is charged 1, tokens are charged estTokens (estimated input + max_tokens).
 func (l *Limiter) Allow(ctx context.Context, keyID int64, lim Limit, estTokens int) Result {
+	rk, tk := bucketKeys(keyID)
+	return l.allow(ctx, rk, tk, lim, estTokens)
+}
+
+// AllowNamed is Allow for buckets that do not belong to an API key, named by the caller (for example
+// "login:ip:<address>"). Names must not collide with the decimal ids of API keys, so give them a prefix.
+func (l *Limiter) AllowNamed(ctx context.Context, name string, lim Limit, cost int) Result {
+	rk, tk := namedKeys(name)
+	return l.allow(ctx, rk, tk, lim, cost)
+}
+
+// SettleNamed is Settle for a bucket of AllowNamed.
+func (l *Limiter) SettleNamed(ctx context.Context, name string, lim Limit, reserved, actual int) {
+	_, tk := namedKeys(name)
+	l.settle(ctx, tk, lim, reserved, actual)
+}
+
+func (l *Limiter) allow(ctx context.Context, rk, tk string, lim Limit, estTokens int) Result {
 	if lim.RPM <= 0 && lim.TPM <= 0 {
 		return Result{Allowed: true}
 	}
-	rk, tk := bucketKeys(keyID)
 	res, err := l.take.Run(ctx, l.client, []string{rk, tk},
 		lim.RPM, strconv.FormatFloat(rate(lim.RPM), 'f', 6, 64),
 		lim.TPM, strconv.FormatFloat(rate(lim.TPM), 'f', 6, 64),
 		estTokens).Int64Slice()
 	if err != nil {
 		// fail-open: do not fail every request when Redis has problems; use the local limiter as a fallback
-		r := l.local.allow(keyID, lim, estTokens)
+		r := l.local.allow(rk, tk, lim, estTokens)
 		r.Degraded = true
 		return r
 	}
@@ -179,12 +198,18 @@ func (l *Limiter) Allow(ctx context.Context, keyID int64, lim Limit, estTokens i
 // Settle refunds or tops up after the request ends: reserved was pre-deducted, actual was used.
 // Over-charged tokens are refunded; under-charged ones (actual > reserved) are not charged again: rate limiting is a soft guard and must not reject an already completed request over a top-up.
 func (l *Limiter) Settle(ctx context.Context, keyID int64, lim Limit, reserved, actual int) {
+	_, tk := bucketKeys(keyID)
+	l.settle(ctx, tk, lim, reserved, actual)
+}
+
+func (l *Limiter) settle(ctx context.Context, tk string, lim Limit, reserved, actual int) {
 	if lim.TPM <= 0 || reserved <= actual {
 		return
 	}
-	_, tk := bucketKeys(keyID)
 	// A failed refund only affects precision, not correctness, so the error is ignored
-	_ = l.refund.Run(ctx, l.client, []string{tk}, lim.TPM, reserved-actual).Err()
+	if err := l.refund.Run(ctx, l.client, []string{tk}, lim.TPM, reserved-actual).Err(); err != nil {
+		l.local.refund(tk, lim.TPM, reserved-actual) // Redis down: the charge was probably taken locally
+	}
 }
 
 // ---- local fallback limiter ----
@@ -224,12 +249,20 @@ func (l *localLimiter) take(name string, cap int, perMin int, cost float64, now 
 	return true, 0, b.tokens
 }
 
+// refund returns tokens to a local bucket (not above capacity), like the Redis refund script.
+func (l *localLimiter) refund(tk string, cap, amount int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if b := l.buckets[tk]; b != nil {
+		b.tokens = min(float64(cap), b.tokens+float64(amount))
+	}
+}
+
 // allow has the same semantics as the Lua script: both buckets are charged only if both have enough.
-func (l *localLimiter) allow(keyID int64, lim Limit, est int) Result {
+func (l *localLimiter) allow(rk, tk string, lim Limit, est int) Result {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
-	rk, tk := bucketKeys(keyID)
 	res := Result{Allowed: true}
 	var rWait, tWait time.Duration
 	var rOK, tOK = true, true

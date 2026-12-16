@@ -7,7 +7,9 @@ All configuration is through environment variables. `deploy/docker-compose.yml` 
 | Variable | Default | Required | Description |
 | --- | --- | --- | --- |
 | `MYSQL_DSN` | `root:root@tcp(127.0.0.1:3306)/llmgw` | yes (in practice) | MySQL connection string. Migrations run at startup under a MySQL advisory lock, so several instances can start together. |
-| `REDIS_ADDR` | `127.0.0.1:6379` | yes (in practice) | Redis address, used for rate limits, concurrency limits, budgets, cache, idempotency and config-change notifications. |
+| `REDIS_ADDR` | `127.0.0.1:6379` | yes (in practice) | Redis address, used for rate limits, concurrency limits, budgets, cache, idempotency, balance copies and config-change notifications. **This Redis must not persist or restore data** (no RDB snapshots, no AOF; Compose and the chart run it with `--save "" --appendonly no`): a balance copy restored from an older snapshot can be higher than the real balance. An empty Redis after a restart is safe. |
+| `ADMIN_LOGIN_FAILURES_PER_MIN` | `10` | no | Failed admin logins allowed per minute per username (also the burst). Further attempts get `429` with `Retry-After`, without the password being checked. Successful logins do not count. `0` = no limit. |
+| `ADMIN_LOGIN_FAILURES_PER_MIN_PER_ADDRESS` | `30` | no | The same per client address (the direct peer, not `X-Forwarded-For`). Behind the console's nginx every browser shares the proxy's address, hence the higher value. `0` = no limit. |
 | `HTTP_ADDR` | `:8080` | no | Listen address for the public API, the admin API and `/metrics`. |
 | `MASTER_KEY` | none | **yes** | Base64 of 32 random bytes (`openssl rand -base64 32`). Encrypts provider credentials at rest with AES-256-GCM. Losing it makes stored credentials unreadable; the gateway refuses to start with a wrong key. |
 | `ADMIN_USERNAME` | `admin` | no | Username of the first admin, created at startup if it does not exist. An existing admin's password is never reset. |

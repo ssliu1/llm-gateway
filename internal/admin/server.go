@@ -40,6 +40,8 @@ type Server struct {
 	Health    HealthSource         // optional: shows probe results on the providers page
 	Live      *livefeed.Feed       // optional: in-memory feed behind the Live Traffic page
 	JaegerURL string               // optional: base URL of the Jaeger UI, used for trace links in the console
+	// LoginLimit bounds failed logins (nil: no limit).
+	LoginLimit *LoginLimit
 	// ChaosEnabled turns on the fault-injection endpoints. Meant for development and demos only.
 	ChaosEnabled bool
 	// DemoKey is a development API key the Playground may offer with one click. Only set in demo mode.
@@ -118,7 +120,15 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
+	attempt, wait, ok := s.LoginLimit.admit(r.Context(), in.Username, r.RemoteAddr)
+	if !ok {
+		writeLoginLimited(w, wait)
+		return
+	}
 	tok, c, err := Login(r.Context(), s.DB, s.JWTSecret, in.Username, in.Password, s.TokenTTL)
+	if err == nil {
+		attempt.succeeded(r.Context())
+	}
 	if errors.Is(err, ErrBadCredentials) {
 		writeErr(w, http.StatusUnauthorized, err.Error())
 		return
