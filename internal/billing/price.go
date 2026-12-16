@@ -1,4 +1,3 @@
-// Package billing implements pricing, balance freezing/settlement and reconciliation.
 package billing
 
 // Price is the price of one upstream model, in micro-units per million tokens.

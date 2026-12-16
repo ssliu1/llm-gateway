@@ -1,6 +1,6 @@
 # Configuration
 
-All configuration is through environment variables. `deploy/docker-compose.yml` sets development defaults; `.env.example` lists the variables you normally change.
+All configuration is through environment variables. `deploy/docker-compose.yml` sets development defaults; `.env.example` lists the variables you normally change (copy it to `deploy/.env`, see below).
 
 ## Gateway (`cmd/gateway`)
 
@@ -61,7 +61,7 @@ Used by `make demo` (`deploy/docker-compose.demo.yml`). Its traffic is for displ
 
 ## Compose-level variables
 
-`deploy/docker-compose.yml` forwards these from your shell or a `.env` file next to it: `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `ADMIN_JWT_SECRET`, `MASTER_KEY`, `SEED_API_KEY`, `UPSTREAM_HEADER_TIMEOUT_SEC`, `HEALTH_INTERVAL_SEC`, `JAEGER_UI_URL`, `DEMO_RATE` (demo overlay). The built-in defaults are for local use only.
+`deploy/docker-compose.yml` forwards these from your shell or from `deploy/.env` (Compose reads `.env` from the directory of the compose file, so a `.env` in the repository root is ignored): `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `ADMIN_JWT_SECRET`, `MASTER_KEY`, `SEED_API_KEY`, `UPSTREAM_HEADER_TIMEOUT_SEC`, `HEALTH_INTERVAL_SEC`, `JAEGER_UI_URL`, `DEMO_RATE` (demo overlay). The built-in defaults are for local use only. `MASTER_KEY` must be base64 of 32 bytes (`openssl rand -base64 32`) or the gateway does not start; a changed `SEED_API_KEY` replaces `sk-gw-dev-local-key` in the README examples.
 
 ## Kubernetes (Helm chart)
 
@@ -81,7 +81,7 @@ Used by `make demo` (`deploy/docker-compose.demo.yml`). Its traffic is for displ
 | `gateway.maxConnAgeSeconds` | `30` | `HTTP_MAX_CONN_AGE_SEC`. |
 | `gateway.balanceMode` | `redis` | `BALANCE_MODE`. |
 | `gateway.semanticCache.threshold` | `""` (off) | `SEMANTIC_CACHE_THRESHOLD`. |
-| `gateway.semanticCache.embedModel` | `embed-default` | `SEMANTIC_CACHE_EMBED_MODEL`. |
+| `gateway.semanticCache.embedModel` | `embed-default` | `SEMANTIC_CACHE_EMBED_MODEL`. With the development seed, `embed-default` is the mock's hash embedding, which has nothing to do with meaning; set `embed-lexical` (the embedding measured in `loadtest/results.md` section 15) when trying the semantic cache on kind. |
 | `gateway.mysqlMaxOpenConns` | `20` | `MYSQL_MAX_OPEN_CONNS`. Keep (`maxReplicas` + 1) × this below `mysql.maxConnections`. |
 | `mysql.maxConnections` | `300` | MySQL `--max-connections` (MySQL's default 151 ran out with 7 gateway pods of 50 connections). |
 | `gateway.pdb.maxUnavailable` | `1` | PodDisruptionBudget. |
