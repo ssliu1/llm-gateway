@@ -43,7 +43,7 @@ seed: ## Re-run the development seed (demo org, key and providers) by restarting
 	$(COMPOSE) restart gateway
 
 loadtest: ## Run a short k6 smoke scenario (5 req/s for 20 s) against the running stack; see loadtest/results.md for the full drills
-	docker run --rm -i --network deploy_default -v "$(CURDIR)/loadtest:/loadtest" grafana/k6:latest run \
+	docker run --rm -i --network llm-gateway_default -v "$(CURDIR)/loadtest:/loadtest" grafana/k6:latest run \
 		-e BASE_URLS=http://gateway:8080 -e RATE=5 -e DURATION=20s /loadtest/chat.js
 
 k8s-images: ## Build the gateway, mock provider and console images for the kind cluster

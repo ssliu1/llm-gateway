@@ -1,7 +1,7 @@
 # Helpers for the load tests. Source it from the repository root:  source loadtest/lib.sh
 # The base stack (deploy/docker-compose.yml) must be running; the k6 container joins its network.
 
-NET=deploy_default
+NET=llm-gateway_default
 ADMIN_USER=${ADMIN_USERNAME:-admin}
 ADMIN_PASS=${ADMIN_PASSWORD:-admin123}
 
@@ -24,7 +24,7 @@ admin() {
 }
 
 # sql "<statement>": run a statement in the MySQL container.
-sql() { docker exec deploy-mysql-1 mysql -uroot -proot llmgw -N -e "$1" 2>/dev/null; }
+sql() { docker exec llm-gateway-mysql-1 mysql -uroot -proot llmgw -N -e "$1" 2>/dev/null; }
 
 # fault HOST JSON: set fault injection on a mock provider container (reachable from the k6 network only), via a throwaway curl container.
 fault() { docker run --rm --network $NET curlimages/curl -s -X POST "http://$1:9000/admin/faults" -d "$2"; }

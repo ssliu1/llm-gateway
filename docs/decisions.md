@@ -102,7 +102,7 @@ Short records of choices that shaped the design. Each one was made while buildin
 
 ## Keep-alive connections get a maximum age
 
-**Found** in the first HPA run on kind: the HPA added three pods 26 s into a 300 requests/s test, and those pods received nothing for about 3.5 minutes while the old ones carried 102–109 requests/s each. A Kubernetes Service balances connections, and the client kept its keep-alive connections to the old pods. The HPA's average per pod looked fine, so nothing else would have shown it.
+**Found** in the first HPA run on kind: the HPA added three pods 26 s into a 320 requests/s test (300 + 20 on a rate-limited key), and those pods received nothing for about 3.5 minutes while the old ones carried 102–109 requests/s each. A Kubernetes Service balances connections, and the client kept its keep-alive connections to the old pods. The HPA's average per pod looked fine, so nothing else would have shown it.
 **Decision.** `HTTP_MAX_CONN_AGE_SEC` (chart: 30 s): a response on a connection older than that carries `Connection: close`, the client reconnects, and kube-proxy places the new connection on any pod. The response itself is served normally, streams included (`internal/connage`).
 **Trade-off.** One reconnect per client connection every 30 s. Load spreads to new pods within about a minute instead of never; with a smaller age it would spread faster but cost more handshakes. An L7 load balancer that balances requests would make this unnecessary.
 

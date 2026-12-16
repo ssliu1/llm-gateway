@@ -3,6 +3,8 @@
 Every number in this file was measured by running the commands shown next to it. Nothing is estimated or taken from another source.
 Derived values (differences, ratios) are marked as derived and show how they were computed.
 
+Commit ids name the code that was measured, as it is in the published history. The history was rewritten once on 2026-12-16 (author metadata only, no file changed); ids recorded before that were replaced by the commits with the same code. Commands recorded before the Compose project got a fixed name use its old prefix (`deploy-redis-1`, network `deploy_default`); today the names are `llm-gateway-redis-1` and `llm-gateway_default`.
+
 
 ## Summary
 
@@ -21,7 +23,7 @@ Derived values (differences, ratios) are marked as derived and show how they wer
 | Config hot reload | 12,001 of 12,001 succeeded; 0 old-route responses after the call | Instant for practical purposes |
 | Cache | 98.95% hits; median 0.65 ms vs 203.64 ms uncached | Hits skip the upstream call and all database writes |
 | Kubernetes rolling update, streams in flight | 0 of 2,702 streams cut with graceful shutdown; 80 and 84 cut per run without | Graceful shutdown removes the interruptions (section 11, kind) |
-| Kubernetes HPA scale-out, 300 req/s | 3 → 7 replicas, all ready 37 s after the load started; rate-limited key allowed 3,599 vs 3,600 expected | Found and fixed three multi-replica problems on the way (section 12, kind) |
+| Kubernetes HPA scale-out, 320 req/s (300 + 20 on a rate-limited key) | 3 → 7 replicas, all ready 37 s after the load started; rate-limited key allowed 3,599 vs 3,600 expected | Found and fixed three multi-replica problems on the way (section 12, kind) |
 | Kubernetes pod deleted under load | graceful: 0 of 6,601 failed; forced: 42 of 6,602 failed | Ledger conserved in both; forced leftovers released by the reconciler (section 13, kind) |
 | Redis stopped, v0.8 reservations | 17,914 of 17,914 succeeded; 7,693 reservations fell back to MySQL (same in the rerun with Redis persistence off) | Ledger conserved; Redis copy equal to MySQL afterwards; with persistence off Redis comes back empty and the copy is reloaded from MySQL (section 14) |
 | Semantic cache, 80 labelled pairs, mock lexical embedding | threshold 0.90: 15.0% hits, 5.0% false hits; no threshold has 0 false hits | A word-based embedding cannot tell "A to B" from "B to A"; off by default (section 15) |
@@ -38,7 +40,7 @@ Details, commands and caveats follow.
 | Docker | Docker Desktop 29.10.1, VM with 10 CPUs and 7.75 GiB RAM |
 | Load generator | k6 v2.4.0 (`grafana/k6:latest` container) |
 | Services | gateway (Go 1.26, built from this repo), MySQL 8.0, Redis 7-alpine, `cmd/mockprovider` (two instances for failover), all containers on the same Docker VM as k6 |
-| Gateway code under test | `3ff97cd` for sections 1 (run 1), 3 (single-org and 10-org tables), 4, 5, 6 and the "before" row of section 7. Code identical to `897dd4a` (adds the breaker probe rule, nothing else in the request path) for the "after" rows of section 7, sections 2, 8, 9, 10, 1 (runs 2 and 3) and the flush experiment in section 3 |
+| Gateway code under test | `e12674b` for sections 1 (run 1), 3 (single-org and 10-org tables), 4, 5, 6 and the "before" row of section 7. Code identical to `766a207` (adds the breaker probe rule, nothing else in the request path) for the "after" rows of section 7, sections 2, 8, 9, 10, 1 (runs 2 and 3) and the flush experiment in section 3 |
 | Upstream | `cmd/mockprovider` only. No paid API was called |
 
 **Caveats that apply to every table below**
@@ -92,11 +94,11 @@ Derived: TTFB overhead is 0.96 ms at the median and 1.45 ms at p99.
 
 | Code | Run | Path | requests ok | TTFB median | TTFB p95 | TTFB p99 | total duration median |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `797b83d` (main, before) | 1 | direct | 4001 / 4001 | 50.82 ms | 51.79 ms | 52.08 ms | 143.13 ms |
+| `faa32f2` (main, before) | 1 | direct | 4001 / 4001 | 50.82 ms | 51.79 ms | 52.08 ms | 143.13 ms |
 | | 1 | gateway | 4001 / 4001 | 51.54 ms | 52.59 ms | 53.57 ms | 142.71 ms |
 | | 2 | direct | 4001 / 4001 | 50.83 ms | 51.82 ms | 52.15 ms | 142.96 ms |
 | | 2 | gateway | 4001 / 4001 | 51.65 ms | 52.84 ms | 53.70 ms | 144.01 ms |
-| `b796f78` (with the limits) | 1 | direct | 4001 / 4001 | 50.89 ms | 51.94 ms | 52.22 ms | 143.10 ms |
+| `7de63b6` (with the limits) | 1 | direct | 4001 / 4001 | 50.89 ms | 51.94 ms | 52.22 ms | 143.10 ms |
 | | 1 | gateway | 4001 / 4001 | 51.60 ms | 52.81 ms | 53.49 ms | 144.02 ms |
 | | 2 | direct | 4000 / 4000 | 50.90 ms | 51.99 ms | 52.37 ms | 143.24 ms |
 | | 2 | gateway | 4001 / 4001 | 51.65 ms | 52.85 ms | 53.90 ms | 144.06 ms |
@@ -174,9 +176,9 @@ The primary was set to accept requests and never answer (`hang`) from t=10 s unt
 
 | Version | Probe interval | Requests | Succeeded | Failed | First successful requests after the hang began |
 | --- | --- | --- | --- | --- | --- |
-| before the fix (`3ff97cd`) | 10 s | 6,274 | 2,988 | 3,286 | only after the provider recovered (t≈100 s); no success between t=10 s and t≈90 s |
-| after the fix (`897dd4a`) | 10 s | 6,790 | 5,859 | 931 | from t≈40 s (402 of 490 requests started in the 40–50 s window succeeded), all of them from t=50 s |
-| after the fix (`897dd4a`) | 2 s | 7,266 | 6,948 | 318 | from t≈20 s (the 20–25 s window: 250 ok, 3 failed) |
+| before the fix (`e12674b`) | 10 s | 6,274 | 2,988 | 3,286 | only after the provider recovered (t≈100 s); no success between t=10 s and t≈90 s |
+| after the fix (`766a207`) | 10 s | 6,790 | 5,859 | 931 | from t≈40 s (402 of 490 requests started in the 40–50 s window succeeded), all of them from t=50 s |
+| after the fix (`766a207`) | 2 s | 7,266 | 6,948 | 318 | from t≈20 s (the 20–25 s window: 250 ok, 3 failed) |
 
 Cause: hung calls never complete, and a client cancellation is deliberately not counted as a provider failure, so the breaker's call window never saw a failure; the health probe added only one failure per 10 s to a window of old successes. The fix opens a closed breaker after 3 consecutive failed health probes (`ProbeFailuresToOpen`). Detection time is therefore about 3 × probe interval. Details in the repository history.
 For comparison, a provider that answers 503 immediately (section 6) caused no failed requests at all.
@@ -231,7 +233,7 @@ Sections 11–13 ran on a **local kind cluster**, not on Docker Compose and not 
 | Deployment | `make k8s-up`: chart `deploy/helm/llm-gateway` 0.7.0 with `deploy/kind/values.yaml`, Prometheus Adapter chart 5.4.4 (adapter v0.12.0) |
 | Load generator | k6 v2.4.0 in a pod in the cluster (`loadtest/k8s/run-k6.sh`), so requests go through the `gateway` Service and kube-proxy like any in-cluster client |
 | Upstream | `cmd/mockprovider` only. No paid API was called |
-| Gateway code | section 11: `8a12ea4`; section 12 run 1: `8a12ea4`, run 2: `49cf702`, run 3 and section 13: `a27536b` |
+| Gateway code | section 11: `4b6e902`; section 12 run 1: `4b6e902`, run 2: `3bddde5`, run 3 and section 13: `7c03e9f` |
 
 The scripts are in [`k8s/`](k8s/) (`rollout.sh`, `hpa.sh`, `podkill.sh`, `balance.sh`, helpers in `lib.sh`); their raw output goes to `loadtest/k8s/out/` (not committed). The caveats at the top of this file apply even more here: one node shares its CPUs between gateways, MySQL, Redis, Prometheus and k6.
 
@@ -274,9 +276,9 @@ The experiment was run three times because the first two runs each found a probl
 
 | Run | Code | Scale-out | New pods' share of the load | Errors |
 | --- | --- | --- | --- | --- |
-| 1 | `8a12ea4` | 3 → 6: pods created 26 s and Ready 29 s after the load started | **0 requests/s for about 3.5 minutes**; the old pods carried 102–109 requests/s each | 0 |
-| 2 | `49cf702`: + connection max age 30 s | 3 → 7 at about 30 s, Ready about 34 s | 40–55 requests/s each about 1 minute after the scale-out | **446 `503`** (417 load, 29 limited): MySQL `Error 1040: Too many connections`; usage batches lost to `Error 1213: Deadlock` |
-| 3 | `a27536b`: + pool 20 per pod, MySQL `max_connections` 300, rollup in READ COMMITTED, batch retry | 3 → 4 at +19 s (Ready +22 s), 4 → 7 at +34 s (Ready +37 s) | the last three pods were still at 0 in the sample 25 s after Ready and above 0 in the sample 38 s after Ready; 51 s after Ready they carried 36–40 requests/s each | 0 failed requests; 0 error lines in the gateway logs |
+| 1 | `4b6e902` | 3 → 6: pods created 26 s and Ready 29 s after the load started | **0 requests/s for about 3.5 minutes**; the old pods carried 102–109 requests/s each | 0 |
+| 2 | `3bddde5`: + connection max age 30 s | 3 → 7 at about 30 s, Ready about 34 s | 40–55 requests/s each about 1 minute after the scale-out | **446 `503`** (417 load, 29 limited): MySQL `Error 1040: Too many connections`; usage batches lost to `Error 1213: Deadlock` |
+| 3 | `7c03e9f`: + pool 20 per pod, MySQL `max_connections` 300, rollup in READ COMMITTED, batch retry | 3 → 4 at +19 s (Ready +22 s), 4 → 7 at +34 s (Ready +37 s) | the last three pods were still at 0 in the sample 25 s after Ready and above 0 in the sample 38 s after Ready; 51 s after Ready they carried 36–40 requests/s each | 0 failed requests; 0 error lines in the gateway logs |
 
 Problems found (details in `docs/decisions.md`):
 
@@ -294,7 +296,7 @@ Problems found (details in `docs/decisions.md`):
 
 The limiter lives in Redis, so the number of gateway pods does not change it; the counts match the token bucket within one request.
 
-Load latency (k6, 300 requests/s): run 1 median 1.74 ms, p99 8.34 ms; run 2 median 1.85 ms, p99 361.77 ms; run 3 median 1.89 ms, p99 157.33 ms. The higher tails in runs 2 and 3 coincide with the reconnects that spread the load and with new pods starting on the same node; not investigated further.
+Load latency (k6, the 300 requests/s on the unlimited key): run 1 median 1.74 ms, p99 8.34 ms; run 2 median 1.85 ms, p99 361.77 ms; run 3 median 1.89 ms, p99 157.33 ms. The higher tails in runs 2 and 3 coincide with the reconnects that spread the load and with new pods starting on the same node; not investigated further.
 
 ## 13. Pod deleted under load, balance conservation
 
@@ -305,7 +307,7 @@ loadtest/k8s/podkill.sh kill-force force 50 5 120s 60          # same, kubectl d
 loadtest/k8s/balance.sh check                                  # ledger invariants for the whole history of org 1
 ```
 
-Three gateway pods, code `a27536b`. The conservation check (`balance.sh`) runs over the whole ledger of the organization: balance = top-ups − settled − still frozen, frozen = still frozen, and no request settled or released twice.
+Three gateway pods, code `7c03e9f`. The conservation check (`balance.sh`) runs over the whole ledger of the organization: balance = top-ups − settled − still frozen, frozen = still frozen, and no request settled or released twice.
 
 | Measured | Graceful delete | Forced delete |
 | --- | --- | --- |
@@ -330,7 +332,7 @@ Section 3 found that one organization could not exceed about 700 requests/s beca
 | Date | 2026-12-16 (UTC) |
 | Machine | Apple M4, 10 cores, 24 GB RAM, macOS (Darwin 27.0.0); Docker Desktop 29.10.1, VM with 10 CPUs and 7.75 GiB RAM |
 | Stack | `deploy/docker-compose.yml`, one gateway, MySQL 8.0 (`innodb_flush_log_at_trx_commit=1`, the default), Redis 7-alpine, one mock provider answering at once; k6 v2.4.0 in a container on the same VM |
-| Code | before: `efc7f3b` (main); after: `b520db8` (branch `feat/redis-balance`), default `BALANCE_MODE=redis`. The later commit `689a416` changes only top-ups and a retry bound, not the request path |
+| Code | before: `e8d6418` (main); after: `a2308c2` (branch `feat/redis-balance`), default `BALANCE_MODE=redis`. The later commit `4ba5948` changes only top-ups and a retry bound, not the request path |
 | Load | non-streaming chat, unique bodies, `max_tokens` 16, all requests with the demo key of org 1 (rate limits off), 20 s per run, 15 s pause between runs, each series after one 500 requests/s warm-up run |
 
 ```bash
@@ -380,7 +382,7 @@ k6 ... -e RATE=300 -e DURATION=60s /loadtest/chat.js
 
 One gateway, not three as in section 8. Redis saved its data on shutdown and loaded it again on start (its log: `DB saved on disk`, then `keys loaded: 3`), so it came back with the balance copy from before the outage, still at epoch 1 while MySQL was past 7,600. That is the stale-copy case the epoch check exists for: the copy in Redis after the run had been loaded at 02:58:40 UTC, one second after Redis returned, at epoch 7,696, the same as MySQL, and the ledger check found nothing reserved twice.
 
-**Rerun with Redis persistence off** (issue #29, code `6619bf9`, 2026-12-16 07:28 UTC, same machine and Docker VM, Redis 7.4.12). The run above shows why persistence is dangerous: Redis restored a copy from disk. That copy happened to be older than the last epoch change, so the check caught it; a snapshot taken after the last epoch change but before later deductions would carry the current epoch and a too-high balance, which the check cannot see. Compose now runs Redis with `--save "" --appendonly no` (`CONFIG GET save` empty, `appendonly no` in the drill). Same script and load, on a fresh stack started from that commit (`docker compose -p drill ...`, the gateway's port remapped; the k6 container on that stack's network):
+**Rerun with Redis persistence off** (issue #29, code `8153ba1` as merged; measured on the same change before it was rebased onto PRs #31 and #32, which add the stream limits and documentation; 2026-12-16 07:28 UTC, same machine and Docker VM, Redis 7.4.12). The run above shows why persistence is dangerous: Redis restored a copy from disk. That copy happened to be older than the last epoch change, so the check caught it; a snapshot taken after the last epoch change but before later deductions would carry the current epoch and a too-high balance, which the check cannot see. Compose now runs Redis with `--save "" --appendonly no` (`CONFIG GET save` empty, `appendonly no` in the drill). Same script and load, on a fresh stack started from that commit (`docker compose -p drill ...`, the gateway's port remapped; the k6 container on that stack's network):
 
 | Measured | Value |
 | --- | --- |
@@ -403,7 +405,7 @@ The semantic cache (off by default) answers a temperature-0, non-streaming chat 
 | Machine | as in section 14 |
 | Embedding | the mock provider's lexical embedding (`mock-embed-lexical`, alias `embed-lexical`): a hashed bag of lower-cased words and character trigrams, 256 dimensions. Free and local; no model was downloaded and no paid API was called |
 | Eval set | [`semantic/pairs.jsonl`](semantic/pairs.jsonl): 40 same-meaning pairs (14 light rewording, 13 moderate, 13 heavy, mostly synonyms) and 40 different-meaning pairs (24 "traps" sharing most words with a different answer, 16 unrelated) |
-| Code | eval and end-to-end check: `54c1528`; latency: `54c1528` (JSON entries) and `67c7d6c` (binary entries) |
+| Code | eval and end-to-end check: `3f92933`; latency: `3f92933` (JSON entries) and `7fd4008` (binary entries) |
 
 ### Hit rate and false-hit rate per threshold
 
@@ -448,11 +450,11 @@ All requests share one bucket (same model and parameters, no system prompt), whi
 
 | Code | Run | Semantic cache | median | p90 | p95 | p99 | max | lookup (mean) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `54c1528`, JSON entries | 1 | off | 1.57 ms | 2.68 ms | 3.65 ms | 13.48 ms | 29.01 ms | |
+| `3f92933`, JSON entries | 1 | off | 1.57 ms | 2.68 ms | 3.65 ms | 13.48 ms | 29.01 ms | |
 | | 1 | 0.9 | 7.71 ms | 9.61 ms | 10.60 ms | 22.39 ms | 72.41 ms | 3.83 ms |
 | | 2 | off | 1.57 ms | 2.65 ms | 3.93 ms | 16.53 ms | 56.79 ms | |
 | | 2 | 0.9 | 8.08 ms | 10.35 ms | 11.86 ms | 27.71 ms | 113.03 ms | 4.20 ms |
-| `67c7d6c`, binary entries | 1 | off | 1.60 ms | 2.96 ms | 3.92 ms | 13.17 ms | 25.22 ms | |
+| `7fd4008`, binary entries | 1 | off | 1.60 ms | 2.96 ms | 3.92 ms | 13.17 ms | 25.22 ms | |
 | | 1 | 0.9 | 1.98 ms | 3.98 ms | 5.15 ms | 17.87 ms | 139.49 ms | 0.32 ms |
 | | 2 | off | 1.64 ms | 3.48 ms | 5.62 ms | 30.80 ms | 136.67 ms | |
 | | 2 | 0.9 | 2.04 ms | 3.90 ms | 4.82 ms | 13.93 ms | 34.90 ms | 0.32 ms |
