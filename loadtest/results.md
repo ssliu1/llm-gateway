@@ -23,7 +23,7 @@ Derived values (differences, ratios) are marked as derived and show how they wer
 | Kubernetes rolling update, streams in flight | 0 of 2,702 streams cut with graceful shutdown; 80 and 84 cut per run without | Graceful shutdown removes the interruptions (section 11, kind) |
 | Kubernetes HPA scale-out, 300 req/s | 3 → 7 replicas, all ready 37 s after the load started; rate-limited key allowed 3,599 vs 3,600 expected | Found and fixed three multi-replica problems on the way (section 12, kind) |
 | Kubernetes pod deleted under load | graceful: 0 of 6,601 failed; forced: 42 of 6,602 failed | Ledger conserved in both; forced leftovers released by the reconciler (section 13, kind) |
-| Redis stopped, v0.8 reservations | 17,914 of 17,914 succeeded; 7,693 reservations fell back to MySQL | Ledger conserved; Redis copy equal to MySQL afterwards (section 14) |
+| Redis stopped, v0.8 reservations | 17,914 of 17,914 succeeded; 7,693 reservations fell back to MySQL (same in the rerun with Redis persistence off) | Ledger conserved; Redis copy equal to MySQL afterwards; with persistence off Redis comes back empty and the copy is reloaded from MySQL (section 14) |
 | Semantic cache, 80 labelled pairs, mock lexical embedding | threshold 0.90: 15.0% hits, 5.0% false hits; no threshold has 0 false hits | A word-based embedding cannot tell "A to B" from "B to A"; off by default (section 15) |
 | Semantic cache lookup on a miss, 500 req/s | median +0.38 / +0.40 ms (binary entries); +6.14 / +6.51 ms with the first, JSON version | Cost of a miss is small once the bucket is cheap to decode (section 15) |
 
@@ -379,6 +379,19 @@ k6 ... -e RATE=300 -e DURATION=60s /loadtest/chat.js
 | Ledger afterwards | conserved; no request closed twice; the reloaded Redis copy equal to the MySQL balance |
 
 One gateway, not three as in section 8. Redis saved its data on shutdown and loaded it again on start (its log: `DB saved on disk`, then `keys loaded: 3`), so it came back with the balance copy from before the outage, still at epoch 1 while MySQL was past 7,600. That is the stale-copy case the epoch check exists for: the copy in Redis after the run had been loaded at 02:58:40 UTC, one second after Redis returned, at epoch 7,696, the same as MySQL, and the ledger check found nothing reserved twice.
+
+**Rerun with Redis persistence off** (issue #29, code `6619bf9`, 2026-12-16 07:28 UTC, same machine and Docker VM, Redis 7.4.12). The run above shows why persistence is dangerous: Redis restored a copy from disk. That copy happened to be older than the last epoch change, so the check caught it; a snapshot taken after the last epoch change but before later deductions would carry the current epoch and a too-high balance, which the check cannot see. Compose now runs Redis with `--save "" --appendonly no` (`CONFIG GET save` empty, `appendonly no` in the drill). Same script and load, on a fresh stack started from that commit (`docker compose -p drill ...`, the gateway's port remapped; the k6 container on that stack's network):
+
+| Measured | Value |
+| --- | --- |
+| Requests / successful | 17,914 / 17,914 (dropped by k6: 87) |
+| Latency | median 1.73 ms, p90 73.42 ms, p99 119.57 ms, max 1.46 s |
+| `gw_balance_mysql_fallback_total` | 7,693 |
+| `accounts.epoch` | 0 → 7,695 |
+| Ledger afterwards | 17,914 freezes, 17,914 settles, 0 releases, 0 open, 0 unapplied; balance 99,429,422 = top-ups 100,000,000 − settled 570,578; frozen 0; no request closed twice: conserved |
+| Redis after restart | started empty (its log has no "loaded" line; Redis stopped at 07:28:30, started at 07:28:55); the copy was loaded at 07:28:56 at epoch 7,695 with `avail` 99,429,422, both equal to MySQL |
+
+Every request succeeded in both runs. The difference is where the copy came from after the restart: restored from disk (first run) or loaded from MySQL because Redis came back empty (this run).
 
 ## 15. Semantic cache: threshold and cost (v0.8)
 
