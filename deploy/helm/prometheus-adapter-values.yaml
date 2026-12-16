@@ -1,0 +1,18 @@
+# Values for the prometheus-community/prometheus-adapter chart (installed by make k8s-up). It turns the gateway's
+# request counter (gw_api_requests_total, which every pod exports from startup) into a per-pod custom metric, gw_requests_per_second, which the gateway HPA scales on.
+prometheus:
+  url: http://prometheus.llm-gateway.svc
+  port: 9090
+rules:
+  default: false
+  custom:
+    - seriesQuery: 'gw_api_requests_total{namespace!="",pod!=""}'
+      resources:
+        overrides:
+          namespace: { resource: namespace }
+          pod: { resource: pod }
+      name:
+        matches: "^gw_api_requests_total$"
+        as: "gw_requests_per_second"
+      # 30 s window with a 5 s scrape interval: reacts within about half a minute but smooths single spikes.
+      metricsQuery: 'sum(rate(<<.Series>>{<<.LabelMatchers>>}[30s])) by (<<.GroupBy>>)'

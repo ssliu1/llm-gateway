@@ -58,6 +58,25 @@ Used by `make demo` (`deploy/docker-compose.demo.yml`). Its traffic is for displ
 
 `deploy/docker-compose.yml` forwards these from your shell or a `.env` file next to it: `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `ADMIN_JWT_SECRET`, `MASTER_KEY`, `SEED_API_KEY`, `UPSTREAM_HEADER_TIMEOUT_SEC`, `HEALTH_INTERVAL_SEC`, `JAEGER_UI_URL`, `DEMO_RATE` (demo overlay). The built-in defaults are for local use only.
 
+## Kubernetes (Helm chart)
+
+`deploy/helm/llm-gateway/values.yaml` documents every value. Install one release per namespace (Service names are fixed: `gateway`, `mysql`, `redis`, `mockprovider`, `prometheus`, `console`). The gateway's environment variables above come from the `gateway-config` ConfigMap and the Secret.
+
+| Value | Default | Description |
+| --- | --- | --- |
+| `secrets.existingSecret` | empty | Name of a Secret you created with the keys `MASTER_KEY`, `ADMIN_PASSWORD`, `ADMIN_JWT_SECRET`, `MYSQL_ROOT_PASSWORD`, `MYSQL_DSN`, `SEED_API_KEY`. When empty the chart creates one from the values below. |
+| `secrets.masterKey`, `secrets.adminPassword`, `secrets.adminJwtSecret`, `secrets.mysqlRootPassword`, `secrets.seedApiKey` | placeholders | **Placeholders for local clusters only.** Override them (for example `--set secrets.masterKey=$(openssl rand -base64 32)`) or use `existingSecret`. |
+| `gateway.seed.enabled` | `true` | Development seed (demo org, key, mock providers). Turn off outside local clusters. |
+| `gateway.shutdown.preStopSeconds` | `5` | `preStop` sleep before SIGTERM, while kube-proxy stops routing new connections to the pod. |
+| `gateway.shutdown.drainDelaySeconds` | `5` | `SHUTDOWN_DRAIN_DELAY_SEC`. |
+| `gateway.shutdown.timeoutSeconds` | `60` | `SHUTDOWN_TIMEOUT_SEC`: longest stream that survives a rolling update. `terminationGracePeriodSeconds` = the three values + 10. All three `0` = no graceful shutdown. |
+| `gateway.autoscaling.enabled` | `true` | HPA on `gw_requests_per_second` per pod; needs the Prometheus Adapter (`deploy/helm/prometheus-adapter-values.yaml`). When `false`, `gateway.replicas` (3) is used. |
+| `gateway.autoscaling.minReplicas` / `maxReplicas` | `3` / `10` | HPA bounds. |
+| `gateway.autoscaling.targetRequestsPerPod` | `50` | Target average requests/s per pod. |
+| `gateway.pdb.maxUnavailable` | `1` | PodDisruptionBudget. |
+| `gateway.service.type`, `console.service.type` | `ClusterIP` | `deploy/kind/values.yaml` sets `NodePort` 30080 and 30000, which the kind config maps to host ports 18080 and 13000. |
+| `mysql.persistence.enabled` / `size` | `true` / `2Gi` | MySQL volume (kind's default storage class). |
+
 ## Fixed behaviour worth knowing
 
 - Health endpoints: `GET /healthz` (liveness) answers 200 whenever the process can serve HTTP; `GET /readyz` (readiness) answers 200 until shutdown starts and 503 after. Neither checks Redis or MySQL (see [decisions](decisions.md#readiness-does-not-depend-on-redis)).

@@ -463,3 +463,29 @@ func (e *env) addAnthropicProvider(t *testing.T) *mockprovider.Server {
 	e.reloadConfig(t)
 	return m
 }
+
+// gw_api_requests_total is what the HPA scales on, so it must exist before the first request (a fresh pod reports 0
+// instead of nothing) and count rejected requests too.
+func TestAPIRequestCounterExistsFromStart(t *testing.T) {
+	e, do := newEnv(t, setup{})
+	metric := func() string {
+		resp, err := http.Get(e.gw.URL + "/metrics")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(readAll(t, resp), "\n") {
+			if strings.HasPrefix(line, "gw_api_requests_total ") {
+				return line
+			}
+		}
+		return "missing"
+	}
+	if got := metric(); got != "gw_api_requests_total 0" {
+		t.Fatalf("before any request: %q", got)
+	}
+	do("/v1/chat/completions", chatBody, map[string]string{"Authorization": "Bearer wrong"}).Body.Close()
+	do("/v1/chat/completions", chatBody, nil).Body.Close()
+	if got := metric(); got != "gw_api_requests_total 2" {
+		t.Fatalf("after a 401 and a 200: %q", got)
+	}
+}

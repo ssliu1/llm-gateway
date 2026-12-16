@@ -2,6 +2,9 @@
 
 ## v0.7 - Kubernetes (in progress)
 - Readiness endpoint `GET /readyz`, which fails once shutdown has started; `/healthz` stays a pure liveness check.
+- Helm chart `deploy/helm/llm-gateway`: gateway (3 replicas, rolling update with surge), mock provider, console, MySQL, Redis, Prometheus with Kubernetes service discovery. ConfigMap for settings, Secret for credentials (placeholders only, or an existing Secret).
+- HPA on requests per second per pod through the Prometheus Adapter (new label-free counter `gw_api_requests_total`), and a PodDisruptionBudget.
+- `make k8s-up` / `make k8s-down`: local kind cluster, no cloud services. CI deploys the chart to kind and smoke-tests it.
 - Graceful shutdown in three phases (drain, wait for running requests and streams, cut and wrap up), configured with `SHUTDOWN_DRAIN_DELAY_SEC` and `SHUTDOWN_TIMEOUT_SEC`. Console live streams end when shutdown starts.
 
 ## v0.6 - console redesign and demo mode
