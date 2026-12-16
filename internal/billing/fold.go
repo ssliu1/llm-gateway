@@ -9,6 +9,9 @@ import (
 	"time"
 )
 
+// foldHook, when set by a test, runs inside lockAndFold after the pending rows are claimed and before they are summed.
+var foldHook func()
+
 // errNoAccount is returned by lockAndFold when the org has no accounts row.
 var errNoAccount = errors.New("no account")
 
@@ -21,10 +24,10 @@ var errNoAccount = errors.New("no account")
 //	settle  (charged c, reservation f):   balance += f - c, frozen -= f
 //	release (reservation f):              balance += f, frozen -= f
 //
-// Every writer of the org's ledger rows takes a lock on its accounts row first (a shared lock for the hot path, an
-// exclusive one here), so while this exclusive lock is held no new row of the org can appear: the rows summed here
-// are exactly the rows marked applied below. A settle row can only exist after its freeze row was committed, so
-// frozen never goes negative. If the ledger ever described more spending than was paid in, the CHECK constraint on
+// New rows can still be committed while this runs: settles and releases of an instance without Redis do not lock
+// the accounts row. So the pending rows are claimed first and exactly the claimed rows are summed and marked; a row
+// committed later stays pending for the next fold. A settle row can only exist after its freeze row was committed,
+// so whenever a settle is claimed its freeze is claimed too or already applied, and frozen never goes negative. If the ledger ever described more spending than was paid in, the CHECK constraint on
 // balance_micros would make the fold fail instead of hiding it.
 //
 // The caller must run it inside a transaction (READ COMMITTED, so the UPDATE below takes no gap locks that would
@@ -38,6 +41,19 @@ func lockAndFold(ctx context.Context, tx *sql.Tx, orgID int64) error {
 	if err != nil {
 		return fmt.Errorf("lock account: %w", err)
 	}
+	// Claim the pending rows first (applied = 2, never visible outside this transaction), then sum exactly the
+	// claimed rows. Summing first and marking afterwards was a bug: a row committed between the two statements was
+	// marked applied without being added (a settle from an instance that does not lock the accounts row, found in CI).
+	res, err := tx.ExecContext(ctx, `UPDATE balance_txns SET applied = 2 WHERE applied = 0 AND org_id = ?`, orgID)
+	if err != nil {
+		return fmt.Errorf("claim ledger rows: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil
+	}
+	if foldHook != nil {
+		foldHook()
+	}
 	var froze, unfroze, charged int64
 	if err := tx.QueryRowContext(ctx, `
 		SELECT COALESCE(SUM(CASE WHEN c.type = 'freeze' THEN c.amount_micros ELSE 0 END), 0),
@@ -45,15 +61,11 @@ func lockAndFold(ctx context.Context, tx *sql.Tx, orgID int64) error {
 		       COALESCE(SUM(CASE WHEN c.type = 'settle' THEN c.amount_micros ELSE 0 END), 0)
 		FROM balance_txns c
 		LEFT JOIN balance_txns f ON f.request_id = c.request_id AND f.type = 'freeze'
-		WHERE c.applied = 0 AND c.org_id = ?`, orgID).Scan(&froze, &unfroze, &charged); err != nil {
-		return fmt.Errorf("sum unapplied ledger rows: %w", err)
+		WHERE c.applied = 2 AND c.org_id = ?`, orgID).Scan(&froze, &unfroze, &charged); err != nil {
+		return fmt.Errorf("sum claimed ledger rows: %w", err)
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE balance_txns SET applied = 1 WHERE applied = 0 AND org_id = ?`, orgID)
-	if err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE balance_txns SET applied = 1 WHERE applied = 2 AND org_id = ?`, orgID); err != nil {
 		return fmt.Errorf("mark ledger rows applied: %w", err)
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return nil
 	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE accounts SET balance_micros = balance_micros - ? + ? - ?, frozen_micros = frozen_micros + ? - ? WHERE org_id = ?`,

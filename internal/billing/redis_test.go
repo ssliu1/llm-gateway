@@ -360,3 +360,40 @@ func TestTopUpsDuringTrafficDoNotDeadlock(t *testing.T) {
 		t.Fatalf("%+v", a)
 	}
 }
+
+// Regression test for a fold race found in CI: a settle row committed while a fold is running must be added to the
+// account by this fold or a later one, never marked applied without being added. The hook commits a settle from an
+// instance without Redis (which does not lock the accounts row) in the middle of a fold, every time.
+func TestSettleCommittedDuringFoldIsNotLost(t *testing.T) {
+	ctx := context.Background()
+	d := testutil.NewMySQL(t)
+	folder := NewWithRedis(d, testutil.NewRedis(t))
+	mysqlOnly := New(d)
+	if err := folder.TopUp(ctx, 1, 1000, "init"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mysqlOnly.Freeze(ctx, 1, "r", 100); err != nil {
+		t.Fatal(err)
+	}
+	foldHook = func() {
+		foldHook = nil // only the first fold
+		if _, err := mysqlOnly.Settle(ctx, 1, "r", 100); err != nil {
+			t.Errorf("settle during fold: %v", err)
+		}
+	}
+	t.Cleanup(func() { foldHook = nil })
+	// A pending row so the fold has something to do: a release of another reservation.
+	if _, err := mysqlOnly.Freeze(ctx, 1, "other", 50); err != nil {
+		t.Fatal(err)
+	}
+	if err := mysqlOnly.Release(ctx, 1, "other"); err != nil {
+		t.Fatal(err)
+	}
+	if err := folder.Fold(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	a := mustConserve(t, folder, 1)
+	if a.Account.Balance != 900 || a.Account.Frozen != 0 {
+		t.Fatalf("%+v", a)
+	}
+}
