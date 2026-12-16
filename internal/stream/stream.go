@@ -4,14 +4,36 @@ package stream
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 )
+
+var (
+	// ErrIdle means upstream sent nothing for longer than Limits.Idle. It counts as an upstream failure.
+	ErrIdle = errors.New("upstream sent nothing for too long (idle timeout)")
+	// ErrMaxDuration means the stream reached the gateway's maximum stream duration (Limits.Ctx's deadline) and was
+	// ended by the gateway. It is not the upstream's fault.
+	ErrMaxDuration = errors.New("stream reached the maximum duration allowed by the gateway")
+)
+
+// Limits bound how long a stream may run. The zero value means no limits (used by tests).
+type Limits struct {
+	// Idle is the longest gap allowed between two lines from upstream. When it passes, Stop is called (it must
+	// cancel the upstream request, which ends the blocked read) and the stream ends with ErrIdle. 0 = no limit.
+	Idle time.Duration
+	// Stop cancels the upstream request. Required when Idle > 0.
+	Stop func()
+	// Ctx is the request context that carries the maximum stream duration as its deadline. When the read from
+	// upstream fails because that deadline passed, the stream ends with ErrMaxDuration instead of a generic error.
+	Ctx context.Context
+}
 
 // Stats is the result of one streaming forward.
 type Stats struct {
@@ -62,9 +84,19 @@ type chunk struct {
 // so we can only send the client an error event and finish.
 //
 // Backpressure: w.Write blocks when the client reads slowly, so the loop stops reading upstream, the TCP window pushes the pressure back, and memory does not grow without bound.
-func Forward(w http.ResponseWriter, src *bufio.Reader, start time.Time, cp *Capture) Stats {
+//
+// Time limits (lim): a stream may not stall (Idle) and may not outlive the request's deadline (Ctx). Both matter for
+// billing, not only for resources: a reservation is released by the reconciler after a fixed time, so every request
+// must be over well before that (see api.Options.StaleAfter).
+func Forward(w http.ResponseWriter, src *bufio.Reader, start time.Time, cp *Capture, lim Limits) Stats {
 	var st Stats
 	fl, _ := w.(http.Flusher)
+	var idleFired atomic.Bool
+	var idle *time.Timer
+	if lim.Idle > 0 && lim.Stop != nil {
+		idle = time.AfterFunc(lim.Idle, func() { idleFired.Store(true); lim.Stop() })
+		defer idle.Stop()
+	}
 	sc := bufio.NewScanner(src)
 	// The default per-line limit is 64KB; chunks with tool calls etc. can be longer, so raise it to 1MB to avoid ErrTooLong
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
@@ -72,6 +104,11 @@ func Forward(w http.ResponseWriter, src *bufio.Reader, start time.Time, cp *Capt
 	contentChunks := 0
 	first := true
 	for sc.Scan() {
+		// The idle clock only runs while waiting for upstream: it is paused while a line is written to the client, so a
+		// slow client (back-pressure) is never mistaken for a stalled provider.
+		if idle != nil {
+			idle.Stop()
+		}
 		line := sc.Bytes()
 		if first {
 			st.TTFT = time.Since(start)
@@ -104,13 +141,21 @@ func Forward(w http.ResponseWriter, src *bufio.Reader, start time.Time, cp *Capt
 		if len(line) == 0 && fl != nil { // an empty line separates SSE events, so flush here
 			fl.Flush()
 		}
+		if idle != nil {
+			idle.Reset(lim.Idle)
+		}
 	}
 	if fl != nil {
 		fl.Flush()
 	}
-	if err := sc.Err(); err != nil {
+	switch err := sc.Err(); {
+	case idleFired.Load():
+		st.UpstreamErr = ErrIdle
+	case err != nil && lim.Ctx != nil && errors.Is(lim.Ctx.Err(), context.DeadlineExceeded):
+		st.UpstreamErr = ErrMaxDuration
+	case err != nil:
 		st.UpstreamErr = err
-	} else if !st.Done {
+	case !st.Done:
 		st.UpstreamErr = errors.New("upstream disconnected before sending [DONE]")
 	}
 	if !st.UsageReported {
@@ -118,8 +163,12 @@ func Forward(w http.ResponseWriter, src *bufio.Reader, start time.Time, cp *Capt
 	}
 	if st.UpstreamErr != nil && !errors.Is(st.UpstreamErr, io.EOF) {
 		// tell the client the stream ended abnormally (OpenAI-style error event), then close with [DONE]
-		msg := fmt.Sprintf("data: {\"error\":{\"message\":%q,\"type\":\"upstream_error\"}}\n\ndata: [DONE]\n\n",
-			strings.ReplaceAll(st.UpstreamErr.Error(), "\n", " "))
+		typ := "upstream_error"
+		if errors.Is(st.UpstreamErr, ErrMaxDuration) {
+			typ = "timeout_error"
+		}
+		msg := fmt.Sprintf("data: {\"error\":{\"message\":%q,\"type\":%q}}\n\ndata: [DONE]\n\n",
+			strings.ReplaceAll(st.UpstreamErr.Error(), "\n", " "), typ)
 		if _, err := io.WriteString(w, msg); err == nil && fl != nil {
 			fl.Flush()
 		}

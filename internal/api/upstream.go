@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"sync/atomic"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -79,8 +81,13 @@ func (h *Handler) callUpstream(ctx context.Context, snap *config.Snapshot, path 
 		rt := routes[idx]
 		prov := snap.Providers[rt.ProviderID]
 
-		reqCtx, cancel := ctx, context.CancelFunc(func() {})
-		if !isStream {
+		// Every attempt gets its own cancel: a non-streaming one also a timeout, a streaming one is cancelled by the
+		// first-byte and idle timers.
+		var reqCtx context.Context
+		var cancel context.CancelFunc
+		if isStream {
+			reqCtx, cancel = context.WithCancel(ctx)
+		} else {
 			reqCtx, cancel = context.WithTimeout(ctx, h.Opt.NonStreamTimeout)
 		}
 		ok, fail, retryable := h.tryOnce(ctx, reqCtx, cancel, path, prov, rt, br, body, isStream)
@@ -160,9 +167,28 @@ func (h *Handler) tryOnce(clientCtx, ctx context.Context, cancel context.CancelF
 	ok := &upstreamOK{prov: prov, route: rt, br: br, resp: resp, cancel: cancel}
 	if isStream {
 		ok.reader = bufio.NewReaderSize(resp.Body, 64<<10)
-		if _, err := ok.reader.Peek(1); err != nil { // wait for the first byte: if it never comes nothing was output yet, so retry is still possible
+		// Wait for the first byte: if it never comes nothing was output yet, so retry is still possible. The response
+		// header timeout does not cover this wait, so an upstream that sends headers and then stalls needs its own
+		// limit; without it the request waited until the client gave up, and the breaker never saw a failure.
+		var noFirstByte atomic.Bool
+		var timer *time.Timer
+		if h.Opt.FirstByteTimeout > 0 {
+			timer = time.AfterFunc(h.Opt.FirstByteTimeout, func() { noFirstByte.Store(true); cancel() })
+		}
+		_, err := ok.reader.Peek(1)
+		if timer != nil {
+			timer.Stop()
+		}
+		if err != nil {
 			resp.Body.Close()
+			if noFirstByte.Load() {
+				return markFail("no first byte within " + h.Opt.FirstByteTimeout.String() + " after the response headers")
+			}
 			return markFail("waiting for first byte failed: " + err.Error())
+		}
+		if noFirstByte.Load() { // the timer fired just as the byte arrived: the request was cancelled anyway
+			resp.Body.Close()
+			return markFail("no first byte within " + h.Opt.FirstByteTimeout.String() + " after the response headers")
 		}
 	} else {
 		b, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))

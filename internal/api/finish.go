@@ -23,13 +23,14 @@ func (h *Handler) finish(ctx context.Context, st *reqState) {
 		return
 	}
 	// The client may be gone and ctx cancelled, but the wrap-up must still run: use an independent context.
-	bg, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	bg, cancel := context.WithTimeout(context.Background(), finishTimeout)
 	defer cancel()
 	defer annotateSpan(st) // the span itself is ended by serve after finish returns
 
 	// If the stream was cut before upstream reported usage, charge at least the estimated input.
 	prompt, completed := st.prompt, st.completed
-	if prompt == 0 && st.provider != nil && !st.cached && (st.status == 499 || st.status == http.StatusBadGateway) {
+	cut := st.status == 499 || st.status == http.StatusBadGateway || st.status == http.StatusGatewayTimeout
+	if prompt == 0 && st.provider != nil && !st.cached && cut {
 		prompt = st.estInput
 	}
 

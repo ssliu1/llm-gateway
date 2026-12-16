@@ -14,6 +14,9 @@ All configuration is through environment variables. `deploy/docker-compose.yml` 
 | `ADMIN_PASSWORD` | none | no | Password of the first admin. The admin API and console login are disabled unless both this and `ADMIN_JWT_SECRET` are set. |
 | `ADMIN_JWT_SECRET` | none | no | Secret used to sign admin tokens (HS256). Use a long random value. |
 | `UPSTREAM_HEADER_TIMEOUT_SEC` | `60` | no | How long to wait for an upstream provider's response headers. Non-streaming calls additionally have a 120 s total limit. |
+| `UPSTREAM_FIRST_BYTE_TIMEOUT_SEC` | `60` | no | Streaming only: how long to wait for the first byte after the response headers. Expiry counts as a provider failure and the request is retried or failed over (nothing has reached the client yet). `0` = no limit. |
+| `UPSTREAM_IDLE_TIMEOUT_SEC` | `60` | no | Streaming only: the longest gap between two lines from the provider after the first byte. Expiry ends the stream with an error event (`502` in usage) and counts as a provider failure. Time spent waiting for a slow client does not count. `0` = no limit. |
+| `STREAM_MAX_DURATION_SEC` | `300` | no | The longest a streaming request may run, from arrival to the last byte; a stream still running then ends with a `timeout_error` event and is charged for what it produced (`504` in usage). Must be positive. The reconciler threshold, the idempotency in-progress TTL and the concurrency-slot TTL are derived from it (see below). |
 | `HEALTH_INTERVAL_SEC` | `10` | no | Interval of active provider health probes (`GET /v1/models`). `0` disables probing. A hanging provider is detected after about three intervals. |
 | `JAEGER_UI_URL` | none | no | Base URL of the Jaeger UI as seen from the browser, for example `http://localhost:16686`. The console uses it to link a request to its trace. |
 | `CHAOS_ENABLED` | unset | no | Set to `true` to enable the fault-injection endpoints behind the console's Chaos page. They can only reach providers of kind `mock`, but they exist for development and demos: leave this unset in production. When unset the endpoints answer 404. |
@@ -57,7 +60,7 @@ Used by `make demo` (`deploy/docker-compose.demo.yml`). Its traffic is for displ
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `-addr` | `:9000` | Listen address. Faults (delay, error rate, outage, hang, broken stream) are set at runtime with `POST /admin/faults`. |
+| `-addr` | `:9000` | Listen address. Faults (delay, error rate, outage, hang, stall after headers, broken stream) are set at runtime with `POST /admin/faults`. |
 
 ## Compose-level variables
 
@@ -79,6 +82,7 @@ Used by `make demo` (`deploy/docker-compose.demo.yml`). Its traffic is for displ
 | `gateway.autoscaling.minReplicas` / `maxReplicas` | `3` / `10` | HPA bounds. |
 | `gateway.autoscaling.targetRequestsPerPod` | `50` | Target average requests/s per pod. |
 | `gateway.maxConnAgeSeconds` | `30` | `HTTP_MAX_CONN_AGE_SEC`. |
+| `gateway.stream.maxDurationSeconds`, `firstByteTimeoutSeconds`, `idleTimeoutSeconds` | `300`, `60`, `60` | `STREAM_MAX_DURATION_SEC`, `UPSTREAM_FIRST_BYTE_TIMEOUT_SEC`, `UPSTREAM_IDLE_TIMEOUT_SEC`. |
 | `gateway.balanceMode` | `redis` | `BALANCE_MODE`. |
 | `gateway.semanticCache.threshold` | `""` (off) | `SEMANTIC_CACHE_THRESHOLD`. |
 | `gateway.semanticCache.embedModel` | `embed-default` | `SEMANTIC_CACHE_EMBED_MODEL`. |
@@ -95,6 +99,7 @@ Used by `make demo` (`deploy/docker-compose.demo.yml`). Its traffic is for displ
 - Circuit breaker: opens at a 50% failure ratio over the last 20 calls (at least 10), or after 3 consecutive failed health probes; stays open for 30 s, then allows one trial request.
 - Retries: at most 2 retries with jittered exponential backoff, only before the first response byte.
 - Usage details are kept for 90 days; the hourly rollup is kept indefinitely.
-- Cached responses expire after 7 days; reserved-but-unsettled balance is released after 10 minutes.
+- Cached responses expire after 7 days.
+- Abandoned request state: a reservation that was never settled is released, an idempotency key stays "in progress" and a concurrency slot is held for at most the *stale-after* time. It is derived from the longest a request can run (the larger of `STREAM_MAX_DURATION_SEC` and the non-streaming worst case of 3 attempts × 120 s plus backoff and the embedding call, plus 5 s of wrap-up), plus half of that (at least a minute), rounded up to a whole minute: **10 minutes with the defaults**. Raising `STREAM_MAX_DURATION_SEC` raises it. The gateway logs the values at startup (`request limits`).
 - Semantic cache: up to 200 entries per bucket (the newest), a bucket expires 7 days after its last write; an embedding call for a lookup may take at most 2 s, retries included.
 - Balance: ledger rows are added to `accounts` every second; a Redis balance copy lives 10 minutes; a copy older than 5 s is reloaded before it refuses a request.
