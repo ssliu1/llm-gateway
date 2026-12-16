@@ -11,6 +11,8 @@
 //   KIND       chat (default) | embed
 //   STREAM     "true" to request SSE streaming (chat only)
 //   UNIQUE     "false" to send the same body every time (cache tests); default every body is different
+//   TEMP0      "true" to send temperature 0 with unique bodies too: every request is cacheable but misses the exact
+//              cache, so with the semantic cache on every request pays for a semantic lookup (and misses it)
 //   MODEL      model alias, default chat-default / embed-default
 // Results (command, machine, date) are recorded in loadtest/results.md. Do not quote numbers that were not measured.
 import http from 'k6/http';
@@ -32,6 +34,9 @@ const sent = new Counter('requests_sent');
 // Which provider answered (X-Gateway-Provider header); lets routing changes be observed from the client side.
 const servedBy = { 'mock-a': new Counter('served_mock_a'), 'mock-b': new Counter('served_mock_b') };
 const servedOther = new Counter('served_other');
+// How the response was served (X-Cache header): exact hit, semantic hit, or not from the cache.
+const cacheHit = new Counter('cache_hit');
+const cacheSemanticHit = new Counter('cache_semantic_hit');
 
 const mode = __ENV.MODE || 'rate';
 export const options = {
@@ -57,7 +62,7 @@ export default function () {
   } else {
     path = '/v1/chat/completions';
     body = { model, stream, max_tokens: 16, messages: [{ role: 'user', content: unique ? `hello ${n}` : 'hello' }] };
-    if (!unique) body.temperature = 0; // temperature 0 makes the response cacheable
+    if (!unique || __ENV.TEMP0 === 'true') body.temperature = 0; // temperature 0 makes the response cacheable
   }
   const res = http.post(base + path, JSON.stringify(body), {
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${keys[(__VU * 7 + __ITER) % keys.length]}` },
@@ -66,4 +71,6 @@ export default function () {
   sent.add(1);
   (statuses[res.status] || other).add(1);
   if (res.status === 200) (servedBy[res.headers['X-Gateway-Provider']] || servedOther).add(1);
+  if (res.headers['X-Cache'] === 'HIT') cacheHit.add(1);
+  if (res.headers['X-Cache'] === 'SEMANTIC-HIT') cacheSemanticHit.add(1);
 }

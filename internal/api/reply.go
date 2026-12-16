@@ -48,13 +48,11 @@ func usageOf(body []byte) (prompt, completion int) {
 	return prompt, completion
 }
 
-// replyCached answers from the cache: no upstream call, no charge.
+// replyCached answers from the cache (exact or semantic; the caller sets X-Cache): no upstream call, no charge.
 func (h *Handler) replyCached(w http.ResponseWriter, st *reqState, body []byte) {
 	st.cached, st.reachedUp = true, true
 	st.prompt, st.completed = usageOf(body)
 	st.ttft = time.Since(st.start)
-	h.Metrics.CacheHits.Inc()
-	w.Header().Set("X-Cache", "HIT")
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	w.Write(body)

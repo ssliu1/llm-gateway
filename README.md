@@ -18,7 +18,8 @@ Teams that call several model providers end up with scattered keys, no shared li
 - OpenAI-compatible chat completions (streaming and non-streaming), embeddings and rerank; OpenAI to Anthropic protocol conversion.
 - Multi-tenant organizations, projects and API keys with hashed keys, model allow-lists and hot-reloaded configuration.
 - Distributed rate limits (requests and tokens per minute), concurrency limits and daily or monthly budgets, correct across instances (Redis + Lua).
-- Prepaid balances: reservations checked in Redis (Lua) and recorded in a MySQL ledger, never overspent under concurrency and recoverable after a crash; idempotency keys, response cache, SSE streaming.
+- Prepaid balances: reservations checked in Redis (Lua) and recorded in a MySQL ledger, never overspent under concurrency and recoverable after a crash; idempotency keys, SSE streaming.
+- Exact-match response cache, plus an opt-in semantic cache for temperature-0 chat (embedding similarity within otherwise identical requests), with an eval tool to choose its threshold.
 - Weighted, priority-based routing with circuit breakers, active health checks, retries and failover before the first byte.
 - React admin console (dark and light): dashboard, tenants and keys, providers and routing, usage with CSV export, audit log, plus live traffic, topology, chaos panel and playground (see below).
 - Provider credentials encrypted at rest; Prometheus metrics, OpenTelemetry traces and structured logs.
@@ -104,6 +105,7 @@ Measured with k6 against the mock provider on one laptop (Apple M4, everything i
 | Gateway overhead at 500 req/s | median +1.4 to +1.5 ms over a direct call |
 | Throughput, one organization | 2,952 req/s at a 3000 target with Redis reservations (613 before); about 3,900-4,000 at most |
 | Throughput, load spread over 10 organizations (v0.7) | about 2000 req/s per gateway |
+| Semantic cache, 80 labelled question pairs, mock lexical embedding | threshold 0.90: 15% hits, 5% false hits; a miss adds about 0.4 ms at the median |
 | Rate limit, 3 instances, 300/min key | 301-302 of 1000 burst requests allowed |
 | 200 concurrent requests, balance for 25 | exactly 25 succeed, balance never negative |
 | Primary provider down (503) | 18,001 of 18,001 requests succeeded |
@@ -111,6 +113,17 @@ Measured with k6 against the mock provider on one laptop (Apple M4, everything i
 | Kubernetes rolling update (kind), ~80 streams open | 0 streams cut with graceful shutdown, 80-84 cut without |
 | Kubernetes HPA (kind), 320 req/s | 3 to 7 pods ready 37 s after load started; 600/min key allowed 3,599 vs 3,600 expected |
 | Kubernetes pod deleted under load (kind) | 0 of 6,601 failed (graceful), 42 of 6,602 (forced); ledger conserved in both |
+
+## Roadmap
+
+The project is in maintenance mode after v0.8; these are known gaps, not plans with dates.
+
+- **Real tokenizer**: count input tokens with the model's tokenizer instead of estimating from body length, so reservations and rate limits are tighter.
+- **Concurrency semaphore renewal**: renew the slot of a long stream instead of relying on a fixed 10-minute expiry.
+- **Provider credential key rotation**: re-encrypt stored provider keys under a new master key without downtime.
+- **Latency-based routing**: weight routes by measured latency and error rate, not only by static weights and priorities.
+- **Self-hosted model backend**: route to models served in the same cluster (an OpenAI-compatible server such as vLLM) with GPU-aware capacity limits.
+- **Request log replay**: record sampled requests and replay them against a new route or model to compare answers, latency and cost before switching.
 
 ## Documentation
 

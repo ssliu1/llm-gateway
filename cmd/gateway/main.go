@@ -56,6 +56,25 @@ func envInt(key string, def int) int {
 	return def
 }
 
+// cacheTTL is how long a cached response (and a semantic-cache bucket) lives after its last write.
+const cacheTTL = 7 * 24 * time.Hour
+
+// newSemanticCache returns the semantic cache, or nil (off, the default) when SEMANTIC_CACHE_THRESHOLD is unset.
+// A threshold that is set but not a number in (0, 1] stops startup: silently running without it, or with a
+// threshold that matches everything, would be worse than not starting.
+func newSemanticCache(rdb redis.UniversalClient) (*cache.Semantic, error) {
+	v := os.Getenv("SEMANTIC_CACHE_THRESHOLD")
+	if v == "" {
+		return nil, nil
+	}
+	t, err := strconv.ParseFloat(v, 64)
+	if err != nil || t <= 0 || t > 1 {
+		return nil, fmt.Errorf("SEMANTIC_CACHE_THRESHOLD must be a number in (0, 1], got %q", v)
+	}
+	slog.Info("semantic cache on", "threshold", t, "embed_model", env("SEMANTIC_CACHE_EMBED_MODEL", "embed-default"))
+	return cache.NewSemantic(rdb, cacheTTL, t), nil
+}
+
 // main configures logging and runs the gateway.
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
@@ -131,6 +150,12 @@ func run() error {
 	breakers.SetOnChange(func(id int64, from, to resilience.State) {
 		live.RecordBreaker(livefeed.BreakerEvent{Time: time.Now(), ProviderID: id, From: from.String(), To: to.String()})
 	})
+	semantic, err := newSemanticCache(rdb)
+	if err != nil {
+		return err
+	}
+	opt := api.DefaultOptions()
+	opt.SemanticEmbedModel = env("SEMANTIC_CACHE_EMBED_MODEL", opt.SemanticEmbedModel)
 	h := &api.Handler{
 		Cfg:      holder,
 		Limiter:  ratelimit.New(rdb),
@@ -138,13 +163,14 @@ func run() error {
 		Idem:     idempotency.New(rdb),
 		Billing:  bill,
 		Budget:   budget.New(rdb),
-		Cache:    cache.New(rdb, 7*24*time.Hour),
+		Cache:    cache.New(rdb, cacheTTL),
+		Semantic: semantic,
 		Usage:    uw,
 		Live:     live,
 		Metrics:  metrics,
 		Breakers: breakers,
 		HTTP:     httpClient,
-		Opt:      api.DefaultOptions(),
+		Opt:      opt,
 	}
 
 	// The admin API shares the process and port but has its own routes and its own (JWT) authentication.
