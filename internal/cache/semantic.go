@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -33,12 +34,6 @@ type Semantic struct {
 // NewSemantic returns a semantic cache whose buckets expire ttl after their last write.
 func NewSemantic(rdb redis.Cmdable, ttl time.Duration, threshold float64) *Semantic {
 	return &Semantic{rdb: rdb, ttl: ttl, Threshold: threshold, MaxEntries: 200}
-}
-
-// semanticEntry is one element of a bucket list.
-type semanticEntry struct {
-	Key string    `json:"k"` // exact-cache key of the response
-	Vec []float32 `json:"v"` // float32 halves the stored size; the precision lost does not matter for a threshold
 }
 
 // SemanticKey returns the bucket of a chat request and the text to embed: the content of the last message, which
@@ -87,33 +82,66 @@ func (s *Semantic) Lookup(ctx context.Context, bucket string, vec []float64) (ke
 	if err != nil {
 		return "", 0, false, fmt.Errorf("read semantic bucket: %w", err)
 	}
-	best := -2.0
-	for _, r := range raw {
-		var e semanticEntry
-		if json.Unmarshal([]byte(r), &e) != nil {
-			continue
-		}
-		if sim := Cosine(vec, e.Vec); sim > best {
-			best, key = sim, e.Key
-		}
-	}
+	key, best := bestMatch(raw, vec)
 	if best >= s.Threshold {
 		return key, best, true, nil
 	}
 	return "", best, false, nil
 }
 
+// A bucket entry is binary: a 2-byte big-endian key length, the exact-cache key, then the vector as little-endian
+// float32 values. A lookup reads a whole bucket (up to MaxEntries entries), so decoding speed matters: the first
+// version stored JSON, and decoding 200 entries of 256 numbers took about 3.5 ms of CPU per lookup (see
+// BenchmarkSemanticScan). float32 also halves the size; the precision lost does not matter for a threshold.
+
+// encodeEntry encodes one bucket entry.
+func encodeEntry(key string, vec []float64) []byte {
+	b := make([]byte, 2+len(key)+4*len(vec))
+	binary.BigEndian.PutUint16(b, uint16(len(key)))
+	copy(b[2:], key)
+	for i, x := range vec {
+		binary.LittleEndian.PutUint32(b[2+len(key)+4*i:], math.Float32bits(float32(x)))
+	}
+	return b
+}
+
+// bestMatch returns the key of the entry most similar to vec and its similarity, reading each vector straight from
+// the encoded bytes. Malformed entries, and entries of another length (another embedding model), are skipped.
+func bestMatch(raw []string, vec []float64) (key string, best float64) {
+	best = -2
+	var nq float64
+	for _, x := range vec {
+		nq += x * x
+	}
+	for _, r := range raw {
+		if len(r) < 2 {
+			continue
+		}
+		kl := int(binary.BigEndian.Uint16([]byte(r[:2])))
+		if len(r) != 2+kl+4*len(vec) {
+			continue
+		}
+		data := r[2+kl:]
+		var dot, ne float64
+		for i := range vec {
+			e := float64(math.Float32frombits(binary.LittleEndian.Uint32([]byte(data[4*i : 4*i+4]))))
+			dot += vec[i] * e
+			ne += e * e
+		}
+		if nq == 0 || ne == 0 {
+			continue
+		}
+		if sim := dot / (math.Sqrt(nq) * math.Sqrt(ne)); sim > best {
+			best, key = sim, r[2:2+kl]
+		}
+	}
+	return key, best
+}
+
 // Add records that the response to a question with this vector is stored under the exact-cache key. The list is
 // trimmed to the newest MaxEntries entries, so a busy bucket costs a bounded scan.
 func (s *Semantic) Add(ctx context.Context, bucket string, vec []float64, key string) error {
-	v := make([]float32, len(vec))
-	for i, x := range vec {
-		v[i] = float32(x)
-	}
-	b, err := json.Marshal(semanticEntry{Key: key, Vec: v})
-	if err != nil {
-		return fmt.Errorf("encode semantic entry: %w", err)
-	}
+	b := encodeEntry(key, vec)
 	pipe := s.rdb.TxPipeline()
 	pipe.LPush(ctx, bucket, b)
 	pipe.LTrim(ctx, bucket, 0, int64(s.MaxEntries-1))
