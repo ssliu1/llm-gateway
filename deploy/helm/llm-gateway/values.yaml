@@ -15,7 +15,10 @@ images:
   pullPolicy: IfNotPresent
 
 secrets:
-  existingSecret: "" # name of a Secret with the keys of templates/secret.yaml; the values below are then ignored
+  # Name of a Secret you created with the keys MASTER_KEY, ADMIN_PASSWORD, ADMIN_JWT_SECRET, MYSQL_ROOT_PASSWORD,
+  # MYSQL_DSN and SEED_API_KEY (the Secret the chart would otherwise render, in templates/config.yaml); the values
+  # below are then ignored.
+  existingSecret: ""
   masterKey: "ZGV2LW9ubHktbWFzdGVyLWtleS0zMi1ieXRlcy0hISE=" # placeholder (base64 of 32 bytes)
   adminPassword: "admin123" # placeholder
   adminJwtSecret: "dev-only-jwt-secret-change-me" # placeholder
@@ -38,7 +41,8 @@ gateway:
   # first and switch to "redis" only after no 0.7 pod is left: 0.7 pods change balances without telling the copy.
   balanceMode: redis
   # Semantic cache, off while threshold is empty. Measure the threshold for the embedding model first
-  # (go run ./cmd/semeval -embed-url ...); see docs/configuration.md.
+  # (go run ./cmd/semeval -embed-url ...); see docs/configuration.md. With the development seed, embed-default is the
+  # mock's hash embedding (unrelated to meaning): use embed-lexical, the one measured in loadtest/results.md, to try it.
   semanticCache:
     threshold: ""
     embedModel: embed-default
