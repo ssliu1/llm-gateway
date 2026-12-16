@@ -70,7 +70,9 @@ func (s *Service) TopUp(ctx context.Context, orgID, amount int64, ref string) er
 		return fmt.Errorf("begin top up: %w", err)
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `INSERT IGNORE INTO accounts (org_id) VALUES (?)`, orgID); err != nil {
+	// Creates the row if needed and takes the exclusive lock in one step. INSERT IGNORE would take a shared lock on an
+	// existing row, and upgrading it to exclusive below could deadlock with a fold or another top-up.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO accounts (org_id) VALUES (?) ON DUPLICATE KEY UPDATE org_id = org_id`, orgID); err != nil {
 		return fmt.Errorf("create account: %w", err)
 	}
 	if err := lockAndFold(ctx, tx, orgID); err != nil {

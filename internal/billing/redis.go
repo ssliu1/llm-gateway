@@ -114,7 +114,7 @@ type reservation struct {
 func (s *Service) freezeRedis(ctx context.Context, orgID int64, requestID string, amount int64) (int64, error) {
 	key := copyKey(orgID)
 	reloaded := false // a copy was loaded (or dropped for a reload) during this call
-	stale, waits := 0, 0
+	stale, waits, loads := 0, 0, 0
 	for {
 		v, err := reserveScript.Run(ctx, s.rdb, []string{key}, amount).Int64Slice()
 		if err != nil || len(v) != 4 {
@@ -128,6 +128,9 @@ func (s *Service) freezeRedis(ctx context.Context, orgID int64, requestID string
 			switch {
 			case err == nil:
 				reloaded = true
+				if loads++; loads > maxStaleRetries { // the copy keeps disappearing right after it is stored
+					return s.fallback(ctx, orgID, requestID, amount, errors.New("balance copy kept disappearing"))
+				}
 			case errors.Is(err, errLoadBusy):
 				if waits++; waits > maxLoadWaits {
 					return s.fallback(ctx, orgID, requestID, amount, errors.New("waited too long for the balance copy"))

@@ -319,3 +319,44 @@ func TestRedisDuplicateReservationIsGivenBack(t *testing.T) {
 		t.Fatalf("ok=%d dup=%d audit=%+v", ok.Load(), dup.Load(), a)
 	}
 }
+
+// Top-ups arrive while requests reserve, settle and the folder runs. Every top-up must succeed (no deadlock between
+// the exclusive locks of top-ups and folds and the shared locks of requests) and the ledger must stay conserved.
+func TestTopUpsDuringTrafficDoNotDeadlock(t *testing.T) {
+	ctx := context.Background()
+	s, org := setupMode(t, "redis", 100_000)
+	var wg sync.WaitGroup
+	for w := 0; w < 10; w++ {
+		wg.Add(2)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < 20; i++ {
+				id := fmt.Sprintf("w%d-%d", w, i)
+				if _, err := s.Freeze(ctx, org, id, 100); err != nil {
+					t.Errorf("freeze: %v", err)
+					return
+				}
+				if _, err := s.Settle(ctx, org, id, 60); err != nil {
+					t.Errorf("settle: %v", err)
+					return
+				}
+			}
+		}(w)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < 5; i++ {
+				if err := s.TopUp(ctx, org, 10, fmt.Sprintf("t%d-%d", w, i)); err != nil {
+					t.Errorf("top up: %v", err)
+				}
+				if err := s.Fold(ctx, org); err != nil {
+					t.Errorf("fold: %v", err)
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	a := mustConserve(t, s, org)
+	if a.TopUps != 100_000+10*5*10 || a.Charged != 200*60 {
+		t.Fatalf("%+v", a)
+	}
+}
