@@ -1,4 +1,8 @@
 # Run from the repository root:  docker compose -f deploy/docker-compose.yml up --build
+# A fixed project name, so containers and the network are named llm-gateway-* whatever the folder is called, and
+# the overlays (demo, load test) and loadtest/lib.sh find them.
+name: llm-gateway
+
 services:
   mysql:
     image: mysql:8.0

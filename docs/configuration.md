@@ -38,7 +38,7 @@ Seeding is meant for local development and tests. Do not enable it in production
 | Variable | Default | Required | Description |
 | --- | --- | --- | --- |
 | `SEED_DEV` | unset | no | Set to `true` to create a demo organization, project, API key, mock providers and model aliases at startup. |
-| `SEED_API_KEY` | none | with `SEED_DEV` | Plaintext value of the demo API key. |
+| `SEED_API_KEY` | none | with `SEED_DEV` | Plaintext value of the demo API key. The seed only adds keys: changing it later adds the new key and the earlier one stays valid (revoke it in the console). |
 | `SEED_RPM` / `SEED_TPM` | `600` / `600000` | no | Rate limits of the demo key. |
 | `SEED_BALANCE_MICROS` | `100000000` | no | Demo balance in micro-units (1 unit = 1,000,000 micro-units), so the default is 100. |
 | `MOCK_BASE_URL` | `http://127.0.0.1:9000` | no | Base URL of the mock provider the seed points the demo providers at. |
@@ -66,7 +66,9 @@ Used by `make demo` (`deploy/docker-compose.demo.yml`). Its traffic is for displ
 
 ## Compose-level variables
 
-`deploy/docker-compose.yml` forwards these from your shell or from `deploy/.env` (Compose reads `.env` from the directory of the compose file, so a `.env` in the repository root is ignored): `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `ADMIN_JWT_SECRET`, `MASTER_KEY`, `SEED_API_KEY`, `UPSTREAM_HEADER_TIMEOUT_SEC`, `HEALTH_INTERVAL_SEC`, `JAEGER_UI_URL`, `DEMO_RATE` (demo overlay). The built-in defaults are for local use only. `MASTER_KEY` must be base64 of 32 bytes (`openssl rand -base64 32`) or the gateway does not start; a changed `SEED_API_KEY` replaces `sk-gw-dev-local-key` in the README examples.
+`deploy/docker-compose.yml` forwards these from your shell or from `deploy/.env` (Compose reads `.env` from the directory of the compose file, so a `.env` in the repository root is ignored): `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `ADMIN_JWT_SECRET`, `MASTER_KEY`, `SEED_API_KEY`, `UPSTREAM_HEADER_TIMEOUT_SEC`, `HEALTH_INTERVAL_SEC`, `JAEGER_UI_URL`, `DEMO_RATE` (demo overlay). The built-in defaults are for local use only. `MASTER_KEY` must be base64 of 32 bytes (`openssl rand -base64 32`) or the gateway does not start.
+
+`ADMIN_PASSWORD`, `SEED_API_KEY` and `MASTER_KEY` are applied to the database the first time the stack starts. Changing them in `deploy/.env` afterwards does not change an existing stack: the admin's password is never reset, a new seed key is added next to the old one (`sk-gw-dev-local-key` keeps working), and a new master key cannot read the provider credentials stored under the old one, so the gateway refuses to start. Set them before the first `make up`, or start over with an empty database: `make down`, then `make up` (MySQL keeps its data only while its container exists). On a stack you keep, change the password and revoke keys in the console instead. With a changed `SEED_API_KEY`, use it instead of `sk-gw-dev-local-key` in the README examples.
 
 ## Kubernetes (Helm chart)
 

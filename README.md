@@ -68,11 +68,15 @@ make up
 curl localhost:8080/v1/chat/completions \
   -H "Authorization: Bearer sk-gw-dev-local-key" -H "Content-Type: application/json" \
   -d '{"model":"chat-default","messages":[{"role":"user","content":"hi"}]}'
+# streaming: server-sent events, ending with a usage chunk and data: [DONE]
+curl -N localhost:8080/v1/chat/completions \
+  -H "Authorization: Bearer sk-gw-dev-local-key" -H "Content-Type: application/json" \
+  -d '{"model":"chat-default","stream":true,"messages":[{"role":"user","content":"hi"}]}'
 ```
 
 This starts the gateway, MySQL, Redis, a mock provider (no paid API is called), Prometheus, Jaeger and the console.
-Open the console at <http://localhost:3000> (development login `admin` / `admin123`) and traces at <http://localhost:16686>.
-To use it from an application, set `OPENAI_BASE_URL=http://localhost:8080/v1` and use a gateway key. The compose defaults are for local use only; see [docs/configuration.md](docs/configuration.md).
+Open the console at <http://localhost:3000> (development login `admin` / `admin123`) and traces at <http://localhost:16686>. Stop the stack with `make down` (this also deletes its data).
+To use it from an application, set `OPENAI_BASE_URL=http://localhost:8080/v1` and use a gateway key. The compose defaults are for local use only. To change the key, the console password or the master key, copy `.env.example` to `deploy/.env` before the first `make up`; on a stack that already ran they take effect only after `make down` (see [docs/configuration.md](docs/configuration.md#compose-level-variables)).
 
 ### Demo mode
 

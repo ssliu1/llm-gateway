@@ -1,6 +1,6 @@
 // k6 load test for the gateway. Run it against cmd/mockprovider only (never a paid API).
 //
-//   docker run --rm -i --network deploy_default -v $PWD/loadtest:/loadtest grafana/k6 run \
+//   docker run --rm -i --network llm-gateway_default -v $PWD/loadtest:/loadtest grafana/k6 run \
 //     -e BASE_URLS=http://gateway:8080 -e API_KEY=sk-gw-dev-local-key /loadtest/chat.js
 //
 // Environment variables:
