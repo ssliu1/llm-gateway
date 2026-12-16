@@ -12,6 +12,7 @@ data:
   STREAM_MAX_DURATION_SEC: {{ .Values.gateway.stream.maxDurationSeconds | quote }}
   UPSTREAM_FIRST_BYTE_TIMEOUT_SEC: {{ .Values.gateway.stream.firstByteTimeoutSeconds | quote }}
   UPSTREAM_IDLE_TIMEOUT_SEC: {{ .Values.gateway.stream.idleTimeoutSeconds | quote }}
+  CLIENT_WRITE_TIMEOUT_SEC: {{ .Values.gateway.clientWriteTimeoutSeconds | quote }}
   HTTP_MAX_CONN_AGE_SEC: {{ .Values.gateway.maxConnAgeSeconds | quote }}
   MYSQL_MAX_OPEN_CONNS: {{ .Values.gateway.mysqlMaxOpenConns | quote }}
   BALANCE_MODE: {{ .Values.gateway.balanceMode | quote }}

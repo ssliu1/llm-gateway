@@ -61,6 +61,12 @@ type Options struct {
 	// StreamIdleTimeout is the longest gap allowed between two lines of a stream after the first byte. Expiry ends
 	// the stream with an error event and counts as an upstream failure.
 	StreamIdleTimeout time.Duration
+	// ClientWriteTimeout bounds writing the response to the client: all of it must be written by arrival + the
+	// request's own limit (StreamMaxDuration for a stream, the longest non-streaming request otherwise) + this.
+	// A client that keeps the connection open but stops reading blocks every write (back-pressure); the deadline
+	// makes that write fail, so the request ends and is settled well before StaleAfter. Without it such a client
+	// could hold a request, and its balance reservation, past the reconciler threshold (issue #35). 0 = no limit.
+	ClientWriteTimeout time.Duration
 
 	// SemanticEmbedModel is the model alias used to embed questions for the semantic cache (Handler.Semantic).
 	SemanticEmbedModel string
@@ -84,6 +90,9 @@ func DefaultOptions() Options {
 		StreamMaxDuration: 5 * time.Minute,
 		FirstByteTimeout:  60 * time.Second,
 		StreamIdleTimeout: 60 * time.Second,
+		// Room to write the response (and a stream's final error event) after the request's own limit. 20 s keeps
+		// StaleAfter at 10 minutes with the other defaults.
+		ClientWriteTimeout: 20 * time.Second,
 
 		SemanticEmbedModel:   "embed-default",
 		SemanticEmbedTimeout: 2 * time.Second,
@@ -95,15 +104,40 @@ const finishTimeout = 5 * time.Second
 
 // LongestRequest is an upper bound on how long one proxied request can hold its resources (balance reservation,
 // concurrency slot, idempotency lock), wrap-up included:
-//   - a stream ends at StreamMaxDuration at the latest (its context carries that deadline);
-//   - a non-streaming request makes at most MaxRetries+1 attempts of at most NonStreamTimeout each, with at most
-//     RetryMax of backoff between them, after a semantic-cache embedding call of at most SemanticEmbedTimeout.
+//   - a stream stops reading upstream at StreamMaxDuration at the latest (its context carries that deadline);
+//   - a non-streaming request is done with upstream after longestNonStream;
+//   - writing to the client ends ClientWriteTimeout after that at the latest (writeDeadline), even if the client
+//     stops reading;
+//   - the wrap-up then has finishTimeout.
 //
 // The bound is what makes it safe to release a reservation that is older than StaleAfter: no request can still be
 // running then.
 func (o Options) LongestRequest() time.Duration {
-	nonStream := o.SemanticEmbedTimeout + time.Duration(o.MaxRetries+1)*o.NonStreamTimeout + time.Duration(o.MaxRetries)*o.RetryMax
-	return max(o.StreamMaxDuration, nonStream) + finishTimeout
+	return max(o.StreamMaxDuration, o.longestNonStream()) + o.ClientWriteTimeout + finishTimeout
+}
+
+// longestNonStream is how long a non-streaming request can spend before its response is ready: at most MaxRetries+1
+// attempts of at most NonStreamTimeout each, with at most RetryMax of backoff between them, after a semantic-cache
+// embedding call of at most SemanticEmbedTimeout.
+func (o Options) longestNonStream() time.Duration {
+	return o.SemanticEmbedTimeout + time.Duration(o.MaxRetries+1)*o.NonStreamTimeout + time.Duration(o.MaxRetries)*o.RetryMax
+}
+
+// writeDeadline is the time by which the whole response must have been written to the client, or zero for none.
+// It is counted from arrival, like StreamMaxDuration, so it is one fixed point in time for every write of the
+// request (error answers, cache hits and replays included).
+func (o Options) writeDeadline(start time.Time, isStream bool) time.Time {
+	if o.ClientWriteTimeout <= 0 {
+		return time.Time{}
+	}
+	limit := o.longestNonStream()
+	if isStream {
+		if o.StreamMaxDuration <= 0 {
+			return time.Time{}
+		}
+		limit = o.StreamMaxDuration
+	}
+	return start.Add(limit + o.ClientWriteTimeout)
 }
 
 // StaleAfter is the age after which a request's leftovers may be treated as abandoned (its instance crashed): the
@@ -265,6 +299,15 @@ func (h *Handler) serve(ep endpoint, w http.ResponseWriter, r *http.Request) {
 		var cancel context.CancelFunc
 		c.ctx, cancel = context.WithDeadline(c.ctx, st.start.Add(h.Opt.StreamMaxDuration))
 		defer cancel()
+	}
+	// The context deadline only stops the upstream side. A client that keeps the connection open but stops reading
+	// would block the writes to it without limit (the server has no WriteTimeout, because streams are long), and
+	// with them the wrap-up that settles the reservation (issue #35). A write deadline on the connection makes such a
+	// write fail instead. net/http clears it when the request ends, so a reused keep-alive connection is not affected.
+	if dl := h.Opt.writeDeadline(st.start, c.isStream); !dl.IsZero() {
+		if err := http.NewResponseController(w).SetWriteDeadline(dl); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			st.log.Warn("setting the client write deadline failed", "err", err)
+		}
 	}
 	if !c.checkIdempotency() || !c.checkRateLimit() || !c.acquireConcurrencySlot() || !c.checkBudget() {
 		return

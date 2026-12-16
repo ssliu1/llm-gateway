@@ -32,6 +32,9 @@ type Faults struct {
 	// Hang, the response headers arrive, so only a first-byte timeout (not the header timeout) can detect it. The
 	// health probe (GET /v1/models) keeps answering, as a provider that stalls on generation often does.
 	StallAfterHeaders bool `json:"stall_after_headers"`
+	// OutputTokens: >0 makes every chat reply this many tokens long (the word list repeated), whatever max_tokens
+	// says. For tests that need a response larger than the socket buffers, such as a client that stops reading.
+	OutputTokens int `json:"output_tokens"`
 }
 
 // Server is the mock provider.
@@ -183,6 +186,9 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	if req.MaxTokens > 0 && req.MaxTokens < n {
 		n = req.MaxTokens
 	}
+	if f.OutputTokens > 0 {
+		n = f.OutputTokens
+	}
 
 	if !sleepCtx(r, time.Duration(f.FirstTokenDelayMs)*time.Millisecond) {
 		return
@@ -206,7 +212,7 @@ func (s *Server) nonStream(w http.ResponseWriter, r *http.Request, f Faults, id,
 		"id": id, "object": "chat.completion", "created": time.Now().Unix(), "model": model,
 		"choices": []any{map[string]any{
 			"index":         0,
-			"message":       map[string]any{"role": "assistant", "content": strings.Join(words[:n], " ")},
+			"message":       map[string]any{"role": "assistant", "content": replyText(n)},
 			"finish_reason": "stop",
 		}},
 		"usage": map[string]any{"prompt_tokens": prompt, "completion_tokens": n, "total_tokens": prompt + n},
@@ -244,7 +250,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, f Faults, id str
 		if !sleepCtx(r, gap) {
 			return
 		}
-		text := words[i]
+		text := words[i%len(words)]
 		if i > 0 {
 			text = " " + text
 		}
@@ -260,6 +266,18 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, f Faults, id str
 	}
 	fmt.Fprint(w, "data: [DONE]\n\n")
 	fl.Flush()
+}
+
+// replyText is the reply of n tokens: the word list, repeated when n is longer than it.
+func replyText(n int) string {
+	var b strings.Builder
+	for i := 0; i < n; i++ {
+		if i > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(words[i%len(words)])
+	}
+	return b.String()
 }
 
 // sleepCtx sleeps for d, but returns false immediately if the client disconnects (ctx cancelled).

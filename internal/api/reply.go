@@ -68,7 +68,11 @@ func (h *Handler) replyNonStream(w http.ResponseWriter, st *reqState, up *upstre
 	st.ttft = time.Since(st.start)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	w.Write(up.body)
+	if _, err := w.Write(up.body); err != nil {
+		// The client left or stopped reading until the write deadline. The provider's work is still charged, and the
+		// idempotency record below lets a retry with the same key get this answer without a second charge.
+		st.status = 499
+	}
 	if st.cacheKey != "" {
 		st.cacheBody = up.body
 	}
