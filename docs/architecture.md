@@ -31,7 +31,7 @@ flowchart TD
     D -->|rejected| E1[429 + Retry-After]
     D --> F[Concurrency slot]
     F --> G[Daily / monthly budget]
-    G --> H{Cache hit?}
+    G --> H{Cache hit? exact, then semantic if on}
     H -->|yes| R2[Return cached response, no charge]
     H -->|no| I[Order routes: priority, then weight]
     I --> J[Reserve balance: Redis copy, then ledger row]
@@ -90,6 +90,8 @@ What this covers and what it does not:
 **Protocol conversion.** Clients always speak the OpenAI format. For Anthropic providers the gateway converts the request (system prompt extraction, message merging, tool calls) and converts the response and the streaming event sequence back. Conversion is tested against hand-written sample files in `internal/providers/testdata`.
 
 **Cache.** Embeddings and non-streaming chat requests with `temperature: 0` are cached in Redis by a hash of organization, model alias and the normalized request body. The cache is checked before the balance is reserved, so a hit costs nothing and needs no database write.
+
+**Semantic cache (off by default).** When `SEMANTIC_CACHE_THRESHOLD` is set, a cacheable chat request that misses the exact cache gets a second chance: its last user message is embedded (model alias `SEMANTIC_CACHE_EMBED_MODEL`, called through the normal routing with a 2 s limit) and compared with earlier questions in its bucket. The bucket is the hash of the request without that message's text, so only requests with the same organization, model, system prompt, earlier turns and parameters are compared. A bucket is a Redis list of the newest 200 entries, each a binary float32 vector plus the exact-cache key of its answer; the lookup scans them and takes the most similar one if it reaches the threshold. A hit is answered from the exact cache (`X-Cache: SEMANTIC-HIT`, `X-Cache-Similarity`), is free like an exact hit, and is also stored under the new question's exact key. A miss stores its vector after the response is cached. Any failure is a miss. The threshold must be measured for the embedding model in use (`cmd/semeval`, `loadtest/results.md` section 15).
 
 **Streaming.** SSE is forwarded chunk by chunk with flushing. The gateway asks upstream to include token usage in the last chunk, records time to first token, and detects client disconnects to cancel the upstream call.
 

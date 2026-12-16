@@ -117,6 +117,19 @@ Short records of choices that shaped the design. Each one was made while buildin
 **Decision.** Look up the cache first; a hit returns without touching balance, budget settlement or the database.
 **Trade-off.** An organization with zero balance can still read responses that are already cached, which costs the operator nothing.
 
+## Semantic cache: an opt-in layer over the exact cache
+
+**Problem.** The exact cache only hits on byte-equivalent requests, but users often repeat a question in other words. Serving the earlier answer saves the upstream call; serving it to a question that only looks similar returns a wrong answer, silently. Until v0.8 this was rejected for that reason.
+**Decision.** Add it, off by default (`SEMANTIC_CACHE_THRESHOLD` unset), and only for the requests the exact cache already accepts as deterministic: non-streaming chat with `temperature: 0`. The exact cache is checked first; only on an exact miss is the last user message embedded (through the gateway's own routing, bounded by a 2 s timeout) and compared, by cosine similarity, with earlier questions in the same bucket. A bucket is everything in the request except that message's text: organization, model alias, system prompt, earlier turns, parameters. So a question is never answered from another tenant, another system prompt or another conversation. A bucket entry is only a vector and the exact-cache key of the answer; the answer itself exists once, in the exact cache, and a semantic hit is also stored under the new question's exact key, so the same wording asked again is an exact hit without an embedding call. Every failure (embedding error or timeout, Redis error, expired answer) is a miss.
+**Trade-off.** Each cacheable miss costs an embedding call, paid by the operator and not charged to the organization. Lookups scan the newest 200 entries of the bucket instead of using a vector index, which keeps the stack on plain Redis; with binary entries that scan is about 41 µs (next entry). The threshold decides everything and depends on the embedding model: with the mock lexical embedding no threshold reaches 0 false hits on the eval set ("Celsius to Fahrenheit" and "Fahrenheit to Celsius" are identical to a bag of words), and the recommended 0.90 still matches questions that differ only in a number (`loadtest/results.md` section 15). Turn it on only after measuring the real embedding model with `cmd/semeval`, and only for traffic where a wrong cached answer is acceptable.
+**Rejected.** Comparing whole requests (system prompt included) by embedding would let a different system prompt match. Storing the answer in the semantic entry would keep two copies with two lifetimes.
+
+## Semantic cache entries are binary
+
+**Found** while measuring the cost of a miss: with the first version, a lookup that missed added about 6 ms at the median at 500 requests/s. A full bucket was 200 JSON entries of 256 numbers; decoding them took 3.5 ms of CPU and 1 MB of allocations per lookup (`BenchmarkSemanticScan`).
+**Decision.** Store each entry as raw bytes (key length, key, little-endian float32 values) and compute the similarity straight from them: 41 µs and no allocations per lookup; the added median latency fell to about 0.4 ms. Entries that do not decode or have another vector length (another embedding model) are skipped.
+**Trade-off.** Entries are no longer readable with `redis-cli`, and old JSON entries are ignored after the upgrade (no release shipped them).
+
 ## Recompute the hourly rollup instead of accumulating
 
 **Problem.** Usage events are written asynchronously, so late events can land in hours that were already counted; accumulating needs a watermark and breaks when a job runs twice.

@@ -65,6 +65,10 @@ type setup struct {
 	balanceMode string
 	balance     int64 // initial org balance in micro-units
 	dailyBudget int64
+	// semantic > 0 turns the semantic cache on with this threshold (needs billing, which turns the cache on).
+	// Questions are embedded by the alias embed-lexical, routed to provider semanticProvider (1-based, default 1).
+	semantic         float64
+	semanticProvider int
 }
 
 func newEnv(t *testing.T, s setup) (*env, func(path, body string, hdr map[string]string) *http.Response) {
@@ -124,6 +128,14 @@ func newEnv(t *testing.T, s setup) (*env, func(path, body string, hdr map[string
 			}
 		}
 	}
+	if s.semantic > 0 {
+		if s.semanticProvider == 0 {
+			s.semanticProvider = 1
+		}
+		d.Exec("INSERT INTO models (alias) VALUES ('embed-lexical')")
+		d.Exec(`INSERT INTO model_routes (model_id, provider_id, upstream_model, priority)
+			SELECT id, ?, 'mock-embed-lexical', 0 FROM models WHERE alias = 'embed-lexical'`, s.semanticProvider)
+	}
 	snap, err := config.Load(context.Background(), d)
 	if err != nil {
 		t.Fatal(err)
@@ -135,6 +147,7 @@ func newEnv(t *testing.T, s setup) (*env, func(path, body string, hdr map[string
 
 	opt := api.DefaultOptions()
 	opt.RetryBase, opt.RetryMax = time.Millisecond, 5*time.Millisecond
+	opt.SemanticEmbedModel = "embed-lexical"
 	h := &api.Handler{
 		Cfg: config.NewHolder(snap), Limiter: ratelimit.New(rdb), Usage: uw, Live: livefeed.New(100),
 		Metrics: observability.NewMetrics(), Breakers: resilience.NewRegistry(resilience.DefaultBreakerConfig()),
@@ -153,6 +166,9 @@ func newEnv(t *testing.T, s setup) (*env, func(path, body string, hdr map[string
 	}
 	if s.billing {
 		h.Billing, h.Budget, h.Cache = e.bill, budget.New(rdb), cache.New(rdb, time.Minute)
+		if s.semantic > 0 {
+			h.Semantic = cache.NewSemantic(rdb, time.Minute, s.semantic)
+		}
 	}
 	e.h = h
 	e.rdb = rdb

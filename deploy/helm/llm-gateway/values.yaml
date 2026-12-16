@@ -37,6 +37,11 @@ gateway:
   # (every reservation updates the accounts row). When upgrading from chart 0.7 (gateway v0.7), roll out "mysql"
   # first and switch to "redis" only after no 0.7 pod is left: 0.7 pods change balances without telling the copy.
   balanceMode: redis
+  # Semantic cache, off while threshold is empty. Measure the threshold for the embedding model first
+  # (go run ./cmd/semeval -embed-url ...); see docs/configuration.md.
+  semanticCache:
+    threshold: ""
+    embedModel: embed-default
   seed:
     enabled: true # development data: demo org, key and mock providers (local clusters only)
     rpm: 600

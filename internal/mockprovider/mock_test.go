@@ -76,3 +76,22 @@ func TestFaults(t *testing.T) {
 		t.Fatalf("request count should be 3, got %d", m.Requests())
 	}
 }
+
+func TestLexicalEmbedding(t *testing.T) {
+	cos := func(a, b []float64) float64 {
+		var s float64
+		for i := range a {
+			s += a[i] * b[i]
+		}
+		return s
+	}
+	same := cos(LexicalEmbedding("How do I reset my password?"), LexicalEmbedding("how do i reset my password"))
+	near := cos(LexicalEmbedding("How do I reset my password?"), LexicalEmbedding("How can I reset my password?"))
+	far := cos(LexicalEmbedding("How do I reset my password?"), LexicalEmbedding("What is the capital of France?"))
+	if same < 0.999 || near <= far || near < 0.5 || far > 0.5 {
+		t.Fatalf("same=%.3f near=%.3f far=%.3f", same, near, far)
+	}
+	if v := LexicalEmbedding("  ?! "); len(v) != LexicalDims {
+		t.Fatalf("empty text should give a zero vector of %d dims, got %d", LexicalDims, len(v))
+	}
+}
