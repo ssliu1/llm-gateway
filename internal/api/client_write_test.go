@@ -84,19 +84,24 @@ func assertSettled(t *testing.T, e *env) {
 // StreamMaxDuration + ClientWriteTimeout, the request ends (499) and is settled.
 func TestStreamClientThatStopsReadingIsEndedAndSettled(t *testing.T) {
 	e, _ := newEnv(t, setup{billing: true, balance: 50_000_000, opt: func(o *api.Options) {
-		o.StreamMaxDuration = time.Second
+		o.StreamMaxDuration = 3 * time.Second
 		o.ClientWriteTimeout = time.Second
 	}})
-	// About 30 MB of chunks: far more than the socket buffers between the gateway and the client hold.
-	e.mocks[0].SetFaults(mockprovider.Faults{OutputTokens: 200_000})
+	// About 64 MB in 16 KB chunks: far more than the socket buffers between the gateway and the client hold, and big
+	// chunks fill them within the first second even under the race detector on a slow CI runner. (With 200-byte
+	// chunks a CI run did not fill them before StreamMaxDuration, so the stream ended at its own limit (504) without
+	// ever blocking on a write, and the test did not exercise the write deadline.)
+	e.mocks[0].SetFaults(mockprovider.Faults{OutputTokens: 4000, StreamChunkPad: 16 << 10})
 	t0 := time.Now()
 	stopReadingClient(t, e.gw.URL, streamBody)
-	status := waitForUsage(t, e, 10*time.Second)
-	if took := time.Since(t0); took > 6*time.Second {
-		t.Fatalf("request ended after %v, limit 1s + 1s", took)
+	status := waitForUsage(t, e, 15*time.Second)
+	if took := time.Since(t0); took > 10*time.Second {
+		t.Fatalf("request ended after %v, limit 3s + 1s", took)
 	}
+	// 499, not 504: the relay was blocked writing to the client when the stream's own limit passed, and only the
+	// write deadline ended it.
 	if status != 499 {
-		t.Fatalf("usage status %d, want 499 (client did not take the response)", status)
+		t.Fatalf("usage status %d, want 499 (the write to the client should have blocked and timed out)", status)
 	}
 	assertSettled(t, e)
 }

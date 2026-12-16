@@ -35,6 +35,9 @@ type Faults struct {
 	// OutputTokens: >0 makes every chat reply this many tokens long (the word list repeated), whatever max_tokens
 	// says. For tests that need a response larger than the socket buffers, such as a client that stops reading.
 	OutputTokens int `json:"output_tokens"`
+	// StreamChunkPad: >0 adds a field of this many bytes ("x_pad", ignored by clients) to every streamed chunk, so a
+	// stream fills the socket buffers after a few chunks even when the machine is slow (race detector, CI).
+	StreamChunkPad int `json:"stream_chunk_pad"`
 }
 
 // Server is the mock provider.
@@ -230,11 +233,16 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, f Faults, id str
 		fmt.Fprintf(w, "data: %s\n\n", b)
 		fl.Flush()
 	}
+	pad := strings.Repeat("x", max(f.StreamChunkPad, 0))
 	chunk := func(delta map[string]any, finish any) map[string]any {
-		return map[string]any{
+		c := map[string]any{
 			"id": id, "object": "chat.completion.chunk", "created": time.Now().Unix(), "model": req.Model,
 			"choices": []any{map[string]any{"index": 0, "delta": delta, "finish_reason": finish}},
 		}
+		if pad != "" {
+			c["x_pad"] = pad
+		}
+		return c
 	}
 
 	send(chunk(map[string]any{"role": "assistant", "content": ""}, nil))
