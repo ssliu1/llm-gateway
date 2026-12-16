@@ -11,6 +11,7 @@ data:
   UPSTREAM_HEADER_TIMEOUT_SEC: {{ .Values.gateway.upstreamHeaderTimeoutSec | quote }}
   HTTP_MAX_CONN_AGE_SEC: {{ .Values.gateway.maxConnAgeSeconds | quote }}
   MYSQL_MAX_OPEN_CONNS: {{ .Values.gateway.mysqlMaxOpenConns | quote }}
+  BALANCE_MODE: {{ .Values.gateway.balanceMode | quote }}
   HEALTH_INTERVAL_SEC: {{ .Values.gateway.healthIntervalSec | quote }}
   SHUTDOWN_DRAIN_DELAY_SEC: {{ .Values.gateway.shutdown.drainDelaySeconds | quote }}
   SHUTDOWN_TIMEOUT_SEC: {{ .Values.gateway.shutdown.timeoutSeconds | quote }}

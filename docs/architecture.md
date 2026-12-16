@@ -1,6 +1,6 @@
 # Architecture
 
-The gateway is a single Go binary (`cmd/gateway`). Instances are stateless: shared state lives in MySQL (configuration, money, usage) and Redis (counters, cache, idempotency, change notifications), so you can run as many instances as you need behind a load balancer. The admin API and the console use the same process and database.
+The gateway is a single Go binary (`cmd/gateway`). Instances are stateless: shared state lives in MySQL (configuration, money, usage) and Redis (counters, balance copies for reservations, cache, idempotency, change notifications), so you can run as many instances as you need behind a load balancer. The admin API and the console use the same process and database.
 
 ```mermaid
 flowchart LR
@@ -34,7 +34,7 @@ flowchart TD
     G --> H{Cache hit?}
     H -->|yes| R2[Return cached response, no charge]
     H -->|no| I[Order routes: priority, then weight]
-    I --> J[Freeze balance]
+    I --> J[Reserve balance: Redis copy, then ledger row]
     J -->|insufficient| E2[402]
     J --> K[Call upstream: breaker, retry, failover]
     K --> L[Stream or return the response]
@@ -50,11 +50,32 @@ Every step that must be undone (limiter tokens, concurrency slot, balance reserv
 
 **Concurrency limit.** Streams can last minutes, so requests per minute cannot bound how many are in flight. Each key has a Redis sorted set of active request ids scored by expiry time. A Lua script drops expired entries and admits a request only if the set is below the limit. A crashed instance's slots expire by themselves.
 
-**Balance reservation and settlement.** Money is stored as integer micro-units. Before calling upstream, the worst-case cost over the candidate routes is reserved with one conditional `UPDATE ... WHERE balance_micros >= ?`; the check and the deduction are a single atomic statement and a `CHECK` constraint backs it up. After the call the real cost (rounded up, capped at the reservation) is charged and the rest is returned. Every step is a row in `balance_txns` with `UNIQUE(request_id, type)`, so a retried settlement cannot double charge, and a reconciler releases reservations that were never settled (for example after a crash). Billing fails closed: if the reservation cannot be made, the request is refused.
+**Balance reservation and settlement.** Money is stored as integer micro-units, and the MySQL ledger `balance_txns` is the record: every reservation, settlement and release is a row with `UNIQUE(request_id, type)`. Before calling upstream, the worst-case cost over the candidate routes is reserved; after the call the real cost (rounded up, capped at the reservation) is charged and the rest is returned. A reconciler releases reservations that were never settled (for example after a crash). Billing fails closed: if the reservation cannot be recorded, the request is refused.
+
+Since v0.8 the request path does not update the `accounts` row, which made all requests of one organization queue on one row lock:
+
+```mermaid
+sequenceDiagram
+    participant G as Gateway
+    participant R as Redis (balance copy)
+    participant M as MySQL
+    G->>R: Lua: avail >= amount? deduct (returns the copy's epoch)
+    G->>M: INSERT freeze row ... WHERE accounts.epoch = copy's epoch (shared lock)
+    Note over G,M: 0 rows: the copy is stale -> drop it, load a new one, retry
+    G->>G: call upstream
+    G->>M: settle: lock freeze row, INSERT settle row (applied = 0), read epoch
+    G->>R: Lua: give back reservation - cost, only to the copy of that epoch
+    Note over M: folder, every second: add applied = 0 rows to accounts
+```
+
+- **Loading a copy** locks the accounts row exclusively, folds pending ledger rows (so the balance is top-ups − charges − open reservations), increases `accounts.epoch` and stores `{avail, epoch, loaded}` in Redis for 10 minutes. One instance loads at a time (a Redis lock).
+- **The epoch is the fence.** A freeze row is only written while the epoch is the copy's, and anything that changes money without going through the copy (loading, a MySQL reservation) increases it. Money returned is credited only to the copy that was current when the return was committed. So a copy can be lower than the truth (after a crash between the two steps, a failed credit, a lost Redis), but never higher: no overspending. A copy older than 5 s that would refuse a request is loaded again first.
+- **Redis unavailable.** The reservation falls back to MySQL: fold, conditional `UPDATE ... WHERE balance_micros >= ?` (a `CHECK` constraint backs it up), epoch + 1. `BALANCE_MODE=mysql` uses only this path. See [decisions](decisions.md#when-redis-is-unavailable-reserve-in-mysql).
+- **Recovery.** Lost Redis data is reloaded from MySQL on the next reservation. Reservations of a crashed instance are in the ledger and released by the reconciler. `billing.Service.Check` audits an organization against its whole ledger (`loadtest/k8s/balance.sh` does the same in SQL).
 
 **Circuit breaker, retry and failover.** Each provider has an in-process breaker (closed, open, half-open) that opens at a 50% failure ratio over a sliding window, or after consecutive failed active health probes (a hanging provider produces no failed calls, only probes see it). Failed attempts are retried with jittered backoff and moved to the next provider in the route order. This only happens before the first response byte: streams wait for one byte before the attempt counts as successful, and after that an upstream error ends the stream instead of being retried, because the client has already received output. A non-streaming attempt that runs past its 120 s limit counts as a provider failure; a client that disconnects only frees the half-open trial slot; a failed health probe during half-open reopens the breaker.
 
-**Idempotency.** With an `Idempotency-Key`, the first request takes a Redis lock (`SET NX`) keyed by API key and a fingerprint of the body. A repeat gets the stored response (marked `Idempotent-Replayed`), a repeat while the first is running gets `409`, and the same key with a different body gets `422`. Because Redis can fail, there is a second check in MySQL: an idempotent request reserves balance under an id derived from the API key and the `Idempotency-Key`, so a repeat collides with `UNIQUE(request_id, type)` in the ledger and gets `409` before any upstream call. Attempts are numbered by how many earlier attempts failed without a charge, so a failed attempt can still be retried.
+**Idempotency.** With an `Idempotency-Key`, the first request takes a Redis lock (`SET NX`) keyed by API key and a fingerprint of the body. A repeat gets the stored response (marked `Idempotent-Replayed`), a repeat while the first is running gets `409`, and the same key with a different body gets `422`. Because Redis can fail, there is a second check in MySQL: an idempotent request reserves balance under an id derived from the API key and the `Idempotency-Key`, so a repeat collides with `UNIQUE(request_id, type)` in the ledger and gets `409` before any upstream call (with Redis reservations, its Redis deduction is given back). Attempts are numbered by how many earlier attempts failed without a charge, so a failed attempt can still be retried.
 
 What this covers and what it does not:
 
@@ -120,7 +141,7 @@ flowchart LR
 - **Autoscaling.** Prometheus discovers gateway pods through the Kubernetes API and labels each series with its pod. The Prometheus Adapter serves `gw_requests_per_second` (the 30 s rate of `gw_api_requests_total`) per pod, and the HPA keeps the average at 50 requests/s per pod, between 3 and 10 replicas. Scale-up has no stabilization window; scale-down waits 5 minutes and removes one pod per minute. A Service balances connections, not requests, so the gateway asks clients to reconnect once a keep-alive connection is 30 s old (`HTTP_MAX_CONN_AGE_SEC`); otherwise new pods get no traffic from clients that already have connections.
 - **Database connections.** Each pod's MySQL pool is 20 connections and MySQL allows 300, so the maximum of 10 replicas plus one surge pod fits. The hourly rollup, which every pod runs, reads `usage_events` in READ COMMITTED so it does not lock rows the usage writers insert into.
 - **Disruptions.** A PodDisruptionBudget allows at most one gateway pod to be evicted at a time.
-- **State.** MySQL is a single-replica StatefulSet with a volume; Redis has no persistence (counters, cache and idempotency records only). Neither is highly available in this chart.
+- **State.** MySQL is a single-replica StatefulSet with a volume; Redis has no persistence (counters, balance copies, cache and idempotency records, all of which can be rebuilt or lost safely). Neither is highly available in this chart.
 
 ## Data model
 
@@ -131,8 +152,8 @@ flowchart LR
 | `providers` | Upstream providers: kind, base URL, encrypted credential, enabled flag. |
 | `models`, `model_routes` | Model aliases and their routes (provider, upstream model, priority, weight). |
 | `prices` | Price per million input/output tokens for a provider and upstream model; the newest row wins. |
-| `accounts` | Balance and reserved amount per organization. |
-| `balance_txns` | Append-only ledger: `topup`, `freeze`, `settle`, `release`; unique per request and type. |
+| `accounts` | Balance and reserved amount per organization, up to about a second behind the ledger; `epoch` numbers the Redis copies of the balance. |
+| `balance_txns` | Append-only ledger: `topup`, `freeze`, `settle`, `release`; unique per request and type; `applied` says whether the row is already in `accounts`. |
 | `usage_events` | One row per request (tokens, cost, latency, status); primary key is the request id; kept 90 days. |
 | `usage_hourly` | Hourly rollup per key, model and provider, recomputed idempotently; kept indefinitely. |
 | `config_version` | Counter that triggers snapshot reloads. |

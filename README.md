@@ -18,7 +18,7 @@ Teams that call several model providers end up with scattered keys, no shared li
 - OpenAI-compatible chat completions (streaming and non-streaming), embeddings and rerank; OpenAI to Anthropic protocol conversion.
 - Multi-tenant organizations, projects and API keys with hashed keys, model allow-lists and hot-reloaded configuration.
 - Distributed rate limits (requests and tokens per minute), concurrency limits and daily or monthly budgets, correct across instances (Redis + Lua).
-- Prepaid balances with reservation and settlement that never overspend under concurrency; idempotency keys, response cache, SSE streaming.
+- Prepaid balances: reservations checked in Redis (Lua) and recorded in a MySQL ledger, never overspent under concurrency and recoverable after a crash; idempotency keys, response cache, SSE streaming.
 - Weighted, priority-based routing with circuit breakers, active health checks, retries and failover before the first byte.
 - React admin console (dark and light): dashboard, tenants and keys, providers and routing, usage with CSV export, audit log, plus live traffic, topology, chaos panel and playground (see below).
 - Provider credentials encrypted at rest; Prometheus metrics, OpenTelemetry traces and structured logs.
@@ -56,7 +56,7 @@ flowchart LR
     GW --> P3[Anthropic]
 ```
 
-Instances are stateless; limits, cache and idempotency live in Redis, configuration, money and usage in MySQL. See [docs/architecture.md](docs/architecture.md) for the request lifecycle and each mechanism.
+Instances are stateless; limits, balance copies, cache and idempotency live in Redis, configuration, the money ledger and usage in MySQL. See [docs/architecture.md](docs/architecture.md) for the request lifecycle and each mechanism.
 
 ## Quick start
 
@@ -102,7 +102,8 @@ Measured with k6 against the mock provider on one laptop (Apple M4, everything i
 | Scenario | Result |
 | --- | --- |
 | Gateway overhead at 500 req/s | median +1.4 to +1.5 ms over a direct call |
-| Throughput, load spread over 10 organizations | about 2000 req/s per gateway |
+| Throughput, one organization | 2,952 req/s at a 3000 target with Redis reservations (613 before); about 3,900-4,000 at most |
+| Throughput, load spread over 10 organizations (v0.7) | about 2000 req/s per gateway |
 | Rate limit, 3 instances, 300/min key | 301-302 of 1000 burst requests allowed |
 | 200 concurrent requests, balance for 25 | exactly 25 succeed, balance never negative |
 | Primary provider down (503) | 18,001 of 18,001 requests succeeded |
