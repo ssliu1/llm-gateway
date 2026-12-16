@@ -62,6 +62,24 @@ Short records of choices that shaped the design. Each one was made while buildin
 **Decision.** Add `gw_api_requests_total` without labels, incremented at the start of every proxied API request (rejected ones included: they are load too). A counter without labels is exported as 0 from process start.
 **Trade-off.** One more counter per request (an atomic add). Rejected requests count as load, so a flood of bad keys also scales the gateway out, which is the intended behaviour under attack within `maxReplicas`.
 
+## Keep-alive connections get a maximum age
+
+**Found** in the first HPA run on kind: the HPA added three pods 26 s into a 300 requests/s test, and those pods received nothing for about 3.5 minutes while the old ones carried 102–109 requests/s each. A Kubernetes Service balances connections, and the client kept its keep-alive connections to the old pods. The HPA's average per pod looked fine, so nothing else would have shown it.
+**Decision.** `HTTP_MAX_CONN_AGE_SEC` (chart: 30 s): a response on a connection older than that carries `Connection: close`, the client reconnects, and kube-proxy places the new connection on any pod. The response itself is served normally, streams included (`internal/connage`).
+**Trade-off.** One reconnect per client connection every 30 s. Load spreads to new pods within about a minute instead of never; with a smaller age it would spread faster but cost more handshakes. An L7 load balancer that balances requests would make this unnecessary.
+
+## Size MySQL connections for the maximum replica count
+
+**Found** in the second HPA run: 7 gateway pods with a fixed pool of 50 each exceeded MySQL's default `max_connections` of 151. Balance reservations failed with `Error 1040` and the requests got `503`; a few reservations succeeded but could not be settled and waited 10 minutes for the reconciler.
+**Decision.** The pool size is configurable (`MYSQL_MAX_OPEN_CONNS`, default 50 as before); the chart uses 20 per pod and raises `max_connections` to 300, so (`maxReplicas` + 1 surge pod) × 20 = 220 fits.
+**Trade-off.** A smaller pool per pod caps how many requests one pod can have in a database call at the same time; with 2 short transactions per request and 50 requests/s per pod, 20 was enough in the experiment (0 errors). Raising `maxReplicas` means revisiting both numbers.
+
+## Hourly rollup in READ COMMITTED
+
+**Found** in the second HPA run: `failed to write usage events ... Deadlock found` on several pods at the same second every minute, when each pod's hourly rollup ran. `SHOW ENGINE INNODB STATUS` showed the rollup's `INSERT ... SELECT` holding shared locks on about 146,000 `usage_events` rows (REPEATABLE READ locks what an `INSERT ... SELECT` reads), and a batch insert waiting for an insert-intention lock. Request ids are random, so inserts land everywhere in the primary key. The losing batch was dropped; billing was unaffected (the ledger is separate), but usage history lost rows. A test with random ids and existing history reproduced it: 1,304 of 2,400 events stored.
+**Decision.** The rollup runs in a READ COMMITTED transaction, where the `SELECT` is a consistent read without row locks; events committed after its snapshot are counted by the next run a minute later. The usage writer also retries a batch on deadlock or lock wait timeout (`INSERT IGNORE` makes a repeat harmless).
+**Trade-off.** None found for correctness, because the rollup recomputes and overwrites. Every pod still runs the same rollup every minute; electing one instance would save work but is not needed for correctness.
+
 ## Weighted random permutation for routing
 
 **Problem.** Picking one provider by weight does not say where a retry should go.

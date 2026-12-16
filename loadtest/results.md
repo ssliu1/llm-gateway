@@ -19,6 +19,9 @@ Derived values (differences, ratios) are marked as derived and show how they wer
 | Redis stopped | 17,846 of 17,846 succeeded; median 1.8 ms to 85-94 ms | Fail-open, but slower |
 | Config hot reload | 12,001 of 12,001 succeeded; 0 old-route responses after the call | Instant for practical purposes |
 | Cache | 98.95% hits; median 0.65 ms vs 203.64 ms uncached | Hits skip the upstream call and all database writes |
+| Kubernetes rolling update, streams in flight | 0 of 2,702 streams cut with graceful shutdown; 80 and 84 cut per run without | Graceful shutdown removes the interruptions (section 11, kind) |
+| Kubernetes HPA scale-out, 300 req/s | 3 → 7 replicas, all ready 37 s after the load started; rate-limited key allowed 3,599 vs 3,600 expected | Found and fixed three multi-replica problems on the way (section 12, kind) |
+| Kubernetes pod deleted under load | graceful: 0 of 6,601 failed; forced: 42 of 6,602 failed | Ledger conserved in both; forced leftovers released by the reconciler (section 13, kind) |
 
 Details, commands and caveats follow.
 
@@ -197,9 +200,113 @@ Three gateways, 100 requests/s for 20 s. The mock provider had a simulated 200 m
 
 For the identical-body run, `gw_cache_hits_total` summed over the three instances was 1,980 of 2,001 requests (98.95%, derived from 3 × 660 hits). The 21 misses happened before the first response had been cached, which also explains the p99 of about one upstream delay.
 
+## Kubernetes experiments (kind)
+
+Sections 11–13 ran on a **local kind cluster**, not on Docker Compose and not on any cloud.
+
+| Item | Value |
+| --- | --- |
+| Date | 2026-12-16 (UTC) |
+| Machine | Apple M4, 10 cores, 24 GB RAM, macOS (Darwin 27.0.0); Docker Desktop 29.10.1, VM with 10 CPUs and 7.75 GiB RAM |
+| Cluster | kind v0.33.0, one node (Kubernetes v1.37.0, containerd 2.3.4); everything below, k6 included, runs on that one node |
+| Deployment | `make k8s-up`: chart `deploy/helm/llm-gateway` 0.7.0 with `deploy/kind/values.yaml`, Prometheus Adapter chart 5.4.4 (adapter v0.12.0) |
+| Load generator | k6 v2.4.0 in a pod in the cluster (`loadtest/k8s/run-k6.sh`), so requests go through the `gateway` Service and kube-proxy like any in-cluster client |
+| Upstream | `cmd/mockprovider` only. No paid API was called |
+| Gateway code | section 11: `8a12ea4`; section 12 run 1: `8a12ea4`, run 2: `49cf702`, run 3 and section 13: `a27536b` |
+
+The scripts are in [`k8s/`](k8s/) (`rollout.sh`, `hpa.sh`, `podkill.sh`, `balance.sh`, helpers in `lib.sh`); their raw output goes to `loadtest/k8s/out/` (not committed). The caveats at the top of this file apply even more here: one node shares its CPUs between gateways, MySQL, Redis, Prometheus and k6.
+
+## 11. Rolling update with streams in flight
+
+```bash
+source loadtest/k8s/lib.sh; fault '{"tokens_per_sec":1}'     # 16 tokens = a 16 s stream
+loadtest/k8s/rollout.sh rollout-on 5 180s 16 30                # 5 new streams/s for 180 s; kubectl rollout restart at 30 s
+# graceful shutdown off:
+helm upgrade llm-gateway deploy/helm/llm-gateway -n llm-gateway -f deploy/kind/values.yaml \
+  --set gateway.shutdown.preStopSeconds=0,gateway.shutdown.drainDelaySeconds=0,gateway.shutdown.timeoutSeconds=0
+```
+
+Three gateway pods, rolling update `maxSurge 1 / maxUnavailable 0`, so all three pods are replaced while about 80 streams are open. "On" is the chart default (preStop 5 s, drain 5 s, timeout 60 s, `terminationGracePeriodSeconds` 80). "Off" sets all three to 0 (`terminationGracePeriodSeconds` 10; the process exits at SIGTERM).
+
+| Run | Graceful shutdown | Streams | Complete | Cut mid-stream | New requests failed |
+| --- | --- | --- | --- | --- | --- |
+| 1 | on | 900 | 900 | 0 | 0 |
+| 2 | on | 901 | 901 | 0 | 0 |
+| 3 | on | 901 | 901 | 0 | 0 |
+| 1 | off | 900 | 817 | 80 | 3 (1 connection refused, 2 dial timeouts) |
+| 2 | off | 901 | 815 | 84 | 2 (dial timeouts) |
+
+- "Cut mid-stream" is k6 reporting `unexpected EOF` on the body. In run 1 "off" the first version of the script counted these as failed requests; the log lines tell them apart (80 `unexpected EOF`, 3 dial errors). The gateways' own logs agree: the three old pods reported 32 + 23 + 25 = 80 (run 1) and 28 + 28 + 28 = 84 (run 2) requests cut off.
+- With graceful shutdown the old pods had 17, 26, 22 (run 2) and 14, 25, 21 (run 3) requests in flight at SIGTERM. In run 2 they logged "all requests finished" 12.4 s, 16.1 s and 16.1 s after SIGTERM (derived from the log timestamps); no pod reached the 60 s timeout.
+- `kubectl rollout status` returned 9 s after the restart in every run, but with graceful shutdown the last old pod was gone 31 s (run 2) and 29 s (run 3) after the restart (run 1 was not timed). A rollout is "complete" before the old pods have finished draining.
+
+## 12. HPA scale-out under load
+
+```bash
+source loadtest/k8s/lib.sh; fault '{}'                            # mock answers at once
+admin PATCH /keys/1 '{"rpm":0,"tpm":0}'                         # load key: unlimited
+admin POST /keys '{"project_id":1,"name":"hpa-limited","rpm":600,"tpm":0}'
+LIMITED_KEY=sk-gw-... loadtest/k8s/hpa.sh hpa-3 300 20 300s     # 300 req/s unlimited + 20 req/s on the 600/min key, 300 s
+```
+
+The HPA targets 50 requests/s per pod (3–10 replicas, no scale-up stabilization). Total load is 320 requests/s. The poller reads the HPA and the per-pod metric every 2 s, so times are ±2 s; pod creation and Ready times come from the pod objects.
+
+The experiment was run three times because the first two runs each found a problem, which was fixed before the next run:
+
+| Run | Code | Scale-out | New pods' share of the load | Errors |
+| --- | --- | --- | --- | --- |
+| 1 | `8a12ea4` | 3 → 6: pods created 26 s and Ready 29 s after the load started | **0 requests/s for about 3.5 minutes**; the old pods carried 102–109 requests/s each | 0 |
+| 2 | `49cf702`: + connection max age 30 s | 3 → 7 at about 30 s, Ready about 34 s | 40–55 requests/s each about 1 minute after the scale-out | **446 `503`** (417 load, 29 limited): MySQL `Error 1040: Too many connections`; usage batches lost to `Error 1213: Deadlock` |
+| 3 | `a27536b`: + pool 20 per pod, MySQL `max_connections` 300, rollup in READ COMMITTED, batch retry | 3 → 4 at +19 s (Ready +22 s), 4 → 7 at +34 s (Ready +37 s) | the last three pods were still at 0 in the sample 25 s after Ready and above 0 in the sample 38 s after Ready; 51 s after Ready they carried 36–40 requests/s each | 0 failed requests; 0 error lines in the gateway logs |
+
+Problems found (details in `docs/decisions.md`):
+
+1. **Keep-alive connections pin load to old pods** (run 1). A Service balances connections, not requests; k6 kept its connections and never reached the new pods. The HPA's average (53/50) looked healthy. Fix: `HTTP_MAX_CONN_AGE_SEC` (chart: 30 s) asks clients to reconnect.
+2. **Too many MySQL connections** (run 2). 7 pods × 50 connections > MySQL's default 151 (`Max_used_connections` was 152). Freezes that failed returned `503`; 4 freezes that succeeded but whose settlement could not get a connection stayed frozen and were released by the reconciler 10 min 10 s later (ledger checked afterwards: conserved). Fix: `MYSQL_MAX_OPEN_CONNS` (chart: 20) and `max_connections` 300.
+3. **Deadlock between the hourly rollup and usage inserts** (run 2). `SHOW ENGINE INNODB STATUS`: the rollup's `INSERT ... SELECT` held shared locks on 146,209 `usage_events` rows while a batch insert waited for an insert-intention lock. The batch was dropped. Reproduced in a test (`TestRollupAndWritersConcurrentlyLoseNothing`: 1,304 of 2,400 events stored, 61 rollup runs failed before the fix; 2,400 stored and 0 failures in 3 runs after).
+
+**Rate limit during the scale-out.** The limited key (600/min: bucket of 600, refill 10/s) got 20 requests/s for 300 s, starting with a full bucket. Expected allowed (derived): 600 + 10 × 300 = 3,600.
+
+| Run | Sent | Allowed (200) | Rejected (429) | Other | Error vs expected |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 6,001 | 3,600 | 2,401 | 0 | 0 |
+| 2 | 6,001 | 3,570 | 2,402 | 29 (`503`, MySQL connections) | −30, all from the `503`s |
+| 3 | 6,001 | 3,599 | 2,402 | 0 | −1 |
+
+The limiter lives in Redis, so the number of gateway pods does not change it; the counts match the token bucket within one request.
+
+Load latency (k6, 300 requests/s): run 1 median 1.74 ms, p99 8.34 ms; run 2 median 1.85 ms, p99 361.77 ms; run 3 median 1.89 ms, p99 157.33 ms. The higher tails in runs 2 and 3 coincide with the reconnects that spread the load and with new pods starting on the same node; not investigated further.
+
+## 13. Pod deleted under load, balance conservation
+
+```bash
+source loadtest/k8s/lib.sh; fault '{"tokens_per_sec":4}'        # every request takes about 4 s, so many are in flight
+loadtest/k8s/podkill.sh kill-graceful graceful 50 5 120s 60    # 50 req/s non-streaming + 5 streams/s, delete a pod at 60 s
+loadtest/k8s/podkill.sh kill-force force 50 5 120s 60          # same, kubectl delete --grace-period=0 --force
+loadtest/k8s/balance.sh check                                  # ledger invariants for the whole history of org 1
+```
+
+Three gateway pods, code `a27536b`. The conservation check (`balance.sh`) runs over the whole ledger of the organization: balance = top-ups − settled − still frozen, frozen = still frozen, and no request settled or released twice.
+
+| Measured | Graceful delete | Forced delete |
+| --- | --- | --- |
+| Requests in flight on the pod at SIGTERM (gateway log) | 74 | 72 |
+| Non-streaming: sent / 200 / failed | 6,001 / 6,001 / 0 | 6,001 / 5,963 / 38 (`EOF`) |
+| Streams: sent / complete / cut | 600 / 600 / 0 | 601 / 597 / 4 |
+| Ledger rows written: freeze / settle | 6,601 / 6,601 | 6,602 / 6,560 |
+| Freezes still open right after the run | 0 | 42 (1,676 micro-units) |
+| Ledger check right after the run | conserved, frozen 0 | conserved, frozen 1,676 = the 42 open freezes |
+| After the reconciler | (none to release) | 42 released at 02:17:09, 10 min after the freezes (02:07:06–02:07:08); open 0, frozen 0, balance up by 1,676; conserved |
+
+- Graceful: the pod logged 74 requests in flight at SIGTERM, then 0 when the listener closed 5 s later; every request had finished during the drain.
+- Forced: the 42 failed requests are exactly the 42 open freezes. The money did not disappear: it sat in `frozen_micros` until the reconciler released it.
+- Even `--grace-period=0 --force` delivered SIGTERM first: the pod logged "shutdown signal received" with 72 in flight, and nothing after that. 72 − 42 = 30 of them (derived) finished before the container was killed.
+
 ## Known limits (from these runs)
 
 - A single organization is limited to about 650–900 requests/s by the balance row (section 3). Many organizations scale to about 2000 requests/s per gateway on this machine.
 - A hanging provider is detected after about 3 probe intervals (section 7).
 - During a Redis outage the service stays correct but latency rises by roughly 80 ms per request (section 8).
-- Not measured: real provider behaviour, more than three gateway instances, long soak runs, MySQL failure, behaviour with large request bodies.
+- Kubernetes numbers come from a single-node kind cluster where k6 and all components share 10 CPUs (sections 11–13).
+- A stream longer than `gateway.shutdown.timeoutSeconds` (60 s) is still cut during a rolling update; not measured.
+- Not measured: real provider behaviour, multi-node clusters, long soak runs, MySQL failure, behaviour with large request bodies.
