@@ -50,6 +50,12 @@ type Options struct {
 	RetryMax         time.Duration
 	NonStreamTimeout time.Duration // timeout of one upstream call of a non-streaming request (including reading the whole body)
 	IdemCaptureMax   int           // maximum size of a streaming response saved for idempotent replay
+
+	// SemanticEmbedModel is the model alias used to embed questions for the semantic cache (Handler.Semantic).
+	SemanticEmbedModel string
+	// SemanticEmbedTimeout bounds the embedding call of one lookup, retries included. When it runs out the lookup
+	// counts as a miss: the semantic cache may only save time, never add much.
+	SemanticEmbedTimeout time.Duration
 }
 
 // DefaultOptions returns the production defaults.
@@ -63,6 +69,9 @@ func DefaultOptions() Options {
 		RetryMax:         2 * time.Second,
 		NonStreamTimeout: 120 * time.Second,
 		IdemCaptureMax:   1 << 20,
+
+		SemanticEmbedModel:   "embed-default",
+		SemanticEmbedTimeout: 2 * time.Second,
 	}
 }
 
@@ -75,6 +84,7 @@ type Handler struct {
 	Billing  *billing.Service     // may be nil (billing disabled: no balance check, no cost)
 	Budget   *budget.Store        // may be nil (budgets not enforced)
 	Cache    *cache.Store         // may be nil (no response cache)
+	Semantic *cache.Semantic      // may be nil (semantic cache off, the default); needs Cache
 	Usage    *usage.Writer
 	Live     *livefeed.Feed // may be nil (no live feed for the console)
 	Metrics  *observability.Metrics
@@ -140,7 +150,9 @@ type reqState struct {
 	cached    bool   // served from the response cache
 	cacheKey  string // set when a fresh successful response should be written to the cache
 	cacheBody []byte
-	cost      int64 // amount actually charged
+	semBucket string    // semantic-cache bucket; set with semVec when the fresh response should be added to it
+	semVec    []float64 // embedding of the last user message, computed during the lookup and reused when storing
+	cost      int64     // amount actually charged
 
 	stream  bool
 	stages  []livefeed.Stage // timing of each pipeline stage, for the request detail view
@@ -444,11 +456,95 @@ func (c *call) serveFromCache() bool {
 	span.SetAttributes(attribute.Bool("hit", ok))
 	span.End()
 	if ok {
+		h.Metrics.CacheHits.Inc()
+		c.w.Header().Set("X-Cache", "HIT")
 		h.replyCached(c.w, st, hit)
 		return true
 	}
 	st.cacheKey = ck // a fresh successful response will be written under this key
-	return false
+	return c.serveFromSemanticCache()
+}
+
+// serveFromSemanticCache runs only after an exact-cache miss, so an exact repeat never pays for an embedding.
+// It embeds the last user message, looks for a near-identical earlier question in the same bucket and, on a match,
+// answers with that question's exact-cache entry. Every failure (embedding error or timeout, Redis error, the
+// matched entry having expired) is a miss: the request then goes upstream as if the semantic cache were off.
+func (c *call) serveFromSemanticCache() bool {
+	h, st := c.h, c.st
+	if h.Semantic == nil || c.ep.kind != "chat" {
+		return false
+	}
+	bucket, query, ok := cache.SemanticKey(c.key.OrgID, st.alias, c.body)
+	if !ok {
+		return false
+	}
+	_, span := tracing.Tracer().Start(c.ctx, "cache.semantic")
+	defer span.End()
+	t0 := time.Now()
+	defer func() {
+		st.mark("cache.semantic", t0)
+		h.Metrics.SemanticLookup.Observe(time.Since(t0).Seconds())
+	}()
+	vec, err := h.embed(c.ctx, c.snap, query)
+	if err != nil {
+		h.Metrics.SemanticLookups.WithLabelValues("error").Inc()
+		st.log.Warn("semantic cache embedding failed, treating as a miss", "err", err)
+		return false
+	}
+	st.semBucket, st.semVec = bucket, vec // stored with the fresh response if this lookup misses
+	key, score, found, err := h.Semantic.Lookup(c.ctx, bucket, vec)
+	if err != nil {
+		h.Metrics.SemanticLookups.WithLabelValues("error").Inc()
+		st.log.Warn("semantic cache lookup failed, treating as a miss", "err", err)
+		return false
+	}
+	var hit []byte
+	if found {
+		hit, found = h.Cache.Get(c.ctx, key)
+	}
+	span.SetAttributes(attribute.Bool("hit", found), attribute.Float64("similarity", score))
+	if !found {
+		h.Metrics.SemanticLookups.WithLabelValues("miss").Inc()
+		return false
+	}
+	h.Metrics.SemanticLookups.WithLabelValues("hit").Inc()
+	st.semBucket, st.semVec = "", nil // the answer is already in the bucket
+	// Also store the answer under this request's own exact key, so the same wording asked again is an exact hit
+	// and needs no embedding call.
+	st.cacheBody = hit
+	c.w.Header().Set("X-Cache", "SEMANTIC-HIT")
+	c.w.Header().Set("X-Cache-Similarity", strconv.FormatFloat(score, 'f', 4, 64))
+	h.replyCached(c.w, st, hit)
+	return true
+}
+
+// embed returns the embedding of text from the semantic cache's embedding model, called like any other upstream
+// request (routes, breakers, retries) but bounded by SemanticEmbedTimeout. The call is the gateway's own cost: it is
+// not charged to the org or counted against its rate limit.
+func (h *Handler) embed(ctx context.Context, snap *config.Snapshot, text string) ([]float64, error) {
+	routes := routing.Order(snap.Routes[h.Opt.SemanticEmbedModel], nil)
+	if len(routes) == 0 {
+		return nil, fmt.Errorf("embedding model %q has no routes", h.Opt.SemanticEmbedModel)
+	}
+	ctx, cancel := context.WithTimeout(ctx, h.Opt.SemanticEmbedTimeout)
+	defer cancel()
+	model, _ := json.Marshal(h.Opt.SemanticEmbedModel)
+	input, _ := json.Marshal(text)
+	up, fail := h.callUpstream(ctx, snap, "/v1/embeddings", routes, providers.ChatBody{"model": model, "input": input}, false)
+	if fail != nil {
+		return nil, fmt.Errorf("embedding call failed (status %d): %s", fail.status, fail.msg)
+	}
+	up.cancel()
+	up.resp.Body.Close()
+	var out struct {
+		Data []struct {
+			Embedding []float64 `json:"embedding"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(up.body, &out); err != nil || len(out.Data) == 0 || len(out.Data[0].Embedding) == 0 {
+		return nil, fmt.Errorf("embedding response has no vector")
+	}
+	return out.Data[0].Embedding, nil
 }
 
 // reserveBalance freezes the worst-case cost over all candidate routes (which one will serve is not known yet).

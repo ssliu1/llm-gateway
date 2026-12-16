@@ -1,0 +1,80 @@
+{"a": "How do I reset my password?", "b": "how do i reset my password", "same": true, "kind": "light"}
+{"a": "What is the capital of France?", "b": "what's the capital of France", "same": true, "kind": "light"}
+{"a": "How many days are there in a leap year?", "b": "How many days are in a leap year?", "same": true, "kind": "light"}
+{"a": "Can you explain what a REST API is?", "b": "Explain what a REST API is.", "same": true, "kind": "light"}
+{"a": "What time zone is Tokyo in?", "b": "Which time zone is Tokyo in?", "same": true, "kind": "light"}
+{"a": "How do I install Docker on Ubuntu?", "b": "How can I install Docker on Ubuntu?", "same": true, "kind": "light"}
+{"a": "What is the boiling point of water in Celsius?", "b": "What's the boiling point of water in Celsius?", "same": true, "kind": "light"}
+{"a": "Please summarize the plot of Hamlet.", "b": "Summarize the plot of Hamlet please", "same": true, "kind": "light"}
+{"a": "How do I undo the last git commit?", "b": "How do I undo my last git commit?", "same": true, "kind": "light"}
+{"a": "What does HTTP status code 404 mean?", "b": "What does the HTTP status code 404 mean?", "same": true, "kind": "light"}
+{"a": "How long should I boil an egg?", "b": "How long do I boil an egg?", "same": true, "kind": "light"}
+{"a": "Is Python a compiled language?", "b": "Is Python a compiled language or not?", "same": true, "kind": "light"}
+{"a": "What is the difference between TCP and UDP?", "b": "What's the difference between TCP and UDP?", "same": true, "kind": "light"}
+{"a": "How do I center a div in CSS?", "b": "How to center a div in CSS?", "same": true, "kind": "light"}
+{"a": "How do I reset my password?", "b": "I forgot my password, how can I reset it?", "same": true, "kind": "moderate"}
+{"a": "What is the capital of France?", "b": "Which city is the capital of France?", "same": true, "kind": "moderate"}
+{"a": "How do I install Docker on Ubuntu?", "b": "Steps to install Docker on an Ubuntu machine", "same": true, "kind": "moderate"}
+{"a": "How do I undo the last git commit?", "b": "Undo the most recent commit in git", "same": true, "kind": "moderate"}
+{"a": "What is the difference between TCP and UDP?", "b": "TCP vs UDP: how are they different?", "same": true, "kind": "moderate"}
+{"a": "How can I cancel my subscription?", "b": "I want to cancel my subscription, how do I do that?", "same": true, "kind": "moderate"}
+{"a": "What are the opening hours of the store?", "b": "When is the store open?", "same": true, "kind": "moderate"}
+{"a": "How do I change the email address on my account?", "b": "Change the email address of my account", "same": true, "kind": "moderate"}
+{"a": "Where can I download my invoice?", "b": "Where do I download invoices?", "same": true, "kind": "moderate"}
+{"a": "How do I sort a list in Python?", "b": "Sorting a list in Python", "same": true, "kind": "moderate"}
+{"a": "What is the refund policy?", "b": "What is your policy on refunds?", "same": true, "kind": "moderate"}
+{"a": "How do I convert a string to an integer in Go?", "b": "Convert string to int in Go", "same": true, "kind": "moderate"}
+{"a": "Why is my laptop battery draining so fast?", "b": "My laptop battery drains really fast, why?", "same": true, "kind": "moderate"}
+{"a": "How do I reset my password?", "b": "I can't log in because I don't remember my login credentials", "same": true, "kind": "heavy"}
+{"a": "What is the capital of France?", "b": "Name the French capital city", "same": true, "kind": "heavy"}
+{"a": "How long should I boil an egg?", "b": "Cooking time for a hard-boiled egg", "same": true, "kind": "heavy"}
+{"a": "How can I cancel my subscription?", "b": "Stop my membership from renewing", "same": true, "kind": "heavy"}
+{"a": "What are the opening hours of the store?", "b": "When does the shop open and close?", "same": true, "kind": "heavy"}
+{"a": "Where can I download my invoice?", "b": "I need a copy of my bill", "same": true, "kind": "heavy"}
+{"a": "What is the refund policy?", "b": "Can I get my money back?", "same": true, "kind": "heavy"}
+{"a": "Why is my laptop battery draining so fast?", "b": "My notebook loses charge very quickly", "same": true, "kind": "heavy"}
+{"a": "How do I center a div in CSS?", "b": "Align a block element to the middle of the page with styles", "same": true, "kind": "heavy"}
+{"a": "What does HTTP status code 404 mean?", "b": "Meaning of a page not found error", "same": true, "kind": "heavy"}
+{"a": "How many days are there in a leap year?", "b": "Length of a leap year in days", "same": true, "kind": "heavy"}
+{"a": "What is the boiling point of water in Celsius?", "b": "At what temperature does water boil, in degrees C?", "same": true, "kind": "heavy"}
+{"a": "How do I sort a list in Python?", "b": "Put the items of a Python array in order", "same": true, "kind": "heavy"}
+{"a": "How do I convert Celsius to Fahrenheit?", "b": "How do I convert Fahrenheit to Celsius?", "same": false, "kind": "trap"}
+{"a": "How do I reset my password?", "b": "How do I reset my username?", "same": false, "kind": "trap"}
+{"a": "What is the capital of France?", "b": "What is the capital of Germany?", "same": false, "kind": "trap"}
+{"a": "How do I install Docker on Ubuntu?", "b": "How do I uninstall Docker on Ubuntu?", "same": false, "kind": "trap"}
+{"a": "How do I install Docker on Ubuntu?", "b": "How do I install Docker on Windows?", "same": false, "kind": "trap"}
+{"a": "How do I undo the last git commit?", "b": "How do I redo the last git commit?", "same": false, "kind": "trap"}
+{"a": "Is Python a compiled language?", "b": "Is Java a compiled language?", "same": false, "kind": "trap"}
+{"a": "What does HTTP status code 404 mean?", "b": "What does HTTP status code 500 mean?", "same": false, "kind": "trap"}
+{"a": "How do I sort a list in Python?", "b": "How do I sort a list in Java?", "same": false, "kind": "trap"}
+{"a": "How do I sort a list in Python?", "b": "How do I reverse a list in Python?", "same": false, "kind": "trap"}
+{"a": "Can I get a refund after 30 days?", "b": "Can I get a refund within 30 days?", "same": false, "kind": "trap"}
+{"a": "How do I enable two-factor authentication?", "b": "How do I disable two-factor authentication?", "same": false, "kind": "trap"}
+{"a": "What is the time complexity of quicksort?", "b": "What is the space complexity of quicksort?", "same": false, "kind": "trap"}
+{"a": "How do I convert a string to an integer in Go?", "b": "How do I convert an integer to a string in Go?", "same": false, "kind": "trap"}
+{"a": "Is it safe to eat raw eggs?", "b": "Is it safe to eat raw chicken?", "same": false, "kind": "trap"}
+{"a": "What is the boiling point of water in Celsius?", "b": "What is the freezing point of water in Celsius?", "same": false, "kind": "trap"}
+{"a": "Why is my laptop battery draining so fast?", "b": "Why is my phone battery draining so fast?", "same": false, "kind": "trap"}
+{"a": "How many days are there in a leap year?", "b": "How many weeks are there in a leap year?", "same": false, "kind": "trap"}
+{"a": "Who wrote Hamlet?", "b": "Who wrote Macbeth?", "same": false, "kind": "trap"}
+{"a": "Does the store open on Sunday?", "b": "Does the store open on Monday?", "same": false, "kind": "trap"}
+{"a": "How do I add a user to the admin group?", "b": "How do I remove a user from the admin group?", "same": false, "kind": "trap"}
+{"a": "What is the difference between TCP and UDP?", "b": "What is the difference between HTTP and HTTPS?", "same": false, "kind": "trap"}
+{"a": "How do I change the email address on my account?", "b": "How do I change the phone number on my account?", "same": false, "kind": "trap"}
+{"a": "Should I use tabs or spaces in Python?", "b": "Should I use tabs or spaces in Go?", "same": false, "kind": "trap"}
+{"a": "How do I reset my password?", "b": "What is the capital of France?", "same": false, "kind": "unrelated"}
+{"a": "How do I center a div in CSS?", "b": "How long should I boil an egg?", "same": false, "kind": "unrelated"}
+{"a": "Where can I download my invoice?", "b": "What time zone is Tokyo in?", "same": false, "kind": "unrelated"}
+{"a": "What is the refund policy?", "b": "How do I install Docker on Ubuntu?", "same": false, "kind": "unrelated"}
+{"a": "Explain what a REST API is.", "b": "Summarize the plot of Hamlet.", "same": false, "kind": "unrelated"}
+{"a": "How can I cancel my subscription?", "b": "What are the opening hours of the store?", "same": false, "kind": "unrelated"}
+{"a": "Why is my laptop battery draining so fast?", "b": "How do I undo the last git commit?", "same": false, "kind": "unrelated"}
+{"a": "What is the difference between TCP and UDP?", "b": "How many days are there in a leap year?", "same": false, "kind": "unrelated"}
+{"a": "How do I sort a list in Python?", "b": "Is it safe to eat raw eggs?", "same": false, "kind": "unrelated"}
+{"a": "What does HTTP status code 404 mean?", "b": "Who wrote Hamlet?", "same": false, "kind": "unrelated"}
+{"a": "How do I change the email address on my account?", "b": "How do I enable two-factor authentication?", "same": false, "kind": "unrelated"}
+{"a": "Can I get a refund after 30 days?", "b": "Where can I download my invoice?", "same": false, "kind": "unrelated"}
+{"a": "What is the time complexity of quicksort?", "b": "How do I convert a string to an integer in Go?", "same": false, "kind": "unrelated"}
+{"a": "Does the store open on Sunday?", "b": "Why is my phone battery draining so fast?", "same": false, "kind": "unrelated"}
+{"a": "How do I add a user to the admin group?", "b": "What is the boiling point of water in Celsius?", "same": false, "kind": "unrelated"}
+{"a": "Should I use tabs or spaces in Python?", "b": "What is the capital of Germany?", "same": false, "kind": "unrelated"}

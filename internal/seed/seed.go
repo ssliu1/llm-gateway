@@ -108,6 +108,8 @@ func seedMockCatalog(ctx context.Context, db *sql.DB, baseURL string) error {
 		{"embed-default", "Default embedding model (mock)", "mock-a", "mock-embed"},
 		{"rerank-default", "Default rerank model (mock)", "mock-a", "mock-rerank"},
 		{"claude-default", "Anthropic-protocol demo (mock)", "mock-claude", "claude-mock-1"},
+		// Vectors that reflect shared words; the semantic cache needs an embedding where similar texts are close.
+		{"embed-lexical", "Lexical embedding for the semantic cache (mock)", "mock-a", "mock-embed-lexical"},
 	}
 	for _, m := range models {
 		if _, err := db.ExecContext(ctx, "INSERT IGNORE INTO models (alias, description) VALUES (?, ?)", m.alias, m.desc); err != nil {
@@ -142,6 +144,11 @@ func seedPrices(ctx context.Context, db *sql.DB) error {
 		SELECT p.id, 'claude-mock-1', 3000000, 15000000 FROM providers p
 		WHERE p.name = 'mock-claude' AND NOT EXISTS (SELECT 1 FROM prices x WHERE x.provider_id = p.id)`); err != nil {
 		return fmt.Errorf("seed claude price: %w", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO prices (provider_id, upstream_model, input_per_mtok_micros, output_per_mtok_micros)
+		SELECT p.id, 'mock-embed-lexical', 100000, 0 FROM providers p
+		WHERE p.name = 'mock-a' AND NOT EXISTS (SELECT 1 FROM prices x WHERE x.provider_id = p.id AND x.upstream_model = 'mock-embed-lexical')`); err != nil {
+		return fmt.Errorf("seed lexical embedding price: %w", err)
 	}
 	return nil
 }

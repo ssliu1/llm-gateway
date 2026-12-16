@@ -6,7 +6,9 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"io"
+	"math"
 	"math/rand"
 	"net/http"
 	"sort"
@@ -14,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 )
 
 // Faults are the fault parameters that can be changed at runtime via POST /admin/faults.
@@ -270,8 +273,10 @@ func writeErr(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]any{"error": map[string]any{"message": msg, "type": "mock_error"}})
 }
 
-// embeddings returns a deterministic 8-dimensional vector per input text (derived from its SHA-256),
-// so the same text always yields the same vector. usage.prompt_tokens is len/4+1 per input.
+// embeddings returns a deterministic vector per input text, so the same text always yields the same vector.
+// A model whose name contains "lexical" gets LexicalEmbedding (texts that share words are close); any other model
+// gets an 8-dimensional vector derived from the text's SHA-256 (unrelated to meaning). usage.prompt_tokens is
+// len/4+1 per input.
 func (s *Server) embeddings(w http.ResponseWriter, r *http.Request) {
 	_, done, ok := s.begin(w, r)
 	defer done()
@@ -299,10 +304,15 @@ func (s *Server) embeddings(w http.ResponseWriter, r *http.Request) {
 	data := make([]any, 0, len(inputs))
 	for i, in := range inputs {
 		tokens += len(in)/4 + 1
-		sum := sha256.Sum256([]byte(in))
-		vec := make([]float64, 8)
-		for j := range vec {
-			vec[j] = float64(sum[j]) / 255
+		var vec []float64
+		if strings.Contains(req.Model, "lexical") {
+			vec = LexicalEmbedding(in)
+		} else {
+			sum := sha256.Sum256([]byte(in))
+			vec = make([]float64, 8)
+			for j := range vec {
+				vec[j] = float64(sum[j]) / 255
+			}
 		}
 		data = append(data, map[string]any{"object": "embedding", "index": i, "embedding": vec})
 	}
@@ -472,4 +482,46 @@ func (s *Server) anthropicStream(w http.ResponseWriter, r *http.Request, f Fault
 	send("message_delta", map[string]any{"type": "message_delta",
 		"delta": map[string]any{"stop_reason": stop, "stop_sequence": nil}, "usage": map[string]any{"output_tokens": n}})
 	send("message_stop", map[string]any{"type": "message_stop"})
+}
+
+// LexicalDims is the length of a LexicalEmbedding vector.
+const LexicalDims = 256
+
+// LexicalEmbedding is a free, local stand-in for a real embedding model: a hashed bag of the text's lower-cased
+// words and of each word's character trigrams, normalized to unit length. Texts that share words (or word stems,
+// through the trigrams) get a high cosine similarity. It knows nothing about meaning: synonyms score low, and
+// "A to B" scores the same as "B to A". Each feature is hashed to one of LexicalDims positions with a hash-derived
+// sign, so unrelated features colliding on a position tend to cancel instead of adding up.
+func LexicalEmbedding(text string) []float64 {
+	vec := make([]float64, LexicalDims)
+	add := func(feature string, weight float64) {
+		h := fnv.New32a()
+		h.Write([]byte(feature))
+		sum := h.Sum32()
+		sign := 1.0
+		if sum&(1<<31) != 0 {
+			sign = -1
+		}
+		vec[sum%LexicalDims] += sign * weight
+	}
+	words := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
+	for _, w := range words {
+		add("w:"+w, 1)
+		padded := []rune("^" + w + "$")
+		for i := 0; i+3 <= len(padded); i++ {
+			add("t:"+string(padded[i:i+3]), 0.5)
+		}
+	}
+	var norm float64
+	for _, v := range vec {
+		norm += v * v
+	}
+	if norm == 0 {
+		return vec
+	}
+	norm = math.Sqrt(norm)
+	for i := range vec {
+		vec[i] /= norm
+	}
+	return vec
 }

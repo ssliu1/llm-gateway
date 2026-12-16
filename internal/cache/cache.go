@@ -1,8 +1,10 @@
-// Package cache implements the exact-match response cache in Redis.
+// Package cache implements the response cache in Redis: an exact-match cache (Store) and, on top of it and off by
+// default, a semantic cache (Semantic).
 //
-// The cache key is a SHA-256 of the normalized request (org, model alias and every request field), so only a byte-for-byte
-// equivalent request is a hit. Semantic caching is deliberately not done: returning an answer to a merely similar question can
-// be wrong and needs business judgment.
+// The exact cache key is a SHA-256 of the normalized request (org, model alias and every request field), so only a
+// byte-for-byte equivalent request is a hit. The semantic cache can also answer a request whose last user message
+// merely means the same as an earlier one. That can return a wrong answer, so it is opt-in, limited to temperature-0
+// chat, and its threshold must be chosen by measuring false hits (see loadtest/results.md).
 package cache
 
 import (

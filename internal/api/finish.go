@@ -117,6 +117,13 @@ func (h *Handler) storeCache(ctx context.Context, st *reqState) {
 	}
 	if err := h.Cache.Set(ctx, st.cacheKey, st.cacheBody); err != nil {
 		st.log.Warn("writing cache failed", "err", err)
+		return
+	}
+	// The semantic entry only points at the exact entry just written, so it is added after it.
+	if st.semVec != nil && h.Semantic != nil {
+		if err := h.Semantic.Add(ctx, st.semBucket, st.semVec, st.cacheKey); err != nil {
+			st.log.Warn("writing semantic cache failed", "err", err)
+		}
 	}
 }
 
