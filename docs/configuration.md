@@ -17,6 +17,8 @@ All configuration is through environment variables. `deploy/docker-compose.yml` 
 | `HEALTH_INTERVAL_SEC` | `10` | no | Interval of active provider health probes (`GET /v1/models`). `0` disables probing. A hanging provider is detected after about three intervals. |
 | `JAEGER_UI_URL` | none | no | Base URL of the Jaeger UI as seen from the browser, for example `http://localhost:16686`. The console uses it to link a request to its trace. |
 | `CHAOS_ENABLED` | unset | no | Set to `true` to enable the fault-injection endpoints behind the console's Chaos page. They can only reach providers of kind `mock`, but they exist for development and demos: leave this unset in production. When unset the endpoints answer 404. |
+| `HTTP_MAX_CONN_AGE_SEC` | `0` (off) | no | Once a client's keep-alive connection is older than this, the next response carries `Connection: close` so the client reconnects. Behind a Kubernetes Service (which balances connections, not requests) this lets new pods get a share of the load. The chart sets `30`. |
+| `MYSQL_MAX_OPEN_CONNS` | `50` | no | MySQL connection pool size per instance (idle connections: at most 20). Replicas × this must stay below MySQL's `max_connections`. The chart sets `20`. |
 | `SHUTDOWN_DRAIN_DELAY_SEC` | `5` | no | After SIGTERM, how long the gateway keeps serving with readiness failing, so the load balancer stops sending it requests. Compose sets `0` (nothing to drain). |
 | `SHUTDOWN_TIMEOUT_SEC` | `30` | no | After the listener is closed, how long running requests (including SSE streams) may take to finish before they are cut off. With both shutdown settings at `0` there is no graceful shutdown: streams are cut at once. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | none | no | OTLP/HTTP endpoint for traces, for example `http://otel-collector:4318`. Tracing is off when unset. The standard `OTEL_*` variables (such as `OTEL_SERVICE_NAME`) are honoured. |
@@ -73,6 +75,9 @@ Used by `make demo` (`deploy/docker-compose.demo.yml`). Its traffic is for displ
 | `gateway.autoscaling.enabled` | `true` | HPA on `gw_requests_per_second` per pod; needs the Prometheus Adapter (`deploy/helm/prometheus-adapter-values.yaml`). When `false`, `gateway.replicas` (3) is used. |
 | `gateway.autoscaling.minReplicas` / `maxReplicas` | `3` / `10` | HPA bounds. |
 | `gateway.autoscaling.targetRequestsPerPod` | `50` | Target average requests/s per pod. |
+| `gateway.maxConnAgeSeconds` | `30` | `HTTP_MAX_CONN_AGE_SEC`. |
+| `gateway.mysqlMaxOpenConns` | `20` | `MYSQL_MAX_OPEN_CONNS`. Keep (`maxReplicas` + 1) × this below `mysql.maxConnections`. |
+| `mysql.maxConnections` | `300` | MySQL `--max-connections` (MySQL's default 151 ran out with 7 gateway pods of 50 connections). |
 | `gateway.pdb.maxUnavailable` | `1` | PodDisruptionBudget. |
 | `gateway.service.type`, `console.service.type` | `ClusterIP` | `deploy/kind/values.yaml` sets `NodePort` 30080 and 30000, which the kind config maps to host ports 18080 and 13000. |
 | `mysql.persistence.enabled` / `size` | `true` / `2Gi` | MySQL volume (kind's default storage class). |
