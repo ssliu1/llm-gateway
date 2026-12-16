@@ -30,6 +30,9 @@ gateway:
   # Clients are asked to reconnect once a keep-alive connection is older than this, so the Service can spread
   # connections over pods the HPA added (it balances connections, not requests). 0 = never.
   maxConnAgeSeconds: 30
+  # MySQL connections per pod. (maxReplicas + 1 for the rolling-update surge) x this must stay below
+  # mysql.maxConnections: 11 x 20 = 220 < 300.
+  mysqlMaxOpenConns: 20
   seed:
     enabled: true # development data: demo org, key and mock providers (local clusters only)
     rpm: 600
@@ -65,6 +68,7 @@ console:
     nodePort: null
 
 mysql:
+  maxConnections: 300 # MySQL's default of 151 ran out with 7 gateway pods of 50 connections each
   persistence:
     enabled: true
     size: 2Gi
