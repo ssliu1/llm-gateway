@@ -10,7 +10,8 @@ Derived values (differences, ratios) are marked as derived and show how they wer
 | --- | --- | --- |
 | Gateway overhead (500 req/s, 1 gateway) | median +1.39 to +1.49 ms over a direct call; p99 6.27-27.34 ms | Small and stable at the median; tail varies between runs |
 | Streaming time to first byte | +0.96 ms at the median, +1.45 ms at p99 | Streaming adds about 1 ms |
-| Throughput, one organization | 657-702 req/s achieved at targets of 1000 and above | Limited by one balance row in MySQL |
+| Throughput, one organization (before v0.8) | 657-702 req/s achieved at targets of 1000 and above | Limited by one balance row in MySQL |
+| Throughput, one organization (v0.8, Redis reservations) | 2,952 req/s at a 3000 target (before: 613); about 3,900-4,000 req/s at most | No longer limited by the row (section 14) |
 | Throughput, 10 organizations | 1981 req/s achieved at a 2000 target, p99 373 ms | About 2000 req/s per gateway on this machine |
 | Rate limit, 3 instances | 301-302 allowed of 1000 for a 300/min key | Within 2 requests of the quota |
 | Concurrent balance deduction | 25 successes and 175 `402` for a balance covering 25 | Exact, never negative |
@@ -22,6 +23,7 @@ Derived values (differences, ratios) are marked as derived and show how they wer
 | Kubernetes rolling update, streams in flight | 0 of 2,702 streams cut with graceful shutdown; 80 and 84 cut per run without | Graceful shutdown removes the interruptions (section 11, kind) |
 | Kubernetes HPA scale-out, 300 req/s | 3 → 7 replicas, all ready 37 s after the load started; rate-limited key allowed 3,599 vs 3,600 expected | Found and fixed three multi-replica problems on the way (section 12, kind) |
 | Kubernetes pod deleted under load | graceful: 0 of 6,601 failed; forced: 42 of 6,602 failed | Ledger conserved in both; forced leftovers released by the reconciler (section 13, kind) |
+| Redis stopped, v0.8 reservations | 17,914 of 17,914 succeeded; 7,693 reservations fell back to MySQL | Ledger conserved; Redis copy equal to MySQL afterwards (section 14) |
 
 Details, commands and caveats follow.
 
@@ -302,9 +304,68 @@ Three gateway pods, code `a27536b`. The conservation check (`balance.sh`) runs o
 - Forced: the 42 failed requests are exactly the 42 open freezes. The money did not disappear: it sat in `frozen_micros` until the reconciler released it.
 - Even `--grace-period=0 --force` delivered SIGTERM first: the pod logged "shutdown signal received" with 72 in flight, and nothing after that. 72 − 42 = 30 of them (derived) finished before the container was killed.
 
+## 14. Single-organization throughput with Redis reservations (v0.8)
+
+Section 3 found that one organization could not exceed about 700 requests/s because every request updated its `accounts` row twice. v0.8 reserves in a Redis copy of the balance and only writes ledger rows on the request path; a background folder adds them to the accounts row every second (see `docs/decisions.md`). This section compares the two on the same day, machine and script.
+
+| Item | Value |
+| --- | --- |
+| Date | 2026-12-16 (UTC) |
+| Machine | Apple M4, 10 cores, 24 GB RAM, macOS (Darwin 27.0.0); Docker Desktop 29.10.1, VM with 10 CPUs and 7.75 GiB RAM |
+| Stack | `deploy/docker-compose.yml`, one gateway, MySQL 8.0 (`innodb_flush_log_at_trx_commit=1`, the default), Redis 7-alpine, one mock provider answering at once; k6 v2.4.0 in a container on the same VM |
+| Code | before: `efc7f3b` (main); after: `b520db8` (branch `feat/redis-balance`), default `BALANCE_MODE=redis` |
+| Load | non-streaming chat, unique bodies, `max_tokens` 16, all requests with the demo key of org 1 (rate limits off), 20 s per run, 15 s pause between runs, each series after one 500 requests/s warm-up run |
+
+```bash
+source loadtest/lib.sh
+admin PATCH /keys/1 '{"rpm":0,"tpm":0}'
+k6 --summary-trend-stats='avg,med,p(90),p(95),p(99),max' -e BASE_URLS=http://gateway:8080 -e API_KEY=sk-gw-dev-local-key \
+   -e RATE=3000 -e DURATION=20s -e MAX_VUS=3000 /loadtest/chat.js
+```
+
+"Achieved" is k6's `http_reqs` rate over the whole run, including the time it waits for requests still in flight, as in section 3. Every request that was sent returned 200 in every run below.
+
+| Target | Before: achieved | dropped by k6 | median | p90 | p99 | After: achieved | dropped by k6 | median | p90 | p99 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 500 / s (warm-up) | 500.0 / s | 0 | 1.69 ms | 3.10 ms | 24.14 ms | 500.0 / s | 0 | 1.46 ms | 1.91 ms | 5.49 ms |
+| 1000 / s | 639.8 / s | 5,223 | 2.33 s | 6.04 s | 9.98 s | 999.9 / s | 0 | 2.74 ms | 3.63 ms | 13.02 ms |
+| 1500 / s | 696.1 / s | 13,903 | 2.93 s | 6.53 s | 10.69 s | 1,491.8 / s | 159 | 3.66 ms | 8.93 ms | 52.79 ms |
+| 2000 / s | 709.8 / s | 23,599 | 3.06 s | 6.63 s | 10.67 s | 1,993.8 / s | 117 | 4.30 ms | 9.51 ms | 47.42 ms |
+| 3000 / s | 612.9 / s | 45,728 | 3.69 s | 7.95 s | 12.78 s | 2,952.3 / s | 936 | 6.77 ms | 44.24 ms | 129.18 ms |
+| 4000 / s | not run | | | | | 3,896.5 / s | 1,776 | 16.3 ms | 82.59 ms | 174.75 ms |
+| 5000 / s | not run | | | | | 4,022.6 / s | 17,249 | 257.5 ms | 947.2 ms | 1.85 s |
+
+Derived: at a 3000 target the achieved rate went from 612.9 to 2,952.3 requests/s (4.8×). The single-organization ceiling is now about 3,900–4,000 requests/s, which is above the 10-organization result of section 3 (about 2,000, older code), because a request also runs fewer statements than before.
+
+**What limits it now.** `docker stats` 10 s into the 4000 and 5000 runs: MySQL 409% and 402% CPU, gateway 189% and 182%, Redis 21% and 23%, mock 25%. MySQL is still the busiest process, but from statement volume (two ledger inserts and a short settle transaction per request, plus usage events), not from one row lock.
+
+**Ledger after all "after" runs.** 319,761 freezes and 319,761 settles were written, no ledger row was left unapplied, the accounts row equalled top-ups − charges − open reservations, and the Redis copy's `avail` (87,638,940) was exactly the MySQL balance. `gw_balance_mysql_fallback_total` stayed 0.
+
+**Found while measuring "before": settlements lost under overload.** After the "before" series the ledger had 71,552 freezes but only 67,211 settles. One more run of the old code at 1500 requests/s with its log kept: 15,645 freezes, 14,564 settles, and 1,081 log lines `balance settlement failed`, almost all `begin settle: context deadline exceeded`. The wrap-up has 5 s; waiting for the row lock took longer, so the money stayed frozen until the reconciler released it 10 minutes later (the customer was not charged for those requests). In the "after" runs no reservation was left open.
+
+**Usage events dropped at the highest rates.** `gw_usage_events_dropped_total` was 40,871 after the "after" series (all runs together, from 500 to 5000 requests/s; the counter was not read between runs), 1,609 in the logged "before" run. The usage writer's queue (10,000 events) is full when MySQL falls behind and drops events instead of blocking requests. Billing does not depend on these events; usage history and the console do. Not changed in v0.8.
+
+### Redis stopped during load (v0.8)
+
+```bash
+# 300 requests/s for 60 s; Redis stopped at t=15 s and started at t=40 s
+(sleep 15; docker stop deploy-redis-1; sleep 25; docker start deploy-redis-1) &
+k6 ... -e RATE=300 -e DURATION=60s /loadtest/chat.js
+```
+
+| Measured | Value |
+| --- | --- |
+| Requests / successful | 17,914 / 17,914 (dropped by k6: 87) |
+| Latency | median 2.29 ms, p90 73.24 ms, p99 175.42 ms, max 1.47 s |
+| `gw_balance_mysql_fallback_total` | 7,693 reservations made in MySQL while Redis was down |
+| `accounts.epoch` | 1 → 7,696 (each MySQL reservation and each load of a copy increases it) |
+| Ledger afterwards | conserved; no request closed twice; the reloaded Redis copy equal to the MySQL balance |
+
+One gateway, not three as in section 8. Redis saved its data on shutdown and loaded it again on start (its log: `DB saved on disk`, then `keys loaded: 3`), so it came back with the balance copy from before the outage, still at epoch 1 while MySQL was past 7,600. That is the stale-copy case the epoch check exists for: the copy in Redis after the run had been loaded at 02:58:40 UTC, one second after Redis returned, at epoch 7,696, the same as MySQL, and the ledger check found nothing reserved twice.
+
 ## Known limits (from these runs)
 
-- A single organization is limited to about 650–900 requests/s by the balance row (section 3). Many organizations scale to about 2000 requests/s per gateway on this machine.
+- Before v0.8 a single organization was limited to about 650–900 requests/s by the balance row (section 3); with Redis reservations it reached about 3,900–4,000 requests/s on this machine (section 14), limited by MySQL statement volume. Many organizations scale to about 2000 requests/s per gateway on this machine.
 - A hanging provider is detected after about 3 probe intervals (section 7).
 - During a Redis outage the service stays correct but latency rises by roughly 80 ms per request (section 8).
 - Kubernetes numbers come from a single-node kind cluster where k6 and all components share 10 CPUs (sections 11–13).

@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.8 - balance hot row and semantic cache
+- Balance reservations in a Redis copy of each organization's balance (Lua check-and-deduct), recorded in the ledger only while `accounts.epoch` still matches the copy; settle and release only write ledger rows, which a folder adds to `accounts` every second. One organization went from 613 to 2,952 requests/s at a 3000 target on the test machine (`loadtest/results.md` section 14).
+- When Redis fails, reservations fall back to the conditional MySQL update and invalidate the copy (`gw_balance_mysql_fallback_total`); `BALANCE_MODE=mysql` turns Redis reservations off. Upgrade from v0.7 in two steps (configuration and decisions).
+- Migration `0004`: `accounts.epoch`, `balance_txns.applied`.
+- Tests: Redis and MySQL paths reserving the same balance concurrently, stale copies, Redis data loss, crashes before and after the ledger write, reloads during traffic; idempotency tests run with Redis reservations, with the fallback and with MySQL only.
+
 ## v0.7 - Kubernetes
 - Readiness endpoint `GET /readyz`, which fails once shutdown has started; `/healthz` stays a pure liveness check.
 - Helm chart `deploy/helm/llm-gateway`: gateway (3 replicas, rolling update with surge), mock provider, console, MySQL, Redis, Prometheus with Kubernetes service discovery. ConfigMap for settings, Secret for credentials (placeholders only, or an existing Secret).

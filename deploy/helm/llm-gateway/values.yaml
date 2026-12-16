@@ -33,6 +33,10 @@ gateway:
   # MySQL connections per pod. (maxReplicas + 1 for the rolling-update surge) x this must stay below
   # mysql.maxConnections: 11 x 20 = 220 < 300.
   mysqlMaxOpenConns: 20
+  # Where balance reservations are checked: "redis" (a Redis copy of each balance, MySQL as the record) or "mysql"
+  # (every reservation updates the accounts row). When upgrading from chart 0.7 (gateway v0.7), roll out "mysql"
+  # first and switch to "redis" only after no 0.7 pod is left: 0.7 pods change balances without telling the copy.
+  balanceMode: redis
   seed:
     enabled: true # development data: demo org, key and mock providers (local clusters only)
     rpm: 600
