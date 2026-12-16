@@ -104,3 +104,25 @@ func TestFailOpenFallsBackToLocal(t *testing.T) {
 		t.Fatalf("local fallback should admit 3, got %d", allowed)
 	}
 }
+
+// Named buckets work like key buckets, and a refund reaches the bucket that was charged: Redis, or the local
+// fallback when Redis is down (the admin login limit refunds successful logins this way).
+func TestNamedBucketsRefund(t *testing.T) {
+	dead := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1})
+	defer dead.Close()
+	for name, l := range map[string]*Limiter{"redis": New(testutil.NewRedis(t)), "fallback": New(dead)} {
+		lim := Limit{TPM: 2}
+		ctx := context.Background()
+		for i := 0; i < 5; i++ { // charged and refunded every time: never runs out
+			if r := l.AllowNamed(ctx, "test:a", lim, 1); !r.Allowed {
+				t.Fatalf("%s: attempt %d refused although every charge was refunded", name, i)
+			}
+			l.SettleNamed(ctx, "test:a", lim, 1, 0)
+		}
+		l.AllowNamed(ctx, "test:b", lim, 1)
+		l.AllowNamed(ctx, "test:b", lim, 1)
+		if r := l.AllowNamed(ctx, "test:b", lim, 1); r.Allowed {
+			t.Fatalf("%s: third charge of a 2-token bucket was allowed", name)
+		}
+	}
+}

@@ -377,8 +377,13 @@ func newAdminServer(ctx context.Context, sqlDB *sql.DB, rdb *redis.Client, bill 
 		DB: sqlDB, RDB: rdb, Billing: bill, Cipher: cph, JWTSecret: []byte(jwtSecret),
 		TokenTTL: 12 * time.Hour, Breakers: breakers, Health: health, Live: live, JaegerURL: env("JAEGER_UI_URL", ""),
 		ChaosEnabled: env("CHAOS_ENABLED", "") == "true",
-		DemoKey:      demoKey(),
-		Stopping:     ctx.Done(), // ctx is cancelled by SIGTERM, at the start of graceful shutdown
+		LoginLimit: &admin.LoginLimit{
+			Limiter:    ratelimit.New(rdb),
+			PerUser:    envInt("ADMIN_LOGIN_FAILURES_PER_MIN", 10),
+			PerAddress: envInt("ADMIN_LOGIN_FAILURES_PER_MIN_PER_ADDRESS", 30),
+		},
+		DemoKey:  demoKey(),
+		Stopping: ctx.Done(), // ctx is cancelled by SIGTERM, at the start of graceful shutdown
 	}, nil
 }
 
