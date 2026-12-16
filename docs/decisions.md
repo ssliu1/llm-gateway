@@ -38,6 +38,18 @@ Short records of choices that shaped the design. Each one was made while buildin
 **Decision.** No fallback. Every admin change to keys bumps the config version, and every instance reloads on the pub/sub message (with a 30 s version poll as backup), so a new key works within seconds.
 **Trade-off.** A brand-new key can get `401` for a moment after it is created (up to about 30 s if the reload message is lost). In return, unknown keys never reach the database, so random keys cannot be used to load MySQL, and the request path has no database dependency for authentication.
 
+## Readiness does not depend on Redis
+
+**Problem.** A readiness probe that pings Redis looks thorough, but every instance shares the same Redis.
+**Decision.** `/readyz` fails only during graceful shutdown; `/healthz` (liveness) only checks that the process serves HTTP. Redis is fail-open by design (local limiter fallback, idempotency backed by the balance ledger), so an instance without Redis can still serve correctly.
+**Trade-off.** If Redis is down, all instances keep receiving traffic, slower and with per-instance limits; failing readiness instead would empty the Service and turn a degradation into an outage. A gateway whose MySQL is down also stays ready and answers with errors, which is clearer for clients than having no endpoint. Liveness never checks dependencies either: restarting a pod does not fix Redis.
+
+## Graceful shutdown in three phases
+
+**Problem.** A rolling update sends SIGTERM to pods that still hold long SSE streams, and the Service keeps routing new requests to a pod for a moment after it starts terminating. The previous shutdown waited for requests but did not fail readiness, kept serving keep-alive connections, and exited after 30 s without waiting for cut-off requests to settle.
+**Decision.** Fail readiness and disable keep-alives, keep serving for a drain delay, close the listener and wait for running requests up to a timeout, then cut the rest and wait a few seconds for their wrap-up (settlement) before exiting. In Kubernetes a `preStop` sleep covers the time between the pod being marked terminating and kube-proxy removing it.
+**Trade-off.** A pod takes up to drain delay + timeout + wrap-up to stop, and `terminationGracePeriodSeconds` must cover all of it. Streams longer than the timeout are still cut, and their clients see a broken stream.
+
 ## Weighted random permutation for routing
 
 **Problem.** Picking one provider by weight does not say where a retry should go.

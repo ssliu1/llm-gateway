@@ -44,6 +44,9 @@ type Server struct {
 	ChaosEnabled bool
 	// DemoKey is a development API key the Playground may offer with one click. Only set in demo mode.
 	DemoKey string
+	// Stopping is closed when the instance starts shutting down. Live streams end then (the console reconnects
+	// to another instance), so an open console never holds up a shutdown. Nil means never.
+	Stopping <-chan struct{}
 
 	lastRollup atomic.Int64 // unix nanos of the last on-demand rollup refresh
 }

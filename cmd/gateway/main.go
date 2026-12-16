@@ -31,6 +31,7 @@ import (
 	"github.com/ssliu1/llm-gateway/internal/ratelimit"
 	"github.com/ssliu1/llm-gateway/internal/resilience"
 	"github.com/ssliu1/llm-gateway/internal/seed"
+	"github.com/ssliu1/llm-gateway/internal/shutdown"
 	"github.com/ssliu1/llm-gateway/internal/tracing"
 	"github.com/ssliu1/llm-gateway/internal/usage"
 	"github.com/ssliu1/llm-gateway/migrations"
@@ -148,12 +149,25 @@ func run() error {
 		root.Handle("/admin/api/", adm.Routes())
 	}
 
-	return listenAndServe(ctx, &http.Server{
+	srv := shutdown.New(&http.Server{
 		Addr:              env("HTTP_ADDR", ":8080"),
 		Handler:           root,
 		ReadHeaderTimeout: 10 * time.Second,
 		// no WriteTimeout: streaming responses can last a long time
-	})
+	}, shutdownOptions())
+	// Liveness (/healthz) only says the process is up; readiness (/readyz) also fails once shutdown has started.
+	root.HandleFunc("GET /readyz", srv.Ready)
+	return srv.ListenAndServe(ctx)
+}
+
+// shutdownOptions reads the graceful shutdown settings. Setting both durations to 0 switches graceful shutdown off.
+func shutdownOptions() shutdown.Options {
+	return shutdown.Options{
+		DrainDelay: time.Duration(envInt("SHUTDOWN_DRAIN_DELAY_SEC", 5)) * time.Second,
+		Timeout:    time.Duration(envInt("SHUTDOWN_TIMEOUT_SEC", 30)) * time.Second,
+		// finish() settles with its own 5 s timeout, so this is enough for every cut-off request to wrap up
+		WrapUpWait: 6 * time.Second,
+	}
 }
 
 // startTracing sets up trace export, which only happens when OTEL_EXPORTER_OTLP_ENDPOINT is set (otherwise it is a
@@ -287,30 +301,8 @@ func newAdminServer(ctx context.Context, sqlDB *sql.DB, rdb *redis.Client, bill 
 		TokenTTL: 12 * time.Hour, Breakers: breakers, Health: health, Live: live, JaegerURL: env("JAEGER_UI_URL", ""),
 		ChaosEnabled: env("CHAOS_ENABLED", "") == "true",
 		DemoKey:      demoKey(),
+		Stopping:     ctx.Done(), // ctx is cancelled by SIGTERM, at the start of graceful shutdown
 	}, nil
-}
-
-// listenAndServe runs srv until it fails or ctx is cancelled, then shuts down gracefully.
-func listenAndServe(ctx context.Context, srv *http.Server) error {
-	errCh := make(chan error, 1)
-	go func() {
-		slog.Info("gateway started", "addr", srv.Addr)
-		errCh <- srv.ListenAndServe()
-	}()
-
-	select {
-	case err := <-errCh:
-		return err
-	case <-ctx.Done():
-	}
-	slog.Info("shutdown signal received, shutting down gracefully")
-	// stop accepting new connections and wait for in-flight requests (including streams) to finish, for at most 30 seconds
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, context.DeadlineExceeded) {
-		slog.Error("shutting down HTTP server", "err", err)
-	}
-	return nil
 }
 
 // demoKey returns the development API key for the console Playground, but only in demo mode (seeded data and chaos

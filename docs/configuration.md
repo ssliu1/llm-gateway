@@ -17,6 +17,8 @@ All configuration is through environment variables. `deploy/docker-compose.yml` 
 | `HEALTH_INTERVAL_SEC` | `10` | no | Interval of active provider health probes (`GET /v1/models`). `0` disables probing. A hanging provider is detected after about three intervals. |
 | `JAEGER_UI_URL` | none | no | Base URL of the Jaeger UI as seen from the browser, for example `http://localhost:16686`. The console uses it to link a request to its trace. |
 | `CHAOS_ENABLED` | unset | no | Set to `true` to enable the fault-injection endpoints behind the console's Chaos page. They can only reach providers of kind `mock`, but they exist for development and demos: leave this unset in production. When unset the endpoints answer 404. |
+| `SHUTDOWN_DRAIN_DELAY_SEC` | `5` | no | After SIGTERM, how long the gateway keeps serving with readiness failing, so the load balancer stops sending it requests. Compose sets `0` (nothing to drain). |
+| `SHUTDOWN_TIMEOUT_SEC` | `30` | no | After the listener is closed, how long running requests (including SSE streams) may take to finish before they are cut off. With both shutdown settings at `0` there is no graceful shutdown: streams are cut at once. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | none | no | OTLP/HTTP endpoint for traces, for example `http://otel-collector:4318`. Tracing is off when unset. The standard `OTEL_*` variables (such as `OTEL_SERVICE_NAME`) are honoured. |
 
 ## Development seed
@@ -57,6 +59,8 @@ Used by `make demo` (`deploy/docker-compose.demo.yml`). Its traffic is for displ
 `deploy/docker-compose.yml` forwards these from your shell or a `.env` file next to it: `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `ADMIN_JWT_SECRET`, `MASTER_KEY`, `SEED_API_KEY`, `UPSTREAM_HEADER_TIMEOUT_SEC`, `HEALTH_INTERVAL_SEC`, `JAEGER_UI_URL`, `DEMO_RATE` (demo overlay). The built-in defaults are for local use only.
 
 ## Fixed behaviour worth knowing
+
+- Health endpoints: `GET /healthz` (liveness) answers 200 whenever the process can serve HTTP; `GET /readyz` (readiness) answers 200 until shutdown starts and 503 after. Neither checks Redis or MySQL (see [decisions](decisions.md#readiness-does-not-depend-on-redis)).
 
 - Circuit breaker: opens at a 50% failure ratio over the last 20 calls (at least 10), or after 3 consecutive failed health probes; stays open for 30 s, then allows one trial request.
 - Retries: at most 2 retries with jittered exponential backoff, only before the first response byte.
