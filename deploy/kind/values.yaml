@@ -1,0 +1,10 @@
+# Overrides for the local kind cluster: expose the gateway and the console on the node ports that
+# deploy/kind/kind-config.yaml maps to the host (http://localhost:18080 and http://localhost:13000).
+gateway:
+  service:
+    type: NodePort
+    nodePort: 30080
+console:
+  service:
+    type: NodePort
+    nodePort: 30000

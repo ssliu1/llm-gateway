@@ -50,6 +50,18 @@ Short records of choices that shaped the design. Each one was made while buildin
 **Decision.** Fail readiness and disable keep-alives, keep serving for a drain delay, close the listener and wait for running requests up to a timeout, then cut the rest and wait a few seconds for their wrap-up (settlement) before exiting. In Kubernetes a `preStop` sleep covers the time between the pod being marked terminating and kube-proxy removing it.
 **Trade-off.** A pod takes up to drain delay + timeout + wrap-up to stop, and `terminationGracePeriodSeconds` must cover all of it. Streams longer than the timeout are still cut, and their clients see a broken stream.
 
+## Autoscale on requests per pod with the Prometheus Adapter, not KEDA
+
+**Problem.** The HPA should follow load. CPU is a poor signal here: a pod holding hundreds of streams that wait on a slow model uses almost no CPU, and the mock provider makes CPU even less representative. Requests per second per pod is the signal, and the gateway already exports a request counter to Prometheus.
+**Decision.** The Prometheus Adapter serves the 30 s rate of `gw_api_requests_total` per pod on the custom metrics API, and the HPA is a plain `autoscaling/v2` object with a `Pods` metric (target 50 requests/s per pod, 3 to 10 replicas). KEDA was the alternative; it brings an operator, CRDs and its own metrics server for features we do not want: scale to zero (a gateway must stay up) and event sources such as queues or cron. Its Prometheus trigger is an external, cluster-wide query, whereas a `Pods` metric is exactly "QPS per pod" and is visible as such in `kubectl describe hpa`.
+**Trade-off.** The adapter's rule syntax (`seriesQuery`, `metricsQuery` templates) is obscure, and it only discovers new series on its relist interval. If the adapter or Prometheus is down, the HPA cannot read the metric and keeps the current replica count: it fails static, not to zero.
+
+## A request counter that exists before the first request
+
+**Found** when the HPA first showed `<unknown>` on an idle cluster. `gw_requests_total` has model, provider and status labels, so a pod has no series at all until it has served a request; the adapter returned "metric not found" and the HPA had nothing to compute.
+**Decision.** Add `gw_api_requests_total` without labels, incremented at the start of every proxied API request (rejected ones included: they are load too). A counter without labels is exported as 0 from process start.
+**Trade-off.** One more counter per request (an atomic add). Rejected requests count as load, so a flood of bad keys also scales the gateway out, which is the intended behaviour under attack within `maxReplicas`.
+
 ## Weighted random permutation for routing
 
 **Problem.** Picking one provider by weight does not say where a retry should go.

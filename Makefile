@@ -3,10 +3,16 @@ COMPOSE := docker compose -f deploy/docker-compose.yml
 DEMO_COMPOSE := $(COMPOSE) -f deploy/docker-compose.demo.yml
 LOADTEST_COMPOSE := $(COMPOSE) -f loadtest/docker-compose.loadtest.yml
 
-.PHONY: help build test lint up down seed demo loadtest web
+KIND_CLUSTER := llm-gateway
+K8S_NS := llm-gateway
+KUBECTL := kubectl --context kind-$(KIND_CLUSTER)
+HELM := helm --kube-context kind-$(KIND_CLUSTER)
+ADAPTER_CHART_VERSION := 5.4.4
+
+.PHONY: help build test lint up down seed demo loadtest web k8s-images k8s-up k8s-down
 
 help: ## Show this help
-	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
+	@grep -E '^[a-z0-9-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
 
 build: ## Build all Go packages
 	go build ./...
@@ -39,3 +45,22 @@ seed: ## Re-run the development seed (demo org, key and providers) by restarting
 loadtest: ## Run a short k6 smoke scenario (5 req/s for 20 s) against the running stack; see loadtest/results.md for the full drills
 	docker run --rm -i --network deploy_default -v "$(CURDIR)/loadtest:/loadtest" grafana/k6:latest run \
 		-e BASE_URLS=http://gateway:8080 -e RATE=5 -e DURATION=20s /loadtest/chat.js
+
+k8s-images: ## Build the gateway, mock provider and console images for the kind cluster
+	docker build -t llm-gateway/gateway:dev --build-arg TARGET=gateway .
+	docker build -t llm-gateway/mockprovider:dev --build-arg TARGET=mockprovider .
+	docker build -t llm-gateway/console:dev web
+
+k8s-up: k8s-images ## Create a local kind cluster and deploy the Helm chart and the Prometheus Adapter (no cloud services)
+	kind get clusters | grep -qx $(KIND_CLUSTER) || kind create cluster --config deploy/kind/kind-config.yaml
+	kind load docker-image --name $(KIND_CLUSTER) llm-gateway/gateway:dev llm-gateway/mockprovider:dev llm-gateway/console:dev
+	$(HELM) repo add prometheus-community https://prometheus-community.github.io/helm-charts --force-update
+	$(HELM) upgrade --install llm-gateway deploy/helm/llm-gateway -n $(K8S_NS) --create-namespace -f deploy/kind/values.yaml
+	$(HELM) upgrade --install prometheus-adapter prometheus-community/prometheus-adapter --version $(ADAPTER_CHART_VERSION) \
+		-n $(K8S_NS) -f deploy/helm/prometheus-adapter-values.yaml
+	$(KUBECTL) -n $(K8S_NS) rollout restart deployment/gateway  # pick up rebuilt images with the same tag
+	$(KUBECTL) -n $(K8S_NS) rollout status deployment/gateway --timeout=300s
+	@echo "gateway http://localhost:18080  console http://localhost:13000 (placeholder login admin / admin123)"
+
+k8s-down: ## Delete the local kind cluster and everything in it
+	kind delete cluster --name $(KIND_CLUSTER)

@@ -92,6 +92,33 @@ Finished requests are published to an in-memory ring buffer (`internal/livefeed`
 
 The topology page combines the breaker state and last probe of each provider with request and error counts from the same buffer. The chaos page forwards faults to the `/admin/faults` endpoint of registered `mock` providers, and only when `CHAOS_ENABLED=true`.
 
+## Kubernetes deployment
+
+The Helm chart in `deploy/helm/llm-gateway` runs the whole stack in one namespace; `make k8s-up` installs it on a local kind cluster together with the Prometheus Adapter.
+
+```mermaid
+flowchart LR
+    Client --> Svc[Service gateway]
+    Svc --> GW1[gateway pod]
+    Svc --> GW2[gateway pod]
+    Svc --> GW3[gateway pod ...]
+    GW1 & GW2 & GW3 --> MySQL[(MySQL StatefulSet)]
+    GW1 & GW2 & GW3 --> Redis[(Redis)]
+    GW1 & GW2 & GW3 --> Mock[mockprovider]
+    Prom[Prometheus] -.->|scrape pods| GW1 & GW2 & GW3
+    Adapter[Prometheus Adapter] -.->|gw_api_requests_total| Prom
+    HPA -.->|custom.metrics API| Adapter
+    HPA -->|replicas 3-10| GW1
+    Console[console nginx] -->|/admin/api, /v1| Svc
+```
+
+- **Configuration.** Plain settings in the `gateway-config` ConfigMap; `MASTER_KEY`, the admin password, the JWT secret and the MySQL DSN in a Secret (placeholders in the chart, or an existing Secret). A change rolls the pods through a checksum annotation.
+- **Probes.** Startup and liveness on `/healthz`, readiness on `/readyz` (see Probes and graceful shutdown above). An init container waits for MySQL and Redis, because migrations run at startup.
+- **Rolling update and shutdown.** `maxSurge: 1, maxUnavailable: 0`. A terminating pod first sleeps in `preStop` (5 s) while kube-proxy stops sending it new connections, then gets SIGTERM and runs the three shutdown phases (5 s drain, up to 60 s for streams). `terminationGracePeriodSeconds` is computed from these values plus 10 s.
+- **Autoscaling.** Prometheus discovers gateway pods through the Kubernetes API and labels each series with its pod. The Prometheus Adapter serves `gw_requests_per_second` (the 30 s rate of `gw_api_requests_total`) per pod, and the HPA keeps the average at 50 requests/s per pod, between 3 and 10 replicas. Scale-up has no stabilization window; scale-down waits 5 minutes and removes one pod per minute.
+- **Disruptions.** A PodDisruptionBudget allows at most one gateway pod to be evicted at a time.
+- **State.** MySQL is a single-replica StatefulSet with a volume; Redis has no persistence (counters, cache and idempotency records only). Neither is highly available in this chart.
+
 ## Data model
 
 | Table | Purpose |
@@ -121,5 +148,6 @@ internal/{auth,config,billing,budget,cache,idempotency,ratelimit,
 migrations/                     SQL migrations, applied at startup
 web/                            React console
 deploy/                         docker compose, Prometheus and collector config
+deploy/helm, deploy/kind         Helm chart, Prometheus Adapter values, kind cluster config
 loadtest/                       k6 scripts and results
 ```
