@@ -22,6 +22,7 @@ import (
 	"github.com/ssliu1/llm-gateway/internal/budget"
 	"github.com/ssliu1/llm-gateway/internal/cache"
 	"github.com/ssliu1/llm-gateway/internal/config"
+	"github.com/ssliu1/llm-gateway/internal/connage"
 	"github.com/ssliu1/llm-gateway/internal/crypto"
 	"github.com/ssliu1/llm-gateway/internal/db"
 	"github.com/ssliu1/llm-gateway/internal/idempotency"
@@ -149,9 +150,13 @@ func run() error {
 		root.Handle("/admin/api/", adm.Routes())
 	}
 
+	// Ask clients to reconnect once a keep-alive connection is older than HTTP_MAX_CONN_AGE_SEC, so a load balancer
+	// that balances connections (a Kubernetes Service) can spread them over pods the autoscaler just added.
+	maxConnAge := time.Duration(envInt("HTTP_MAX_CONN_AGE_SEC", 0)) * time.Second
 	srv := shutdown.New(&http.Server{
 		Addr:              env("HTTP_ADDR", ":8080"),
-		Handler:           root,
+		Handler:           connage.Limit(maxConnAge, root),
+		ConnContext:       connage.ConnContext,
 		ReadHeaderTimeout: 10 * time.Second,
 		// no WriteTimeout: streaming responses can last a long time
 	}, shutdownOptions())
