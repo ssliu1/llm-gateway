@@ -27,6 +27,8 @@ type Metrics struct {
 	ConfigVersion  prometheus.Gauge
 	Cost           *prometheus.CounterVec // model; micro-units charged
 	LimiterDegrade prometheus.Counter     // times the local fallback limiter was used because Redis was down
+	// BalanceFallback counts balance reservations made in MySQL because the Redis copy could not be used.
+	BalanceFallback prometheus.Counter
 	// APIRequests counts every request received on the proxied API, whatever its outcome. It has no labels, so it is
 	// exported (as 0) from the moment the process starts; the HPA scales on its per-pod rate, and a pod that has not
 	// served anything yet must still report a value. Requests above only has a series after the first request.
@@ -71,12 +73,14 @@ func NewMetrics() *Metrics {
 			Name: "gw_ratelimit_degraded_total", Help: "Times the local fallback limiter was used because Redis was unavailable"}),
 		APIRequests: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "gw_api_requests_total", Help: "Requests received on the proxied API endpoints, all outcomes"}),
+		BalanceFallback: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "gw_balance_mysql_fallback_total", Help: "Balance reservations made in MySQL because Redis could not be used"}),
 	}
 	// Go runtime metrics (goroutines, memory, GC) are needed for the concurrent-stream load test.
 	m.Reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	m.Reg.MustRegister(m.Requests, m.Duration, m.TTFT, m.Tokens, m.RateLimited, m.Failover,
 		m.BreakerState, m.UsageDropped, m.IdemReplays, m.CacheHits, m.ProviderUp, m.ProbeLatency, m.ConfigVersion, m.Cost, m.LimiterDegrade,
-		m.APIRequests)
+		m.APIRequests, m.BalanceFallback)
 	return m
 }
 
