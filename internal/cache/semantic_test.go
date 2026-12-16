@@ -107,3 +107,20 @@ func TestSemanticBucketKeepsTheNewestEntriesUnderConcurrentWrites(t *testing.T) 
 		t.Fatalf("newest entry must be found: %q %v", key, found)
 	}
 }
+
+func TestSemanticSkipsMalformedAndForeignEntries(t *testing.T) {
+	rdb := testutil.NewRedis(t)
+	s := NewSemantic(rdb, time.Minute, 0.5)
+	ctx := context.Background()
+	for _, junk := range []string{"", "x", "\xff\xffshort", `{"k":"cache:json","v":[1,0]}`} {
+		rdb.LPush(ctx, "scache:b", junk)
+	}
+	s.Add(ctx, "scache:b", []float64{1, 0, 0}, "cache:other-model") // 3 dimensions: another embedding model
+	if _, _, found, err := s.Lookup(ctx, "scache:b", []float64{1, 0}); err != nil || found {
+		t.Fatalf("malformed or foreign entries must never match: found=%v err=%v", found, err)
+	}
+	s.Add(ctx, "scache:b", []float64{1, 0}, "cache:good")
+	if key, _, found, _ := s.Lookup(ctx, "scache:b", []float64{1, 0}); !found || key != "cache:good" {
+		t.Fatalf("a good entry next to junk must still be found: %q %v", key, found)
+	}
+}
