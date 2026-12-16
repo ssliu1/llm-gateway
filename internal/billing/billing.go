@@ -1,3 +1,16 @@
+// Package billing owns the prepaid balances: reservations before a request, settlement after it, top-ups and the
+// reconciliation of reservations that were never closed.
+//
+// MySQL is the source of truth. Every money movement is a row in the balance_txns ledger, and accounts holds the
+// balance and the reserved (frozen) amount per organization. Two details keep one busy organization from serializing
+// on its accounts row:
+//
+//   - Reservations are checked and deducted in a Redis copy of the balance by a Lua script (see redis.go). The ledger
+//     row is still written before the upstream call, but it does not touch the accounts row.
+//   - Settle and release rows are written to the ledger only. A folder (fold.go) adds unapplied ledger rows to the
+//     accounts row in batches, about once a second.
+//
+// When Redis cannot be used, reservations fall back to a conditional UPDATE in MySQL (mysql.go).
 package billing
 
 import (
@@ -9,6 +22,7 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+	"github.com/redis/go-redis/v9"
 )
 
 var (
@@ -23,14 +37,27 @@ var (
 	ErrDuplicateRequest = errors.New("a reservation for this request id already exists")
 )
 
-// Service owns all balance changes. Balance is real money, so it lives in MySQL (not Redis):
-// every change happens in a transaction together with its ledger row.
+// Service owns all balance changes.
 type Service struct {
-	db *sql.DB
+	db  *sql.DB
+	rdb redis.UniversalClient // nil: every reservation is made in MySQL
+
+	// OnFallback, if set, is called when a reservation is made in MySQL because Redis could not be used.
+	OnFallback func()
+	// CopyTTL is how long a Redis copy of a balance lives before it is loaded again from MySQL.
+	CopyTTL time.Duration
+	// RecheckAfter: when a copy older than this says the balance is insufficient, it is loaded again once before the
+	// request is refused, so a copy that is lower than the truth (see redis.go) cannot refuse requests for long.
+	RecheckAfter time.Duration
 }
 
-// New returns a billing service backed by the given database.
+// New returns a billing service that reserves balance in MySQL only.
 func New(db *sql.DB) *Service { return &Service{db: db} }
+
+// NewWithRedis returns a billing service that reserves balance in Redis and falls back to MySQL when Redis fails.
+func NewWithRedis(db *sql.DB, rdb redis.UniversalClient) *Service {
+	return &Service{db: db, rdb: rdb, CopyTTL: 10 * time.Minute, RecheckAfter: 5 * time.Second}
+}
 
 // TopUp adds money to an org account (manual credit; there is no online payment).
 // ref makes the credit idempotent: repeating the same ref does nothing the second time.
@@ -38,13 +65,19 @@ func (s *Service) TopUp(ctx context.Context, orgID, amount int64, ref string) er
 	if amount <= 0 {
 		return fmt.Errorf("top up amount must be positive, got %d", amount)
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return fmt.Errorf("begin top up: %w", err)
 	}
 	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT IGNORE INTO accounts (org_id) VALUES (?)`, orgID); err != nil {
+		return fmt.Errorf("create account: %w", err)
+	}
+	if err := lockAndFold(ctx, tx, orgID); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO balance_txns (org_id, request_id, type, amount_micros) VALUES (?, ?, 'topup', ?)`,
+		`INSERT INTO balance_txns (org_id, request_id, type, amount_micros, applied) VALUES (?, ?, 'topup', ?, 1)`,
 		orgID, "topup-"+ref, amount); err != nil {
 		if isDuplicate(err) {
 			return nil // already credited
@@ -52,59 +85,27 @@ func (s *Service) TopUp(ctx context.Context, orgID, amount int64, ref string) er
 		return fmt.Errorf("insert top up ledger row: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO accounts (org_id, balance_micros) VALUES (?, ?)
-		 ON DUPLICATE KEY UPDATE balance_micros = balance_micros + VALUES(balance_micros)`,
-		orgID, amount); err != nil {
+		`UPDATE accounts SET balance_micros = balance_micros + ? WHERE org_id = ?`, amount, orgID); err != nil {
 		return fmt.Errorf("credit account: %w", err)
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit top up: %w", err)
+	}
+	// The Redis copy does not have the new money: drop it so the next reservation loads the balance again.
+	s.dropCopy(ctx, orgID)
+	return nil
 }
 
-// Freeze reserves amount for a request before it is sent upstream.
+// Freeze reserves amount for a request before it is sent upstream. It returns the spendable balance after the
+// reservation, ErrInsufficient, or ErrDuplicateRequest when the request id already has a reservation.
 //
-// The core is one conditional UPDATE: "balance_micros >= amount" is checked and the money moved in a single
-// atomic statement, so 100 concurrent requests against a balance that only covers 5 reservations succeed
-// exactly 5 times and the balance can never go negative. Compared with SELECT-then-UPDATE (race window)
-// or SELECT ... FOR UPDATE (every request serializes on a row lock for the whole transaction),
-// the conditional UPDATE only holds the row lock for the single statement.
-//
-// It returns the spendable balance after the reservation.
+// Either way the reservation ends up as a 'freeze' row in the ledger before the upstream is called, so a crash
+// cannot lose it (the reconciler returns it) and a repeated idempotent request collides on UNIQUE(request_id, type).
 func (s *Service) Freeze(ctx context.Context, orgID int64, requestID string, amount int64) (int64, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, fmt.Errorf("begin freeze: %w", err)
+	if s.rdb == nil {
+		return s.freezeMySQL(ctx, orgID, requestID, amount)
 	}
-	defer tx.Rollback()
-
-	res, err := tx.ExecContext(ctx,
-		`UPDATE accounts SET balance_micros = balance_micros - ?, frozen_micros = frozen_micros + ?
-		 WHERE org_id = ? AND balance_micros >= ?`, amount, amount, orgID, amount)
-	if err != nil {
-		return 0, fmt.Errorf("freeze update: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("freeze rows affected: %w", err)
-	}
-	if n == 0 {
-		return 0, ErrInsufficient // either no account or not enough balance
-	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO balance_txns (org_id, request_id, type, amount_micros) VALUES (?, ?, 'freeze', ?)`,
-		orgID, requestID, amount); err != nil {
-		if isDuplicate(err) {
-			return 0, ErrDuplicateRequest // the transaction rolls back, so the balance is untouched
-		}
-		return 0, fmt.Errorf("insert freeze ledger row: %w", err)
-	}
-	var balance int64
-	if err := tx.QueryRowContext(ctx, `SELECT balance_micros FROM accounts WHERE org_id = ?`, orgID).Scan(&balance); err != nil {
-		return 0, fmt.Errorf("read balance: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("commit freeze: %w", err)
-	}
-	return balance, nil
+	return s.freezeRedis(ctx, orgID, requestID, amount)
 }
 
 // ReleasedAttempts counts the reservations whose request id starts with prefix and that were released in full
@@ -139,6 +140,11 @@ func (s *Service) Release(ctx context.Context, orgID int64, requestID string) er
 // The freeze ledger row is locked with SELECT ... FOR UPDATE first. A settle and a reconciliation release for
 // the same request therefore serialize on that row, and the loser sees the other's ledger row and stops.
 // UNIQUE(request_id, type) is the second line of defense against double settlement.
+//
+// The closing row is written with applied = 0 and the accounts row is not touched here: the folder adds it to the
+// account later. The returned money goes back to the Redis copy right away, but only to the copy that was current
+// when this transaction committed (the epoch read under a shared lock below). A copy loaded later was read from
+// MySQL after this commit and already contains the refund; adding it again would create money.
 func (s *Service) close(ctx context.Context, orgID int64, requestID string, cost int64, typ string) (int64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -146,6 +152,14 @@ func (s *Service) close(ctx context.Context, orgID int64, requestID string, cost
 	}
 	defer tx.Rollback()
 
+	var epoch int64
+	if s.rdb != nil {
+		// A shared lock: closes do not wait for each other, only for a load or a fold of this org.
+		err := tx.QueryRowContext(ctx, `SELECT epoch FROM accounts WHERE org_id = ? FOR SHARE`, orgID).Scan(&epoch)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return 0, fmt.Errorf("read account epoch: %w", err)
+		}
+	}
 	var frozen int64
 	err = tx.QueryRowContext(ctx,
 		`SELECT amount_micros FROM balance_txns WHERE request_id = ? AND type = 'freeze' FOR UPDATE`, requestID).Scan(&frozen)
@@ -164,28 +178,20 @@ func (s *Service) close(ctx context.Context, orgID int64, requestID string, cost
 		return 0, ErrAlreadyClosed
 	}
 
-	charged := cost
-	if charged > frozen {
-		charged = frozen
-	}
-	if charged < 0 {
-		charged = 0
-	}
+	charged := min(max(cost, 0), frozen)
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO balance_txns (org_id, request_id, type, amount_micros) VALUES (?, ?, ?, ?)`,
+		`INSERT INTO balance_txns (org_id, request_id, type, amount_micros, applied) VALUES (?, ?, ?, ?, 0)`,
 		orgID, requestID, typ, charged); err != nil {
 		if isDuplicate(err) {
 			return 0, ErrAlreadyClosed
 		}
 		return 0, fmt.Errorf("insert %s ledger row: %w", typ, err)
 	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE accounts SET frozen_micros = frozen_micros - ?, balance_micros = balance_micros + ? WHERE org_id = ?`,
-		frozen, frozen-charged, orgID); err != nil {
-		return 0, fmt.Errorf("update account on %s: %w", typ, err)
-	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("commit %s: %w", typ, err)
+	}
+	if s.rdb != nil && frozen > charged {
+		s.credit(ctx, orgID, epoch, frozen-charged)
 	}
 	return charged, nil
 }
@@ -258,8 +264,12 @@ type Account struct {
 	Frozen  int64
 }
 
-// Get returns the account of an org (zero values if it does not exist).
+// Get returns the account of an org (zero values if it does not exist). It folds pending ledger rows first, so the
+// numbers include every settled request.
 func (s *Service) Get(ctx context.Context, orgID int64) (Account, error) {
+	if err := s.Fold(ctx, orgID); err != nil {
+		return Account{}, err
+	}
 	var a Account
 	err := s.db.QueryRowContext(ctx, `SELECT balance_micros, frozen_micros FROM accounts WHERE org_id = ?`, orgID).
 		Scan(&a.Balance, &a.Frozen)
