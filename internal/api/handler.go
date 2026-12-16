@@ -51,6 +51,17 @@ type Options struct {
 	NonStreamTimeout time.Duration // timeout of one upstream call of a non-streaming request (including reading the whole body)
 	IdemCaptureMax   int           // maximum size of a streaming response saved for idempotent replay
 
+	// StreamMaxDuration is the longest a streaming request may run, from arrival to the last byte. A stream still
+	// running then is ended with an error event. It exists for billing: see StaleAfter.
+	StreamMaxDuration time.Duration
+	// FirstByteTimeout is how long a streaming attempt may wait for the first byte after the upstream's response
+	// headers. Expiry is an upstream failure (counted by the breaker), and the request is retried or failed over:
+	// nothing has been sent to the client yet. Waiting for the headers is bounded by the HTTP client.
+	FirstByteTimeout time.Duration
+	// StreamIdleTimeout is the longest gap allowed between two lines of a stream after the first byte. Expiry ends
+	// the stream with an error event and counts as an upstream failure.
+	StreamIdleTimeout time.Duration
+
 	// SemanticEmbedModel is the model alias used to embed questions for the semantic cache (Handler.Semantic).
 	SemanticEmbedModel string
 	// SemanticEmbedTimeout bounds the embedding call of one lookup, retries included. When it runs out the lookup
@@ -70,9 +81,46 @@ func DefaultOptions() Options {
 		NonStreamTimeout: 120 * time.Second,
 		IdemCaptureMax:   1 << 20,
 
+		StreamMaxDuration: 5 * time.Minute,
+		FirstByteTimeout:  60 * time.Second,
+		StreamIdleTimeout: 60 * time.Second,
+
 		SemanticEmbedModel:   "embed-default",
 		SemanticEmbedTimeout: 2 * time.Second,
 	}
+}
+
+// finishTimeout bounds the wrap-up of one request (settlement, idempotency, cache) after it ended.
+const finishTimeout = 5 * time.Second
+
+// LongestRequest is an upper bound on how long one proxied request can hold its resources (balance reservation,
+// concurrency slot, idempotency lock), wrap-up included:
+//   - a stream ends at StreamMaxDuration at the latest (its context carries that deadline);
+//   - a non-streaming request makes at most MaxRetries+1 attempts of at most NonStreamTimeout each, with at most
+//     RetryMax of backoff between them, after a semantic-cache embedding call of at most SemanticEmbedTimeout.
+//
+// The bound is what makes it safe to release a reservation that is older than StaleAfter: no request can still be
+// running then.
+func (o Options) LongestRequest() time.Duration {
+	nonStream := o.SemanticEmbedTimeout + time.Duration(o.MaxRetries+1)*o.NonStreamTimeout + time.Duration(o.MaxRetries)*o.RetryMax
+	return max(o.StreamMaxDuration, nonStream) + finishTimeout
+}
+
+// StaleAfter is the age after which a request's leftovers may be treated as abandoned (its instance crashed): the
+// reconciler releases reservations older than this, and the idempotency in-progress placeholder and concurrency
+// slots expire after it. It is LongestRequest plus a margin of half of it (at least a minute), rounded up to a whole
+// minute. With the defaults that is 10 minutes.
+//
+// Before this was derived, the three were fixed at 10 minutes and streams had no limit at all, so a stream that ran
+// longer had its reservation released by the reconciler while it was still running, and was then served for free
+// (issue #24).
+func (o Options) StaleAfter() time.Duration {
+	l := o.LongestRequest()
+	d := l + max(l/2, time.Minute)
+	if r := d % time.Minute; r != 0 {
+		d += time.Minute - r // round up to a whole minute
+	}
+	return d
 }
 
 // Handler holds all dependencies.
@@ -207,8 +255,18 @@ func (h *Handler) serve(ep endpoint, w http.ResponseWriter, r *http.Request) {
 	}
 	defer h.finish(ctx, st)
 
-	if !c.parseRequest() || !c.checkIdempotency() || !c.checkRateLimit() ||
-		!c.acquireConcurrencySlot() || !c.checkBudget() {
+	if !c.parseRequest() {
+		return
+	}
+	// A stream may not outlive StreamMaxDuration (counted from arrival): the deadline goes on the context used by
+	// every later stage, including the upstream call and the relay. Non-streaming requests are bounded by their
+	// attempt timeouts (see LongestRequest).
+	if c.isStream && h.Opt.StreamMaxDuration > 0 {
+		var cancel context.CancelFunc
+		c.ctx, cancel = context.WithDeadline(c.ctx, st.start.Add(h.Opt.StreamMaxDuration))
+		defer cancel()
+	}
+	if !c.checkIdempotency() || !c.checkRateLimit() || !c.acquireConcurrencySlot() || !c.checkBudget() {
 		return
 	}
 	if c.serveFromCache() || !c.reserveBalance() {
@@ -620,7 +678,7 @@ func (c *call) forward() {
 
 	t1 := time.Now()
 	if c.isStream {
-		h.replyStream(c.w, c.ctx, st, up)
+		h.replyStream(c.w, c.r.Context(), c.ctx, st, up)
 	} else {
 		h.replyNonStream(c.w, st, up)
 	}
@@ -630,6 +688,10 @@ func (c *call) forward() {
 // relayFailure turns a failed upstream call into the response the client gets.
 func (c *call) relayFailure(fail *upstreamFail) {
 	switch {
+	case fail.clientGone && c.r.Context().Err() == nil:
+		// The client is still there: the request's own deadline (StreamMaxDuration) passed before any byte came.
+		c.reject(http.StatusGatewayTimeout, "timeout_error", "stream_max_duration",
+			"the stream did not start within the maximum stream duration")
 	case fail.clientGone:
 		c.st.status = 499 // nginx convention: client closed the connection
 	case fail.passthrough != nil:

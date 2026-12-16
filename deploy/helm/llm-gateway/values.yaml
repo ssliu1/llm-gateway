@@ -26,6 +26,12 @@ gateway:
   replicas: 3 # used only when autoscaling is disabled; otherwise the HPA owns the replica count
   adminUsername: admin
   upstreamHeaderTimeoutSec: 60
+  # Streams: the longest a stream may run (must be > 0; the reconciler threshold and other cleanup TTLs are derived
+  # from it), the wait for the first byte after the headers, and the longest gap between lines. See docs/configuration.md.
+  stream:
+    maxDurationSeconds: 300
+    firstByteTimeoutSeconds: 60
+    idleTimeoutSeconds: 60
   healthIntervalSec: 10
   # Clients are asked to reconnect once a keep-alive connection is older than this, so the Service can spread
   # connections over pods the HPA added (it balances connections, not requests). 0 = never.

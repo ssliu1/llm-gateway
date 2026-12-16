@@ -119,7 +119,6 @@ Measured with k6 against the mock provider on one laptop (Apple M4, everything i
 The project is in maintenance mode after v0.8; these are known gaps, not plans with dates.
 
 - **Real tokenizer**: count input tokens with the model's tokenizer instead of estimating from body length, so reservations and rate limits are tighter.
-- **Concurrency semaphore renewal**: renew the slot of a long stream instead of relying on a fixed 10-minute expiry.
 - **Provider credential key rotation**: re-encrypt stored provider keys under a new master key without downtime.
 - **Latency-based routing**: weight routes by measured latency and error rate, not only by static weights and priorities.
 - **Self-hosted model backend**: route to models served in the same cluster (an OpenAI-compatible server such as vLLM) with GPU-aware capacity limits.
