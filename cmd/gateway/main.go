@@ -76,6 +76,12 @@ func run() error {
 		return err
 	}
 	defer sqlDB.Close()
+	// Every instance has its own pool, so replicas x pool size must stay below MySQL's max_connections. With 7
+	// replicas and the old fixed 50, the HPA experiment hit "Error 1040: Too many connections" (MySQL default 151).
+	if n := envInt("MYSQL_MAX_OPEN_CONNS", 50); n > 0 {
+		sqlDB.SetMaxOpenConns(n)
+		sqlDB.SetMaxIdleConns(min(n, 20))
+	}
 	if err := db.Migrate(ctx, sqlDB, migrations.FS); err != nil {
 		return err
 	}
