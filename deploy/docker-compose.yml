@@ -13,6 +13,10 @@ services:
 
   redis:
     image: redis:7-alpine
+    # No persistence, on purpose: Redis holds the balance copies used for reservations, and a copy restored from an
+    # older snapshot could be higher than the real balance (overspending, see docs/decisions.md). An empty Redis after
+    # a restart is safe; the copies are loaded again from MySQL.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 3s

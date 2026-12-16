@@ -67,7 +67,9 @@ spec:
   ports:
     - { name: redis, port: 6379 }
 ---
-# Redis holds counters, cache and idempotency records only, so it runs without persistence.
+# Redis holds counters, cache, idempotency records and the balance copies used for reservations. It must run without
+# persistence: a balance copy restored from an older snapshot could be higher than the real balance. The flags make
+# that explicit instead of relying on the image's defaults; there is no volume either.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -86,6 +88,7 @@ spec:
         - name: redis
           image: {{ .Values.images.redis }}
           imagePullPolicy: {{ .Values.images.pullPolicy }}
+          args: ["redis-server", "--save", "", "--appendonly", "no"]
           ports:
             - { name: redis, containerPort: 6379 }
           readinessProbe:

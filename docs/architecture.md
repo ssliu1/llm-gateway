@@ -70,6 +70,7 @@ sequenceDiagram
     Note over M: folder, every second: add applied = 0 rows to accounts
 ```
 
+- **The Redis must not persist.** A copy restored from an older RDB or AOF snapshot keeps its epoch but may have more `avail` than the truth (the deductions after the snapshot are lost), and the epoch check cannot see that. Compose and the chart run Redis with persistence off; after a restart Redis is empty and every copy is loaded again from MySQL.
 - **Loading a copy** locks the accounts row exclusively, folds pending ledger rows (so the balance is top-ups − charges − open reservations), increases `accounts.epoch` and stores `{avail, epoch, loaded}` in Redis for 10 minutes. One instance loads at a time (a Redis lock).
 - **The epoch is the fence.** A freeze row is only written while the epoch is the copy's, and anything that changes money without going through the copy (loading, a MySQL reservation) increases it. Money returned is credited only to the copy that was current when the return was committed. So a copy can be lower than the truth (after a crash between the two steps, a failed credit, a lost Redis), but never higher: no overspending. A copy older than 5 s that would refuse a request is loaded again first.
 - **Redis unavailable.** The reservation falls back to MySQL: fold, conditional `UPDATE ... WHERE balance_micros >= ?` (a `CHECK` constraint backs it up), epoch + 1. `BALANCE_MODE=mysql` uses only this path. See [decisions](decisions.md#when-redis-is-unavailable-reserve-in-mysql).

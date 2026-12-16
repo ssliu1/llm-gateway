@@ -3,6 +3,8 @@
 ## Unreleased
 - Streams have a maximum duration (`STREAM_MAX_DURATION_SEC`, default 300 s); the reconciler threshold, the idempotency in-progress TTL and the concurrency-slot TTL are derived from the longest a request can run (10 minutes with the defaults). Before, a stream that outlived the fixed 10-minute reconciler threshold was served for free (issue #24).
 - Streaming upstream calls have a first-byte timeout after the response headers (`UPSTREAM_FIRST_BYTE_TIMEOUT_SEC`, retried or failed over) and an idle timeout between lines (`UPSTREAM_IDLE_TIMEOUT_SEC`); both count as provider failures. Before, a provider that sent headers and then stalled was never failed over (issue #25). Mock fault `stall_after_headers`.
+- Redis runs without persistence in Compose (`--save "" --appendonly no`) and explicitly in the chart: a balance copy restored from an older snapshot could be higher than the real balance (issue #29). Documented in configuration, architecture and decisions.
+- Failed admin logins are limited per username (`ADMIN_LOGIN_FAILURES_PER_MIN`, default 10) and per client address (`ADMIN_LOGIN_FAILURES_PER_MIN_PER_ADDRESS`, default 30) with the Redis token buckets; `429` with `Retry-After` (issue #30). The local fallback limiter now also takes refunds while Redis is down.
 
 ## v0.8 - balance hot row and semantic cache
 - Balance reservations in a Redis copy of each organization's balance (Lua check-and-deduct), recorded in the ledger only while `accounts.epoch` still matches the copy; settle and release only write ledger rows, which a folder adds to `accounts` every second. One organization went from 613 to 2,952 requests/s at a 3000 target on the test machine (`loadtest/results.md` section 14).
