@@ -18,6 +18,7 @@ All configuration is through environment variables. `deploy/docker-compose.yml` 
 | `JAEGER_UI_URL` | none | no | Base URL of the Jaeger UI as seen from the browser, for example `http://localhost:16686`. The console uses it to link a request to its trace. |
 | `CHAOS_ENABLED` | unset | no | Set to `true` to enable the fault-injection endpoints behind the console's Chaos page. They can only reach providers of kind `mock`, but they exist for development and demos: leave this unset in production. When unset the endpoints answer 404. |
 | `HTTP_MAX_CONN_AGE_SEC` | `0` (off) | no | Once a client's keep-alive connection is older than this, the next response carries `Connection: close` so the client reconnects. Behind a Kubernetes Service (which balances connections, not requests) this lets new pods get a share of the load. The chart sets `30`. |
+| `BALANCE_MODE` | `redis` | no | `redis`: reserve balance in a Redis copy of each organization's balance (falls back to MySQL per request when Redis fails). `mysql`: every reservation updates the organization's `accounts` row, which limits one organization to about 700 requests/s. Upgrading from v0.7: deploy with `mysql` first and switch to `redis` when no v0.7 instance is left (see [decisions](decisions.md#upgrade-from-v07-in-two-steps)). |
 | `MYSQL_MAX_OPEN_CONNS` | `50` | no | MySQL connection pool size per instance (idle connections: at most 20). Replicas × this must stay below MySQL's `max_connections`. The chart sets `20`. |
 | `SHUTDOWN_DRAIN_DELAY_SEC` | `5` | no | After SIGTERM, how long the gateway keeps serving with readiness failing, so the load balancer stops sending it requests. Compose sets `0` (nothing to drain). |
 | `SHUTDOWN_TIMEOUT_SEC` | `30` | no | After the listener is closed, how long running requests (including SSE streams) may take to finish before they are cut off. With both shutdown settings at `0` there is no graceful shutdown: streams are cut at once. |
@@ -76,6 +77,7 @@ Used by `make demo` (`deploy/docker-compose.demo.yml`). Its traffic is for displ
 | `gateway.autoscaling.minReplicas` / `maxReplicas` | `3` / `10` | HPA bounds. |
 | `gateway.autoscaling.targetRequestsPerPod` | `50` | Target average requests/s per pod. |
 | `gateway.maxConnAgeSeconds` | `30` | `HTTP_MAX_CONN_AGE_SEC`. |
+| `gateway.balanceMode` | `redis` | `BALANCE_MODE`. |
 | `gateway.mysqlMaxOpenConns` | `20` | `MYSQL_MAX_OPEN_CONNS`. Keep (`maxReplicas` + 1) × this below `mysql.maxConnections`. |
 | `mysql.maxConnections` | `300` | MySQL `--max-connections` (MySQL's default 151 ran out with 7 gateway pods of 50 connections). |
 | `gateway.pdb.maxUnavailable` | `1` | PodDisruptionBudget. |
@@ -90,3 +92,4 @@ Used by `make demo` (`deploy/docker-compose.demo.yml`). Its traffic is for displ
 - Retries: at most 2 retries with jittered exponential backoff, only before the first response byte.
 - Usage details are kept for 90 days; the hourly rollup is kept indefinitely.
 - Cached responses expire after 7 days; reserved-but-unsettled balance is released after 10 minutes.
+- Balance: ledger rows are added to `accounts` every second; a Redis balance copy lives 10 minutes; a copy older than 5 s is reloaded before it refuses a request.
