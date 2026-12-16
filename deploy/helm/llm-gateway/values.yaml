@@ -35,6 +35,9 @@ gateway:
     maxDurationSeconds: 300
     firstByteTimeoutSeconds: 60
     idleTimeoutSeconds: 60
+  # Time to finish writing a response after the request's own limit, for clients that stop reading (must be > 0;
+  # it is part of the reconciler threshold). See docs/configuration.md.
+  clientWriteTimeoutSeconds: 20
   healthIntervalSec: 10
   # Clients are asked to reconnect once a keep-alive connection is older than this, so the Service can spread
   # connections over pods the HPA added (it balances connections, not requests). 0 = never.

@@ -143,7 +143,8 @@ func run() error {
 	// Reservations, idempotency locks and concurrency slots older than this belong to a request that can no longer
 	// be running (its instance crashed), because no request may run longer than opt.LongestRequest().
 	staleAfter := opt.StaleAfter()
-	slog.Info("request limits", "stream_max_duration", opt.StreamMaxDuration, "longest_request", opt.LongestRequest(),
+	slog.Info("request limits", "stream_max_duration", opt.StreamMaxDuration, "client_write_timeout", opt.ClientWriteTimeout,
+		"longest_request", opt.LongestRequest(),
 		"stale_after", staleAfter)
 
 	// Background workers stop together when run returns.
@@ -207,17 +208,22 @@ func run() error {
 	return srv.ListenAndServe(ctx)
 }
 
-// requestOptions returns the request pipeline settings, with the stream limits and the semantic cache's embedding
-// model read from the environment. STREAM_MAX_DURATION_SEC must be positive: without a limit a stream could outlive
-// the reconciler threshold and be served for free (issue #24). The two upstream timeouts may be 0 (off).
+// requestOptions returns the request pipeline settings, with the stream limits, the client write timeout and the
+// semantic cache's embedding model read from the environment. STREAM_MAX_DURATION_SEC and CLIENT_WRITE_TIMEOUT_SEC
+// must be positive: without either limit a request could outlive the reconciler threshold and be served for free
+// (issues #24 and #35). The two upstream timeouts may be 0 (off).
 func requestOptions() (api.Options, error) {
 	opt := api.DefaultOptions()
 	opt.SemanticEmbedModel = env("SEMANTIC_CACHE_EMBED_MODEL", opt.SemanticEmbedModel)
 	opt.StreamMaxDuration = time.Duration(envInt("STREAM_MAX_DURATION_SEC", int(opt.StreamMaxDuration/time.Second))) * time.Second
 	opt.FirstByteTimeout = time.Duration(envInt("UPSTREAM_FIRST_BYTE_TIMEOUT_SEC", int(opt.FirstByteTimeout/time.Second))) * time.Second
 	opt.StreamIdleTimeout = time.Duration(envInt("UPSTREAM_IDLE_TIMEOUT_SEC", int(opt.StreamIdleTimeout/time.Second))) * time.Second
+	opt.ClientWriteTimeout = time.Duration(envInt("CLIENT_WRITE_TIMEOUT_SEC", int(opt.ClientWriteTimeout/time.Second))) * time.Second
 	if opt.StreamMaxDuration <= 0 {
 		return opt, fmt.Errorf("STREAM_MAX_DURATION_SEC must be a positive number of seconds, got %q", os.Getenv("STREAM_MAX_DURATION_SEC"))
+	}
+	if opt.ClientWriteTimeout <= 0 {
+		return opt, fmt.Errorf("CLIENT_WRITE_TIMEOUT_SEC must be a positive number of seconds, got %q", os.Getenv("CLIENT_WRITE_TIMEOUT_SEC"))
 	}
 	return opt, nil
 }

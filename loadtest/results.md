@@ -79,6 +79,21 @@ Each run sent 15,001 requests and all returned 200. "Direct" sends the same requ
 Derived: median overhead (gateway median minus direct median) is 1.39, 1.49 and 1.47 ms. Gateway p99 was 27.34 ms in run 1 and 6.27–7.30 ms in runs 2 and 3, so run-to-run variation in the tail is large; run 1 was the first run after the stack started.
 This path includes auth, rate limiter (Redis Lua), balance freeze and settle (two MySQL transactions) and an asynchronous usage write.
 
+**Rerun after the client write deadline** (issue #35: every proxied request sets a write deadline on its connection). 2026-12-16 08:58–09:06 UTC, same machine and Docker VM (Docker 29.10.1, 10 CPUs, 7.75 GiB), k6 v2.4.0 with `--summary-mode=full`. For each code a fresh stack (`docker compose -p <name> ...` with the load test overlay: gateway, MySQL, Redis, `mockprovider` and `mockprovider-b`, no ports published, demo key unlimited; an idle older stack of this project was running on the same VM), a 10 s warm-up through the gateway, then direct (to `mockprovider-b`) and gateway alternately, twice, 30 s at 500 requests/s each. Script: the same `chat.js` commands as above, run by a shell loop; `--summary-export` per run.
+
+| Code | Run | Path | requests ok | avg | median | p90 | p95 | p99 | max |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `eb219bb` (main, before) | 1 | direct | 15,001 / 15,001 | 0.26 ms | 0.23 ms | 0.38 ms | 0.40 ms | 0.49 ms | 6.41 ms |
+| | 1 | gateway | 15,001 / 15,001 | 1.85 ms | 1.53 ms | 2.53 ms | 3.33 ms | 8.46 ms | 20.97 ms |
+| | 2 | direct | 15,001 / 15,001 | 0.27 ms | 0.25 ms | 0.38 ms | 0.40 ms | 0.51 ms | 6.87 ms |
+| | 2 | gateway | 15,001 / 15,001 | 1.85 ms | 1.55 ms | 2.38 ms | 3.14 ms | 9.13 ms | 19.20 ms |
+| `93adc25` (with the write deadline) | 1 | direct | 15,001 / 15,001 | 0.26 ms | 0.22 ms | 0.38 ms | 0.40 ms | 0.51 ms | 6.31 ms |
+| | 1 | gateway | 15,001 / 15,001 | 1.78 ms | 1.52 ms | 2.10 ms | 2.85 ms | 8.55 ms | 19.11 ms |
+| | 2 | direct | 15,001 / 15,001 | 0.25 ms | 0.22 ms | 0.37 ms | 0.39 ms | 0.45 ms | 12.38 ms |
+| | 2 | gateway | 15,001 / 15,001 | 1.80 ms | 1.51 ms | 2.09 ms | 2.96 ms | 9.71 ms | 45.36 ms |
+
+Derived: median overhead 1.30 and 1.30 ms before, 1.30 and 1.29 ms with the write deadline. The deadline adds no measurable time. The overhead was 0.1–0.2 ms lower than in the table above on both codes; that table was measured on a different day and code, so compare the rows of one table, not across tables.
+
 ## 2. Streaming time to first byte (one gateway, 200 requests/s, 20 s, mock: 50 ms first-token delay, 200 tokens/s, 16 tokens)
 
 `http_req_waiting` is the time until the first response byte. The gateway only sends headers after the first upstream byte arrived, so this is the time to first token.
@@ -104,6 +119,37 @@ Derived: TTFB overhead is 0.96 ms at the median and 1.45 ms at p99.
 | | 2 | gateway | 4001 / 4001 | 51.65 ms | 52.85 ms | 53.90 ms | 144.06 ms |
 
 Derived: median TTFB overhead 0.72 and 0.82 ms before, 0.71 and 0.75 ms with the limits; p99 overhead 1.49 and 1.55 ms before, 1.27 and 1.53 ms with the limits. The timers add no measurable time to the first byte; streaming still adds about 1 ms. (The earlier 0.96 ms was measured on a different day and code; compare the rows of one table, not across tables.)
+
+**Rerun after the client write deadline** (issue #35). 2026-12-16, same machine, stacks and k6 as the section 1 rerun, both mocks with `{"first_token_delay_ms":50,"tokens_per_sec":200}`, a 10 s streaming warm-up, then direct and gateway alternately, twice, 20 s at 200 requests/s each. Stack a of each code ran right after its section 1 rerun (08:58–09:06 UTC). Because the first comparison showed a higher p99 with the write deadline (1.90 and 2.44 ms against 1.50 and 1.69 ms), two more fresh stacks per code were run with this section only, alternating the codes (b and c, 09:07–09:14 UTC):
+
+| Code | Stack | Run | Path | requests ok | TTFB median | TTFB p95 | TTFB p99 | total duration median |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `eb219bb` (main, before) | a | 1 | direct | 4001 / 4001 | 50.86 ms | 51.92 ms | 52.20 ms | 143.11 ms |
+|  |  | 1 | gateway | 4001 / 4001 | 51.63 ms | 52.75 ms | 53.70 ms | 144.18 ms |
+|  |  | 2 | direct | 4001 / 4001 | 50.87 ms | 51.95 ms | 52.22 ms | 143.34 ms |
+|  |  | 2 | gateway | 4001 / 4001 | 51.65 ms | 52.80 ms | 53.91 ms | 144.03 ms |
+| `93adc25` (with the write deadline) | a | 1 | direct | 4001 / 4001 | 50.85 ms | 51.92 ms | 52.27 ms | 143.24 ms |
+|  |  | 1 | gateway | 4001 / 4001 | 51.59 ms | 52.72 ms | 54.17 ms | 144.06 ms |
+|  |  | 2 | direct | 4001 / 4001 | 50.87 ms | 51.89 ms | 52.13 ms | 142.97 ms |
+|  |  | 2 | gateway | 4000 / 4000 | 51.61 ms | 52.81 ms | 54.57 ms | 143.93 ms |
+| `93adc25` | b | 1 | direct | 4001 / 4001 | 50.86 ms | 51.91 ms | 52.15 ms | 143.36 ms |
+|  |  | 1 | gateway | 4001 / 4001 | 51.57 ms | 52.79 ms | 54.24 ms | 144.11 ms |
+|  |  | 2 | direct | 4001 / 4001 | 50.84 ms | 51.85 ms | 52.16 ms | 142.98 ms |
+|  |  | 2 | gateway | 4000 / 4000 | 51.57 ms | 52.70 ms | 53.55 ms | 143.97 ms |
+| `eb219bb` | b | 1 | direct | 4000 / 4000 | 50.85 ms | 51.89 ms | 52.14 ms | 142.96 ms |
+|  |  | 1 | gateway | 4000 / 4000 | 51.63 ms | 52.76 ms | 54.13 ms | 144.14 ms |
+|  |  | 2 | direct | 4001 / 4001 | 50.82 ms | 51.90 ms | 52.17 ms | 143.14 ms |
+|  |  | 2 | gateway | 4000 / 4000 | 51.60 ms | 52.74 ms | 53.75 ms | 143.98 ms |
+| `93adc25` | c | 1 | direct | 4001 / 4001 | 50.85 ms | 51.91 ms | 52.16 ms | 142.81 ms |
+|  |  | 1 | gateway | 4001 / 4001 | 51.61 ms | 52.78 ms | 53.93 ms | 144.01 ms |
+|  |  | 2 | direct | 4001 / 4001 | 50.84 ms | 51.90 ms | 52.15 ms | 142.96 ms |
+|  |  | 2 | gateway | 4000 / 4000 | 51.57 ms | 52.77 ms | 54.04 ms | 143.94 ms |
+| `eb219bb` | c | 1 | direct | 4001 / 4001 | 50.85 ms | 51.89 ms | 52.18 ms | 142.77 ms |
+|  |  | 1 | gateway | 4001 / 4001 | 51.66 ms | 52.79 ms | 54.16 ms | 144.03 ms |
+|  |  | 2 | direct | 4001 / 4001 | 50.87 ms | 51.91 ms | 52.17 ms | 143.44 ms |
+|  |  | 2 | gateway | 4001 / 4001 | 51.59 ms | 52.72 ms | 53.53 ms | 143.98 ms |
+
+Derived, gateway minus direct per run (six runs per code): median TTFB overhead 0.72–0.80 ms before, 0.70–0.76 ms with the write deadline; p99 overhead 1.37–1.99 ms before, 1.39–2.44 ms with it. The p99 ranges overlap and the highest value (2.44 ms) is a single run; across six runs per code there is no consistent difference. The write deadline adds no measurable time to the first byte at the median; streaming still adds about 1 ms. A p99 difference smaller than the run-to-run spread (about 0.6 ms here) cannot be excluded by these runs.
 
 ## 3. Throughput limits
 

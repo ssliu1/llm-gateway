@@ -25,7 +25,8 @@ func TestStaleAfterCoversTheLongestRequest(t *testing.T) {
 	for _, d := range []time.Duration{time.Second, 5 * time.Minute, 30 * time.Minute, 2 * time.Hour} {
 		o.StreamMaxDuration = d
 		l, s := o.LongestRequest(), o.StaleAfter()
-		if l < d || s < l+time.Minute || s%time.Minute != 0 {
+		// Issue #35: the time to finish writing to a client that stops reading is part of the bound.
+		if l < d+o.ClientWriteTimeout || s < l+time.Minute || s%time.Minute != 0 {
 			t.Fatalf("StreamMaxDuration %v: LongestRequest %v, StaleAfter %v", d, l, s)
 		}
 	}
