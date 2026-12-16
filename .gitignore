@@ -32,3 +32,4 @@ loadtest/*.json
 # Private working notes
 notes/
 CLAUDE.md
+loadtest/k8s/out/

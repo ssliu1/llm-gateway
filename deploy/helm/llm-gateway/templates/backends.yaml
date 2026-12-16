@@ -28,6 +28,7 @@ spec:
         - name: mysql
           image: {{ .Values.images.mysql }}
           imagePullPolicy: {{ .Values.images.pullPolicy }}
+          args: ["--max-connections={{ .Values.mysql.maxConnections }}"]
           env:
             - name: MYSQL_ROOT_PASSWORD
               valueFrom: { secretKeyRef: { name: {{ include "llmgw.secretName" . }}, key: MYSQL_ROOT_PASSWORD } }

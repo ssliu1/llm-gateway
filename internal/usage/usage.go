@@ -4,10 +4,13 @@ package usage
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/go-sql-driver/mysql"
 )
 
 // Event maps to one row of the usage_events table.
@@ -83,7 +86,7 @@ func (w *Writer) loop(ctx context.Context) {
 		// ctx is already cancelled during shutdown, so write with an independent ctx to make sure the flush completes
 		fctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if err := w.insert(fctx, batch); err != nil {
+		if err := w.insertWithRetry(fctx, batch); err != nil {
 			slog.Error("failed to write usage events", "err", err, "count", len(batch))
 		}
 		batch = batch[:0]
@@ -113,6 +116,27 @@ func (w *Writer) loop(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// insertWithRetry retries a batch that lost a deadlock or a lock wait (MySQL errors 1213 and 1205): those are
+// transient, and INSERT IGNORE makes a repeated batch harmless. Other errors are returned at once.
+func (w *Writer) insertWithRetry(ctx context.Context, evs []Event) error {
+	var err error
+	for attempt := 0; attempt < 4; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt*50) * time.Millisecond)
+		}
+		if err = w.insert(ctx, evs); err == nil || !isTransientLockError(err) {
+			return err
+		}
+	}
+	return err
+}
+
+// isTransientLockError reports whether err is a MySQL deadlock (1213) or lock wait timeout (1205).
+func isTransientLockError(err error) bool {
+	var me *mysql.MySQLError
+	return errors.As(err, &me) && (me.Number == 1213 || me.Number == 1205)
 }
 
 // insert uses INSERT IGNORE: request_id is the primary key, so writing the same event twice (for example when a

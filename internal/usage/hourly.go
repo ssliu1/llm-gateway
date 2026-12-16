@@ -16,9 +16,20 @@ import (
 // recent hours is simpler and cheap because only the last hours can still change.
 //
 // An error is a request that failed (status >= 400) other than 499 (the client went away, not a failure of ours).
+//
+// It runs in a READ COMMITTED transaction. Under the default REPEATABLE READ, the SELECT part of INSERT ... SELECT
+// takes shared next-key locks on every usage_events row it scans (about 150,000 in the HPA experiment). Request ids
+// are random, so the usage writers' batch inserts land all over the primary key, need insert-intention locks in those
+// gaps, and deadlock with the rollup; each lost batch was dropped. Under READ COMMITTED the scan is a consistent
+// read without row locks. Events committed after the snapshot are simply counted by the next run.
 func Aggregate(ctx context.Context, db *sql.DB, from, to time.Time) error {
 	from = from.UTC().Truncate(time.Hour)
-	_, err := db.ExecContext(ctx, `
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return fmt.Errorf("begin usage rollup: %w", err)
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO usage_hourly (hour, key_id, model_alias, provider_id, requests, cached_requests,
 		                          tokens_in, tokens_out, cost_micros, errors, latency_ms_sum)
 		SELECT DATE_FORMAT(created_at, '%Y-%m-%d %H:00:00'), key_id, model_alias, provider_id,
@@ -33,6 +44,9 @@ func Aggregate(ctx context.Context, db *sql.DB, from, to time.Time) error {
 		from, to.UTC())
 	if err != nil {
 		return fmt.Errorf("aggregate usage_hourly: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit usage rollup: %w", err)
 	}
 	return nil
 }
