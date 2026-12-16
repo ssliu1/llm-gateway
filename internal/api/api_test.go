@@ -55,13 +55,16 @@ type setup struct {
 	idemDown bool
 	header   time.Duration
 
-	maxConc      int   // per-key concurrency limit
-	reload       bool  // run the config hot-reloader
-	health       bool  // run the active health checker (50ms interval)
-	samePriority bool  // all providers in one priority group (load is spread by weight)
-	billing      bool  // enable billing, budget and cache with mock prices
-	balance      int64 // initial org balance in micro-units
-	dailyBudget  int64
+	maxConc      int  // per-key concurrency limit
+	reload       bool // run the config hot-reloader
+	health       bool // run the active health checker (50ms interval)
+	samePriority bool // all providers in one priority group (load is spread by weight)
+	billing      bool // enable billing, budget and cache with mock prices
+	// balanceMode is how billing reserves balance: "redis" (default, as in production), "redis-down" (Redis
+	// reservations configured but Redis does not answer, so every reservation falls back to MySQL) or "mysql".
+	balanceMode string
+	balance     int64 // initial org balance in micro-units
+	dailyBudget int64
 }
 
 func newEnv(t *testing.T, s setup) (*env, func(path, body string, hdr map[string]string) *http.Response) {
@@ -105,7 +108,16 @@ func newEnv(t *testing.T, s setup) (*env, func(path, body string, hdr map[string
 		d.Exec("INSERT INTO model_routes (model_id, provider_id, upstream_model, priority) VALUES (2, 1, 'mock-embed', 0), (3, 1, 'mock-rerank', 0)")
 		d.Exec(`INSERT INTO prices (provider_id, upstream_model, input_per_mtok_micros, output_per_mtok_micros) VALUES
 			(1, 'mock-chat', 1000000, 2000000), (1, 'mock-embed', 100000, 0), (1, 'mock-rerank', 100000, 0)`)
-		e.bill = billing.New(d)
+		switch s.balanceMode {
+		case "mysql":
+			e.bill = billing.New(d)
+		case "redis-down":
+			dead := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1, DialTimeout: 100 * time.Millisecond})
+			t.Cleanup(func() { dead.Close() })
+			e.bill = billing.NewWithRedis(d, dead)
+		default:
+			e.bill = billing.NewWithRedis(d, rdb)
+		}
 		if s.balance > 0 {
 			if err := e.bill.TopUp(context.Background(), 1, s.balance, "init"); err != nil {
 				t.Fatal(err)

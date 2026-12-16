@@ -16,6 +16,11 @@ case $1 in
 snapshot)
   sql "SELECT COALESCE(MAX(id),0) FROM balance_txns" ;;
 check)
+  # Requests write ledger rows that the gateways add to the accounts row about once a second; wait for that.
+  for _ in $(seq 1 20); do
+    [ "$(sql "SELECT COUNT(*) FROM balance_txns WHERE org_id = 1 AND applied = 0")" = "0" ] && break
+    sleep 0.5
+  done
   if [ -n "${2:-}" ]; then
     last=$(cat "$2")
     echo "ledger rows written since id $last:"

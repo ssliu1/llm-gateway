@@ -120,7 +120,7 @@ func run() error {
 	// Background workers stop together when run returns.
 	bgCtx, stopBackground := context.WithCancel(context.Background())
 	defer stopBackground()
-	bill := billing.New(sqlDB)
+	bill := newBilling(sqlDB, rdb, metrics)
 	breakers := resilience.NewRegistry(resilience.DefaultBreakerConfig())
 	httpClient := providers.NewHTTPClient(time.Duration(envInt("UPSTREAM_HEADER_TIMEOUT_SEC", 60)) * time.Second)
 	startBackgroundWorkers(bgCtx, sqlDB, rdb, bill, holder, cph, metrics)
@@ -254,12 +254,26 @@ func openCipher(ctx context.Context, sqlDB *sql.DB) (*crypto.Cipher, error) {
 	return cph, nil
 }
 
+// newBilling reserves balance in Redis (falling back to MySQL when Redis fails) unless BALANCE_MODE=mysql, which
+// reserves every request in MySQL as before; that serializes the requests of one organization on its accounts row.
+func newBilling(sqlDB *sql.DB, rdb *redis.Client, metrics *observability.Metrics) *billing.Service {
+	if env("BALANCE_MODE", "redis") == "mysql" {
+		slog.Info("balance reservations in MySQL only (BALANCE_MODE=mysql)")
+		return billing.New(sqlDB)
+	}
+	bill := billing.NewWithRedis(sqlDB, rdb)
+	bill.OnFallback = metrics.BalanceFallback.Inc
+	return bill
+}
+
 // startBackgroundWorkers starts the loops that keep running until ctx is cancelled: the balance reconciler,
 // the configuration reloader and the hourly usage rollup.
 func startBackgroundWorkers(ctx context.Context, sqlDB *sql.DB, rdb *redis.Client, bill *billing.Service,
 	holder *config.Holder, cph *crypto.Cipher, metrics *observability.Metrics) {
 	// Reconciliation: give back reservations that were never settled (e.g. the instance crashed mid-request).
 	go bill.RunReconciler(ctx, time.Minute, 10*time.Minute)
+	// Settlement of the accounts rows: requests only write ledger rows; this adds them to the accounts every second.
+	go bill.RunFolder(ctx, time.Second)
 
 	// Hot reload: pub/sub for immediacy, a version poll every 30s as the fallback if a notification is lost.
 	metrics.ConfigVersion.Set(float64(holder.Load().Version))
