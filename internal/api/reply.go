@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -77,7 +78,12 @@ func (h *Handler) replyNonStream(w http.ResponseWriter, st *reqState, up *upstre
 }
 
 // replyStream forwards the whole stream after the first byte has arrived.
-func (h *Handler) replyStream(w http.ResponseWriter, ctx context.Context, st *reqState, up *upstreamOK) {
+//
+// clientCtx is the client's request context; ctx is the request context that also carries the maximum stream
+// duration. They tell apart the three ways a stream can end early: the client left (499, says nothing about the
+// provider), the gateway's maximum duration passed (504, not the provider's fault either), or the provider failed or
+// went idle (502, counted by the breaker).
+func (h *Handler) replyStream(w http.ResponseWriter, clientCtx, ctx context.Context, st *reqState, up *upstreamOK) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no") // tell Nginx not to buffer SSE
@@ -87,15 +93,20 @@ func (h *Handler) replyStream(w http.ResponseWriter, ctx context.Context, st *re
 	if st.idemKey != "" {
 		cp = &stream.Capture{Max: h.Opt.IdemCaptureMax}
 	}
-	stats := stream.Forward(w, up.reader, st.start, cp)
+	stats := stream.Forward(w, up.reader, st.start, cp, stream.Limits{Idle: h.Opt.StreamIdleTimeout, Stop: up.cancel, Ctx: ctx})
 	st.prompt, st.completed, st.ttft = stats.PromptTokens, stats.CompletionTokens, stats.TTFT
 
 	switch {
-	case stats.ClientErr != nil || ctx.Err() != nil:
+	case stats.ClientErr != nil || clientCtx.Err() != nil:
 		st.status = 499
+	case errors.Is(stats.UpstreamErr, stream.ErrMaxDuration):
+		st.status, st.errCode = http.StatusGatewayTimeout, "stream_max_duration"
 	case stats.UpstreamErr != nil:
-		// upstream failed after the first byte: no retry; record one failure and log the real status
+		// upstream failed or went idle after the first byte: no retry; record one failure and log the real status
 		st.status = http.StatusBadGateway
+		if errors.Is(stats.UpstreamErr, stream.ErrIdle) {
+			st.errCode = "upstream_idle_timeout"
+		}
 		up.br.Record(false)
 		h.setBreakerGauge(up.prov, up.br)
 	}

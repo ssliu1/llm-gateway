@@ -69,6 +69,8 @@ type setup struct {
 	// Questions are embedded by the alias embed-lexical, routed to provider semanticProvider (1-based, default 1).
 	semantic         float64
 	semanticProvider int
+	// opt, if set, adjusts the handler options (for example to shrink the stream limits).
+	opt func(*api.Options)
 }
 
 func newEnv(t *testing.T, s setup) (*env, func(path, body string, hdr map[string]string) *http.Response) {
@@ -148,6 +150,9 @@ func newEnv(t *testing.T, s setup) (*env, func(path, body string, hdr map[string
 	opt := api.DefaultOptions()
 	opt.RetryBase, opt.RetryMax = time.Millisecond, 5*time.Millisecond
 	opt.SemanticEmbedModel = "embed-lexical"
+	if s.opt != nil {
+		s.opt(&opt)
+	}
 	h := &api.Handler{
 		Cfg: config.NewHolder(snap), Limiter: ratelimit.New(rdb), Usage: uw, Live: livefeed.New(100),
 		Metrics: observability.NewMetrics(), Breakers: resilience.NewRegistry(resilience.DefaultBreakerConfig()),

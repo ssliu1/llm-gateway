@@ -44,6 +44,13 @@ Short records of choices that shaped the design. Each one was made while buildin
 **Problem.** Retrying a failed stream after the client received output would duplicate or corrupt it, but `http.Client.Do` returns as soon as headers arrive.
 **Decision.** For streams, wait for one byte with `Peek(1)` before counting the attempt as successful; for non-streaming calls, read the whole body first. Retry and failover only happen before that point.
 **Trade-off.** One extra byte of waiting. An upstream that fails after the first byte ends the stream with an error instead of recovering.
+**Found later** (issue #25): the wait for that byte had no limit of its own. The response-header timeout ends when the headers arrive, so a provider that sent `200` and then stalled held the request until the client gave up; the attempt then ended as a client cancellation, which the breaker does not count, and no failover happened. The fault drills never caught it because the mock's `hang` stalls before the headers. Now the wait has `UPSTREAM_FIRST_BYTE_TIMEOUT_SEC` (expiry = provider failure, retry or failover), the stream after it has `UPSTREAM_IDLE_TIMEOUT_SEC`, and the mock has a `stall_after_headers` fault.
+
+## Every request has a maximum lifetime, and cleanup waits longer than it
+
+**Problem** (issue #24). The reconciler released any reservation older than 10 minutes, assuming its request had died. Streams had no time limit, so a stream that ran longer (a long generation, or a client reading slowly) had its reservation released while still running; its settlement then failed with "already released" and it was served for free. The same 10 minutes were the idempotency in-progress TTL (a retry was let through while the first attempt ran) and the concurrency-slot TTL.
+**Decision.** Streams end at `STREAM_MAX_DURATION_SEC` (default 5 minutes, must be positive), with a `timeout_error` event and a normal settlement of what they produced. From that and the non-streaming attempt timeouts the gateway computes the longest a request can run, and derives one *stale-after* time from it (plus half, at least a minute, rounded up to a minute: 10 minutes with the defaults) for the reconciler, the idempotency placeholder and the concurrency slot.
+**Trade-off.** A stream longer than 5 minutes is cut unless the operator raises the limit, which also lengthens how long a crashed instance's reservations and slots stay held. A heartbeat per open reservation would allow unbounded streams, but adds a write per request and a failure mode of its own.
 
 ## Active health probes can open the breaker
 
