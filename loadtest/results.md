@@ -313,7 +313,7 @@ Section 3 found that one organization could not exceed about 700 requests/s beca
 | Date | 2026-12-16 (UTC) |
 | Machine | Apple M4, 10 cores, 24 GB RAM, macOS (Darwin 27.0.0); Docker Desktop 29.10.1, VM with 10 CPUs and 7.75 GiB RAM |
 | Stack | `deploy/docker-compose.yml`, one gateway, MySQL 8.0 (`innodb_flush_log_at_trx_commit=1`, the default), Redis 7-alpine, one mock provider answering at once; k6 v2.4.0 in a container on the same VM |
-| Code | before: `efc7f3b` (main); after: `b520db8` (branch `feat/redis-balance`), default `BALANCE_MODE=redis` |
+| Code | before: `efc7f3b` (main); after: `b520db8` (branch `feat/redis-balance`), default `BALANCE_MODE=redis`. The later commit `689a416` changes only top-ups and a retry bound, not the request path |
 | Load | non-streaming chat, unique bodies, `max_tokens` 16, all requests with the demo key of org 1 (rate limits off), 20 s per run, 15 s pause between runs, each series after one 500 requests/s warm-up run |
 
 ```bash
