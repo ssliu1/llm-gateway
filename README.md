@@ -97,7 +97,7 @@ The console is at <http://localhost:13000>. The chart is in [`deploy/helm/llm-ga
 
 ## Benchmarks
 
-Measured with k6 against the mock provider on one laptop (Apple M4, everything in Docker on the same machine), so read them as relative, not as capacity claims. Commands and caveats are in [loadtest/results.md](loadtest/results.md).
+Measured with k6 against the mock provider on one laptop (Apple M4, everything in Docker on the same machine; the Kubernetes rows on a one-node kind cluster), so read them as relative, not as capacity claims. Commands and caveats are in [loadtest/results.md](loadtest/results.md).
 
 | Scenario | Result |
 | --- | --- |
@@ -107,6 +107,9 @@ Measured with k6 against the mock provider on one laptop (Apple M4, everything i
 | 200 concurrent requests, balance for 25 | exactly 25 succeed, balance never negative |
 | Primary provider down (503) | 18,001 of 18,001 requests succeeded |
 | Redis stopped | no failed requests; median latency 1.8 ms to 85-94 ms |
+| Kubernetes rolling update (kind), ~80 streams open | 0 streams cut with graceful shutdown, 80-84 cut without |
+| Kubernetes HPA (kind), 320 req/s | 3 to 7 pods ready 37 s after load started; 600/min key allowed 3,599 vs 3,600 expected |
+| Kubernetes pod deleted under load (kind) | 0 of 6,601 failed (graceful), 42 of 6,602 (forced); ledger conserved in both |
 
 ## Documentation
 
