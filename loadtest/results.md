@@ -88,6 +88,21 @@ This path includes auth, rate limiter (Redis Lua), balance freeze and settle (tw
 
 Derived: TTFB overhead is 0.96 ms at the median and 1.45 ms at p99.
 
+**Rerun after the stream time limits** (issue #24/#25: a first-byte timer per attempt and an idle timer reset on every line). 2026-12-16 07:34–07:37 UTC, same machine and Docker VM, k6 v2.4.0 with `--summary-mode=full` (the compact summary of this k6 version leaves out `http_req_waiting`). For each code a fresh stack (`docker compose -p <name> ...`: gateway, MySQL, Redis, `mockprovider` and `mockprovider-b`, both mocks with `{"first_token_delay_ms":50,"tokens_per_sec":200}`, demo key unlimited), a 10 s warm-up through the gateway, then direct and gateway alternately, twice, 20 s at 200 requests/s each:
+
+| Code | Run | Path | requests ok | TTFB median | TTFB p95 | TTFB p99 | total duration median |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `797b83d` (main, before) | 1 | direct | 4001 / 4001 | 50.82 ms | 51.79 ms | 52.08 ms | 143.13 ms |
+| | 1 | gateway | 4001 / 4001 | 51.54 ms | 52.59 ms | 53.57 ms | 142.71 ms |
+| | 2 | direct | 4001 / 4001 | 50.83 ms | 51.82 ms | 52.15 ms | 142.96 ms |
+| | 2 | gateway | 4001 / 4001 | 51.65 ms | 52.84 ms | 53.70 ms | 144.01 ms |
+| `b796f78` (with the limits) | 1 | direct | 4001 / 4001 | 50.89 ms | 51.94 ms | 52.22 ms | 143.10 ms |
+| | 1 | gateway | 4001 / 4001 | 51.60 ms | 52.81 ms | 53.49 ms | 144.02 ms |
+| | 2 | direct | 4000 / 4000 | 50.90 ms | 51.99 ms | 52.37 ms | 143.24 ms |
+| | 2 | gateway | 4001 / 4001 | 51.65 ms | 52.85 ms | 53.90 ms | 144.06 ms |
+
+Derived: median TTFB overhead 0.72 and 0.82 ms before, 0.71 and 0.75 ms with the limits; p99 overhead 1.49 and 1.55 ms before, 1.27 and 1.53 ms with the limits. The timers add no measurable time to the first byte; streaming still adds about 1 ms. (The earlier 0.96 ms was measured on a different day and code; compare the rows of one table, not across tables.)
+
 ## 3. Throughput limits
 
 All rows: non-streaming chat, unique bodies, mock instant, 20 s, one gateway.

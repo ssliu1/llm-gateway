@@ -136,13 +136,23 @@ func run() error {
 		uw.Wait()
 	}()
 
+	opt, err := requestOptions()
+	if err != nil {
+		return err
+	}
+	// Reservations, idempotency locks and concurrency slots older than this belong to a request that can no longer
+	// be running (its instance crashed), because no request may run longer than opt.LongestRequest().
+	staleAfter := opt.StaleAfter()
+	slog.Info("request limits", "stream_max_duration", opt.StreamMaxDuration, "longest_request", opt.LongestRequest(),
+		"stale_after", staleAfter)
+
 	// Background workers stop together when run returns.
 	bgCtx, stopBackground := context.WithCancel(context.Background())
 	defer stopBackground()
 	bill := newBilling(sqlDB, rdb, metrics)
 	breakers := resilience.NewRegistry(resilience.DefaultBreakerConfig())
 	httpClient := providers.NewHTTPClient(time.Duration(envInt("UPSTREAM_HEADER_TIMEOUT_SEC", 60)) * time.Second)
-	startBackgroundWorkers(bgCtx, sqlDB, rdb, bill, holder, cph, metrics)
+	startBackgroundWorkers(bgCtx, sqlDB, rdb, bill, holder, cph, metrics, staleAfter)
 	health := startHealthChecks(bgCtx, holder, breakers, httpClient, metrics)
 
 	live := livefeed.New(2000) // recent requests for the console; kept in memory only
@@ -154,13 +164,13 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	opt := api.DefaultOptions()
-	opt.SemanticEmbedModel = env("SEMANTIC_CACHE_EMBED_MODEL", opt.SemanticEmbedModel)
+	idem := idempotency.New(rdb)
+	idem.InProgressTTL = staleAfter
 	h := &api.Handler{
 		Cfg:      holder,
 		Limiter:  ratelimit.New(rdb),
-		Sem:      ratelimit.NewSemaphore(rdb, 10*time.Minute),
-		Idem:     idempotency.New(rdb),
+		Sem:      ratelimit.NewSemaphore(rdb, staleAfter),
+		Idem:     idem,
 		Billing:  bill,
 		Budget:   budget.New(rdb),
 		Cache:    cache.New(rdb, cacheTTL),
@@ -195,6 +205,21 @@ func run() error {
 	// Liveness (/healthz) only says the process is up; readiness (/readyz) also fails once shutdown has started.
 	root.HandleFunc("GET /readyz", srv.Ready)
 	return srv.ListenAndServe(ctx)
+}
+
+// requestOptions returns the request pipeline settings, with the stream limits and the semantic cache's embedding
+// model read from the environment. STREAM_MAX_DURATION_SEC must be positive: without a limit a stream could outlive
+// the reconciler threshold and be served for free (issue #24). The two upstream timeouts may be 0 (off).
+func requestOptions() (api.Options, error) {
+	opt := api.DefaultOptions()
+	opt.SemanticEmbedModel = env("SEMANTIC_CACHE_EMBED_MODEL", opt.SemanticEmbedModel)
+	opt.StreamMaxDuration = time.Duration(envInt("STREAM_MAX_DURATION_SEC", int(opt.StreamMaxDuration/time.Second))) * time.Second
+	opt.FirstByteTimeout = time.Duration(envInt("UPSTREAM_FIRST_BYTE_TIMEOUT_SEC", int(opt.FirstByteTimeout/time.Second))) * time.Second
+	opt.StreamIdleTimeout = time.Duration(envInt("UPSTREAM_IDLE_TIMEOUT_SEC", int(opt.StreamIdleTimeout/time.Second))) * time.Second
+	if opt.StreamMaxDuration <= 0 {
+		return opt, fmt.Errorf("STREAM_MAX_DURATION_SEC must be a positive number of seconds, got %q", os.Getenv("STREAM_MAX_DURATION_SEC"))
+	}
+	return opt, nil
 }
 
 // shutdownOptions reads the graceful shutdown settings. Setting both durations to 0 switches graceful shutdown off.
@@ -295,9 +320,10 @@ func newBilling(sqlDB *sql.DB, rdb *redis.Client, metrics *observability.Metrics
 // startBackgroundWorkers starts the loops that keep running until ctx is cancelled: the balance reconciler,
 // the configuration reloader and the hourly usage rollup.
 func startBackgroundWorkers(ctx context.Context, sqlDB *sql.DB, rdb *redis.Client, bill *billing.Service,
-	holder *config.Holder, cph *crypto.Cipher, metrics *observability.Metrics) {
-	// Reconciliation: give back reservations that were never settled (e.g. the instance crashed mid-request).
-	go bill.RunReconciler(ctx, time.Minute, 10*time.Minute)
+	holder *config.Holder, cph *crypto.Cipher, metrics *observability.Metrics, staleAfter time.Duration) {
+	// Reconciliation: give back reservations that were never settled (e.g. the instance crashed mid-request). Only
+	// reservations older than any request can run are touched, so a request that is still running keeps its own.
+	go bill.RunReconciler(ctx, time.Minute, staleAfter)
 	// Settlement of the accounts rows: requests only write ledger rows; this adds them to the accounts every second.
 	go bill.RunFolder(ctx, time.Second)
 

@@ -14,8 +14,10 @@ import (
 )
 
 const (
-	// Lifetime of the in-progress placeholder: longer than the longest request timeout but not unlimited, so a crashed instance cannot lock the key forever.
-	inProgressTTL = 10 * time.Minute
+	// DefaultInProgressTTL is the lifetime of the in-progress placeholder when none is set: longer than the longest
+	// request but not unlimited, so a crashed instance cannot lock the key forever. The gateway sets it from
+	// api.Options.StaleAfter, which is derived from the longest a request can run.
+	DefaultInProgressTTL = 10 * time.Minute
 	// Keep the result for 24 hours after completion (per the design doc).
 	doneTTL = 24 * time.Hour
 )
@@ -46,10 +48,13 @@ type entry struct {
 // Store records idempotent requests in Redis.
 type Store struct {
 	rdb redis.Cmdable
+	// InProgressTTL is how long a request may hold its key before the placeholder expires. It must be longer than
+	// any request can run, or a retry would be let through while the first attempt is still running.
+	InProgressTTL time.Duration
 }
 
 // New returns an idempotency store on top of Redis.
-func New(rdb redis.Cmdable) *Store { return &Store{rdb: rdb} }
+func New(rdb redis.Cmdable) *Store { return &Store{rdb: rdb, InProgressTTL: DefaultInProgressTTL} }
 
 func redisKey(keyID int64, idemKey string) string {
 	// The key includes key_id so different API keys never interfere even if they use the same Idempotency-Key.
@@ -66,7 +71,7 @@ func Fingerprint(body []byte) string {
 func (s *Store) Begin(ctx context.Context, keyID int64, idemKey, fp string) (Outcome, *Record, error) {
 	k := redisKey(keyID, idemKey)
 	placeholder, _ := json.Marshal(entry{State: "in_progress", Fingerprint: fp})
-	ok, err := s.rdb.SetNX(ctx, k, placeholder, inProgressTTL).Result()
+	ok, err := s.rdb.SetNX(ctx, k, placeholder, s.InProgressTTL).Result()
 	if err != nil {
 		return 0, nil, fmt.Errorf("claim idempotency key: %w", err)
 	}

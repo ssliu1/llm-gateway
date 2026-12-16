@@ -28,6 +28,10 @@ type Faults struct {
 	Down              bool    `json:"down"`                 // outage: every request gets 503 immediately
 	Hang              bool    `json:"hang"`                 // timeout: accept the request and never respond until the client gives up
 	BreakStreamAfter  int     `json:"break_stream_after"`   // >0: drop the connection after N streamed chunks, simulating a failure after the first byte
+	// StallAfterHeaders: answer 200 with event-stream headers, then send nothing until the client gives up. Unlike
+	// Hang, the response headers arrive, so only a first-byte timeout (not the header timeout) can detect it. The
+	// health probe (GET /v1/models) keeps answering, as a provider that stalls on generation often does.
+	StallAfterHeaders bool `json:"stall_after_headers"`
 }
 
 // Server is the mock provider.
@@ -130,6 +134,16 @@ func (s *Server) begin(w http.ResponseWriter, r *http.Request) (f Faults, done f
 		// Net/http only detects a closed connection (and cancels r.Context()) after the request body
 		// has been fully read, so drain it first, then block until the gateway gives up.
 		io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+		return f, done, false
+	}
+	if f.StallAfterHeaders {
+		io.Copy(io.Discard, r.Body) // as for Hang: the closed connection is only noticed after the body was read
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
 		<-r.Context().Done()
 		return f, done, false
 	}
