@@ -3,3 +3,9 @@
 data
 web/node_modules
 web
+# Local-only files that are not in the repository (see .gitignore) and nothing the Go build needs
+notes
+CLAUDE.md
+docs
+deploy
+loadtest

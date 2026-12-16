@@ -1,4 +1,4 @@
-// Package providers sends requests to upstream providers. v0.1 only speaks the OpenAI-compatible protocol (including mock).
+// Package providers sends requests to upstream providers: OpenAI-compatible ones (including the mock) and Anthropic.
 package providers
 
 import (
