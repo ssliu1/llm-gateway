@@ -12,6 +12,8 @@ data:
   HTTP_MAX_CONN_AGE_SEC: {{ .Values.gateway.maxConnAgeSeconds | quote }}
   MYSQL_MAX_OPEN_CONNS: {{ .Values.gateway.mysqlMaxOpenConns | quote }}
   BALANCE_MODE: {{ .Values.gateway.balanceMode | quote }}
+  SEMANTIC_CACHE_THRESHOLD: {{ .Values.gateway.semanticCache.threshold | quote }}
+  SEMANTIC_CACHE_EMBED_MODEL: {{ .Values.gateway.semanticCache.embedModel | quote }}
   HEALTH_INTERVAL_SEC: {{ .Values.gateway.healthIntervalSec | quote }}
   SHUTDOWN_DRAIN_DELAY_SEC: {{ .Values.gateway.shutdown.drainDelaySeconds | quote }}
   SHUTDOWN_TIMEOUT_SEC: {{ .Values.gateway.shutdown.timeoutSeconds | quote }}

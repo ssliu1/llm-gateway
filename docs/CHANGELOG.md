@@ -5,6 +5,9 @@
 - When Redis fails, reservations fall back to the conditional MySQL update and invalidate the copy (`gw_balance_mysql_fallback_total`); `BALANCE_MODE=mysql` turns Redis reservations off. Upgrade from v0.7 in two steps (configuration and decisions).
 - Migration `0004`: `accounts.epoch`, `balance_txns.applied`.
 - Tests: Redis and MySQL paths reserving the same balance concurrently, stale copies, Redis data loss, crashes before and after the ledger write, reloads during traffic; idempotency tests run with Redis reservations, with the fallback and with MySQL only.
+- Semantic cache, off by default (`SEMANTIC_CACHE_THRESHOLD`, `SEMANTIC_CACHE_EMBED_MODEL`, Helm `gateway.semanticCache`): after an exact-cache miss, a temperature-0 non-streaming chat request is answered from the cache when its last user message is similar enough to an earlier one with otherwise identical fields. `X-Cache: SEMANTIC-HIT`, metrics `gw_semantic_cache_lookups_total` and `gw_semantic_cache_lookup_seconds`.
+- Mock lexical embedding (`mock-embed-lexical`, alias `embed-lexical`), `cmd/semeval` and an 80-pair eval set: at threshold 0.90, 15% hits and 5% false hits with the lexical embedding; a lookup that misses adds about 0.4 ms at the median (`loadtest/results.md` section 15).
+- README: Roadmap. The project is in maintenance after v0.8.
 
 ## v0.7 - Kubernetes
 - Readiness endpoint `GET /readyz`, which fails once shutdown has started; `/healthz` stays a pure liveness check.

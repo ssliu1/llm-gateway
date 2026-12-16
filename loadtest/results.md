@@ -24,6 +24,8 @@ Derived values (differences, ratios) are marked as derived and show how they wer
 | Kubernetes HPA scale-out, 300 req/s | 3 → 7 replicas, all ready 37 s after the load started; rate-limited key allowed 3,599 vs 3,600 expected | Found and fixed three multi-replica problems on the way (section 12, kind) |
 | Kubernetes pod deleted under load | graceful: 0 of 6,601 failed; forced: 42 of 6,602 failed | Ledger conserved in both; forced leftovers released by the reconciler (section 13, kind) |
 | Redis stopped, v0.8 reservations | 17,914 of 17,914 succeeded; 7,693 reservations fell back to MySQL | Ledger conserved; Redis copy equal to MySQL afterwards (section 14) |
+| Semantic cache, 80 labelled pairs, mock lexical embedding | threshold 0.90: 15.0% hits, 5.0% false hits; no threshold has 0 false hits | A word-based embedding cannot tell "A to B" from "B to A"; off by default (section 15) |
+| Semantic cache lookup on a miss, 500 req/s | median +0.38 / +0.40 ms (binary entries); +6.14 / +6.51 ms with the first, JSON version | Cost of a miss is small once the bucket is cheap to decode (section 15) |
 
 Details, commands and caveats follow.
 
@@ -363,6 +365,76 @@ k6 ... -e RATE=300 -e DURATION=60s /loadtest/chat.js
 
 One gateway, not three as in section 8. Redis saved its data on shutdown and loaded it again on start (its log: `DB saved on disk`, then `keys loaded: 3`), so it came back with the balance copy from before the outage, still at epoch 1 while MySQL was past 7,600. That is the stale-copy case the epoch check exists for: the copy in Redis after the run had been loaded at 02:58:40 UTC, one second after Redis returned, at epoch 7,696, the same as MySQL, and the ledger check found nothing reserved twice.
 
+## 15. Semantic cache: threshold and cost (v0.8)
+
+The semantic cache (off by default) answers a temperature-0, non-streaming chat request from the cache when its last user message is similar enough to an earlier one with otherwise identical request fields (`docs/decisions.md`). Two questions decide whether it is useful: how often it is right at a given threshold, and what it costs when it misses.
+
+| Item | Value |
+| --- | --- |
+| Date | 2026-12-16 (UTC) |
+| Machine | as in section 14 |
+| Embedding | the mock provider's lexical embedding (`mock-embed-lexical`, alias `embed-lexical`): a hashed bag of lower-cased words and character trigrams, 256 dimensions. Free and local; no model was downloaded and no paid API was called |
+| Eval set | [`semantic/pairs.jsonl`](semantic/pairs.jsonl): 40 same-meaning pairs (14 light rewording, 13 moderate, 13 heavy, mostly synonyms) and 40 different-meaning pairs (24 "traps" sharing most words with a different answer, 16 unrelated) |
+| Code | eval and end-to-end check: `54c1528`; latency: `54c1528` (JSON entries) and `67c7d6c` (binary entries) |
+
+### Hit rate and false-hit rate per threshold
+
+```bash
+go run ./cmd/semeval     # offline: embeds both questions of each pair, compares the cosine similarity with each threshold
+```
+
+A pair is a hit when the similarity of its two questions reaches the threshold. Hit rate is over the 40 same-meaning pairs (higher is better); false-hit rate is over the 40 different-meaning pairs (lower is better).
+
+| threshold | hit rate | light | moderate | heavy | false-hit rate | trap | unrelated |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 0.50 | 65.0% (26/40) | 14/14 | 11/13 | 1/13 | 60.0% (24/40) | 24/24 | 0/16 |
+| 0.60 | 62.5% (25/40) | 14/14 | 10/13 | 1/13 | 60.0% (24/40) | 24/24 | 0/16 |
+| 0.65 | 57.5% (23/40) | 14/14 | 9/13 | 0/13 | 57.5% (23/40) | 23/24 | 0/16 |
+| 0.70 | 50.0% (20/40) | 14/14 | 6/13 | 0/13 | 57.5% (23/40) | 23/24 | 0/16 |
+| 0.75 | 42.5% (17/40) | 14/14 | 3/13 | 0/13 | 47.5% (19/40) | 19/24 | 0/16 |
+| 0.80 | 37.5% (15/40) | 14/14 | 1/13 | 0/13 | 42.5% (17/40) | 17/24 | 0/16 |
+| 0.85 | 27.5% (11/40) | 11/14 | 0/13 | 0/13 | 27.5% (11/40) | 11/24 | 0/16 |
+| 0.90 | 15.0% (6/40) | 6/14 | 0/13 | 0/13 | 5.0% (2/40) | 2/24 | 0/16 |
+| 0.95 | 5.0% (2/40) | 2/14 | 0/13 | 0/13 | 5.0% (2/40) | 2/24 | 0/16 |
+| 0.98 | 5.0% (2/40) | 2/14 | 0/13 | 0/13 | 5.0% (2/40) | 2/24 | 0/16 |
+
+- The two false hits that no threshold removes have similarity 1.000: "How do I convert Celsius to Fahrenheit?" / "How do I convert Fahrenheit to Celsius?" and "convert a string to an integer in Go" / "convert an integer to a string in Go". A bag of words has no word order.
+- The next false hits are at 0.869–0.882: install / uninstall Docker, HTTP 404 / 500, boiling / freezing point, time / space complexity, Python / Go, enable / disable two-factor authentication. One changed word in an otherwise identical question.
+- Heavily reworded same-meaning pairs score 0.04–0.27 ("What is the refund policy?" / "Can I get my money back?" 0.071): synonyms share no words, so this embedding can never match them.
+
+**End-to-end check through the gateway.** `go run ./cmd/semeval -gateway http://localhost:8080 -key sk-gw-dev-local-key` asks question a of every pair until it is in the exact cache, then asks question b and counts `X-Cache: SEMANTIC-HIT`; each pair has its own system prompt, so pairs cannot match each other. With `SEMANTIC_CACHE_THRESHOLD=0.9`: 6/40 hits, 2/40 false hits; with `0.8`: 15/40 hits, 17/40 false hits. Both equal the offline rows, so the gateway applies the threshold exactly as measured.
+
+**Recommended threshold for this embedding: 0.90, and only where a wrong cached answer is acceptable.** Below 0.90 the false-hit rate rises from 5% to 27.5% (0.85) because one-word changes start to match; above it the hit rate falls (15% to 5%) and the two word-order false hits stay. 0.90 is where false hits are lowest for the most hits, but it still serves a wrong answer to 2 of 40 different questions and only catches light rewording (6 of 14 light pairs, nothing more). That is why the semantic cache is off by default. A real embedding model should change both columns (synonyms close, word order seen); its threshold has to be measured the same way (`go run ./cmd/semeval -embed-url <OpenAI-compatible URL> -embed-model <name>`) before the cache is turned on. Not measured here.
+
+### Cost of a lookup that misses
+
+```bash
+# alternating runs, threshold unset (off) and 0.9; every body unique but with temperature 0, so every request
+# misses the exact cache and, when the semantic cache is on, pays for an embedding call and a bucket scan
+SEMANTIC_CACHE_THRESHOLD=0.9 docker compose -f deploy/docker-compose.yml up -d gateway
+k6 --summary-trend-stats='avg,med,p(90),p(95),p(99),max' -e BASE_URLS=http://gateway:8080 -e API_KEY=sk-gw-dev-local-key \
+   -e RATE=500 -e DURATION=30s -e TEMP0=true /loadtest/chat.js
+```
+
+All requests share one bucket (same model and parameters, no system prompt), which fills to its limit of 200 entries within the first second, so almost every lookup scans a full bucket: the worst case. Every request returned 200 in every run (15,000 or 15,001 per run). "Lookup" is `gw_semantic_cache_lookup_seconds` sum / count.
+
+| Code | Run | Semantic cache | median | p90 | p95 | p99 | max | lookup (mean) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `54c1528`, JSON entries | 1 | off | 1.57 ms | 2.68 ms | 3.65 ms | 13.48 ms | 29.01 ms | |
+| | 1 | 0.9 | 7.71 ms | 9.61 ms | 10.60 ms | 22.39 ms | 72.41 ms | 3.83 ms |
+| | 2 | off | 1.57 ms | 2.65 ms | 3.93 ms | 16.53 ms | 56.79 ms | |
+| | 2 | 0.9 | 8.08 ms | 10.35 ms | 11.86 ms | 27.71 ms | 113.03 ms | 4.20 ms |
+| `67c7d6c`, binary entries | 1 | off | 1.60 ms | 2.96 ms | 3.92 ms | 13.17 ms | 25.22 ms | |
+| | 1 | 0.9 | 1.98 ms | 3.98 ms | 5.15 ms | 17.87 ms | 139.49 ms | 0.32 ms |
+| | 2 | off | 1.64 ms | 3.48 ms | 5.62 ms | 30.80 ms | 136.67 ms | |
+| | 2 | 0.9 | 2.04 ms | 3.90 ms | 4.82 ms | 13.93 ms | 34.90 ms | 0.32 ms |
+
+Derived: the median rose by 6.14 and 6.51 ms with JSON entries and by 0.38 and 0.40 ms with binary entries. The p99 and max vary more between two "off" runs than between off and on, so only the median is compared.
+
+**Found by this measurement: decoding the bucket was the cost.** The first version stored each entry as JSON (`{"k":...,"v":[256 numbers]}`); a full bucket was 160,056 bytes in Redis (`MEMORY USAGE`). `BenchmarkSemanticScan` (decode 200 entries and compute 200 similarities, no Redis) took 3.52–3.53 ms and allocated 1,035,045–1,035,095 bytes in 2,200 allocations per lookup with JSON, which matches the 3.8–4.2 ms mean lookup in the gateway. Storing the key length, key and float32 values as raw bytes and reading the vector straight from them: 41.2–42.3 µs and 0 allocations per lookup (`go test -bench BenchmarkSemanticScan -count 3 ./internal/cache`, three runs each).
+
+**False hits in the load test itself.** The k6 questions were `hello <VU>-<iteration>-<sequence>-<timestamp>`, different numbers in the same words. With the threshold at 0.9 the gateway answered 30, 31 (JSON) and 37, 49 (binary) of them from the semantic cache: each such answer belonged to a different question. Which pairs matched was not recorded. Questions that differ only in a number (an order id, a date, an amount) are a case where a word-based similarity is wrong by design.
+
 ## Known limits (from these runs)
 
 - Before v0.8 a single organization was limited to about 650–900 requests/s by the balance row (section 3); with Redis reservations it reached about 3,900–4,000 requests/s on this machine (section 14), limited by MySQL statement volume. Many organizations scale to about 2000 requests/s per gateway on this machine.
@@ -370,4 +442,5 @@ One gateway, not three as in section 8. Redis saved its data on shutdown and loa
 - During a Redis outage the service stays correct but latency rises by roughly 80 ms per request (section 8).
 - Kubernetes numbers come from a single-node kind cluster where k6 and all components share 10 CPUs (sections 11–13).
 - A stream longer than `gateway.shutdown.timeoutSeconds` (60 s) is still cut during a rolling update; not measured.
+- The semantic cache was only measured with the mock lexical embedding, which cannot match synonyms and ignores word order (section 15). Not measured: a real embedding model, the latency of a real embedding call.
 - Not measured: real provider behaviour, multi-node clusters, long soak runs, MySQL failure, behaviour with large request bodies.
