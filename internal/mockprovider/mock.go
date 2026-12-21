@@ -40,8 +40,17 @@ type Faults struct {
 	StreamChunkPad int `json:"stream_chunk_pad"`
 }
 
+// Speed makes the mock answer as slowly as a real provider. It is meant for the demo; the zero value answers at once.
+// Unlike Faults it is fixed at startup, so resetting the faults does not change it and it is not reported as a fault.
+type Speed struct {
+	FirstToken   time.Duration // average time before an answer starts
+	TokensPerSec float64       // output speed; 0 means unthrottled
+}
+
 // Server is the mock provider.
 type Server struct {
+	speed Speed
+
 	mu     sync.RWMutex
 	faults Faults
 
@@ -50,8 +59,17 @@ type Server struct {
 	active   atomic.Int64 // requests currently in flight; tests use it to assert upstream was cancelled after the client disconnected
 }
 
-// New returns a mock provider with no faults enabled.
+// New returns a mock provider with no faults enabled that answers as fast as possible.
 func New() *Server { return &Server{} }
+
+// NewWithSpeed returns a mock provider with no faults enabled that takes its time to answer.
+func NewWithSpeed(speed Speed) *Server { return &Server{speed: speed} }
+
+// think waits for the given share of the first token time, 50% more or less at random. It returns false if the client
+// disconnects.
+func (s *Server) think(r *http.Request, share float64) bool {
+	return sleepCtx(r, time.Duration(float64(s.speed.FirstToken)*share*(0.5+rand.Float64())))
+}
 
 // Active returns the number of chat requests currently in flight.
 func (s *Server) Active() int64 { return s.active.Load() }
@@ -161,7 +179,10 @@ func (s *Server) begin(w http.ResponseWriter, r *http.Request) (f Faults, done f
 		writeErr(w, status, "mock injected error")
 		return f, done, false
 	}
-	return f, done, true
+	if f.TokensPerSec == 0 {
+		f.TokensPerSec = s.speed.TokensPerSec
+	}
+	return f, done, s.think(r, 1)
 }
 
 func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
@@ -409,6 +430,9 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 	}
 	if f.Hang {
 		<-r.Context().Done()
+		return
+	}
+	if !s.think(r, 0.1) { // a list is quicker than an answer
 		return
 	}
 	writeJSON(w, 200, map[string]any{"object": "list", "data": []any{map[string]any{"id": "mock-chat", "object": "model"}}})
