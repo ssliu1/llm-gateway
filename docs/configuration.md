@@ -10,7 +10,8 @@ All configuration is through environment variables. `deploy/docker-compose.yml` 
 | `REDIS_ADDR` | `127.0.0.1:6379` | yes (in practice) | Redis address, used for rate limits, concurrency limits, budgets, cache, idempotency, balance copies and config-change notifications. **This Redis must not persist or restore data** (no RDB snapshots, no AOF; Compose and the chart run it with `--save "" --appendonly no`): a balance copy restored from an older snapshot can be higher than the real balance. An empty Redis after a restart is safe. |
 | `ADMIN_LOGIN_FAILURES_PER_MIN` | `10` | no | Failed admin logins allowed per minute per username (also the burst). Further attempts get `429` with `Retry-After`, without the password being checked. Successful logins do not count. `0` = no limit. |
 | `ADMIN_LOGIN_FAILURES_PER_MIN_PER_ADDRESS` | `30` | no | The same per client address (the direct peer, not `X-Forwarded-For`). Behind the console's nginx every browser shares the proxy's address, hence the higher value. `0` = no limit. |
-| `HTTP_ADDR` | `:8080` | no | Listen address for the public API, the admin API and `/metrics`. |
+| `HTTP_ADDR` | `:8080` | no | Listen address for the public API and the admin API. |
+| `METRICS_ADDR` | `:9091` | no | Listen address for Prometheus metrics (`GET /metrics`), separate from `HTTP_ADDR`, where `/metrics` answers 404. There is no authentication: let only Prometheus reach it and do not publish the port. It must be free, or the gateway does not start (give each instance its own address when you run several on one host). |
 | `MASTER_KEY` | none | **yes** | Base64 of 32 random bytes (`openssl rand -base64 32`). Encrypts provider credentials at rest with AES-256-GCM. Losing it makes stored credentials unreadable; the gateway refuses to start with a wrong key. |
 | `ADMIN_USERNAME` | `admin` | no | Username of the first admin, created at startup if it does not exist. An existing admin's password is never reset. |
 | `ADMIN_PASSWORD` | none | no | Password of the first admin. The admin API and console login are disabled unless both this and `ADMIN_JWT_SECRET` are set. |
@@ -73,7 +74,7 @@ Used by `make demo` (`deploy/docker-compose.demo.yml`). Its traffic is for displ
 
 ## Kubernetes (Helm chart)
 
-`deploy/helm/llm-gateway/values.yaml` documents every value. Install one release per namespace (Service names are fixed: `gateway`, `mysql`, `redis`, `mockprovider`, `prometheus`, `console`). The gateway's environment variables above come from the `gateway-config` ConfigMap and the Secret.
+`deploy/helm/llm-gateway/values.yaml` documents every value. Install one release per namespace (Service names are fixed: `gateway`, `mysql`, `redis`, `mockprovider`, `prometheus`, `console`). The gateway's environment variables above come from the `gateway-config` ConfigMap and the Secret. Metrics are on container port 9091 (`metrics`) of each gateway pod and are not in the `gateway` Service; Prometheus scrapes the pods directly.
 
 | Value | Default | Description |
 | --- | --- | --- |
@@ -95,6 +96,7 @@ Used by `make demo` (`deploy/docker-compose.demo.yml`). Its traffic is for displ
 | `gateway.mysqlMaxOpenConns` | `20` | `MYSQL_MAX_OPEN_CONNS`. Keep (`maxReplicas` + 1) × this below `mysql.maxConnections`. |
 | `mysql.maxConnections` | `300` | MySQL `--max-connections` (MySQL's default 151 ran out with 7 gateway pods of 50 connections). |
 | `gateway.pdb.maxUnavailable` | `1` | PodDisruptionBudget. |
+| `images.*` | see `values.yaml` | The chart runs every pod as non-root and sets the user ids of the official MySQL, Redis and Prometheus images. A replacement image must work with those ids; replacements for `gateway`, `mockprovider` and `console` need a numeric non-root `USER`, and the console must listen on 8080. |
 | `gateway.service.type`, `console.service.type` | `ClusterIP` | `deploy/kind/values.yaml` sets `NodePort` 30080 and 30000, which the kind config maps to host ports 18080 and 13000. |
 | `mysql.persistence.enabled` / `size` | `true` / `2Gi` | MySQL volume (kind's default storage class). |
 

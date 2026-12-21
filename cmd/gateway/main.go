@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -185,8 +186,7 @@ func run() error {
 	}
 
 	// The admin API shares the process and port but has its own routes and its own (JWT) authentication.
-	root := http.NewServeMux()
-	root.Handle("/", h.Routes())
+	root := publicMux(h.Routes())
 	if adm, err := newAdminServer(ctx, sqlDB, rdb, bill, cph, breakers, health, live); err != nil {
 		return err
 	} else if adm != nil {
@@ -205,7 +205,44 @@ func run() error {
 	}, shutdownOptions())
 	// Liveness (/healthz) only says the process is up; readiness (/readyz) also fails once shutdown has started.
 	root.HandleFunc("GET /readyz", srv.Ready)
+
+	metricsSrv, err := startMetricsServer(env("METRICS_ADDR", ":9091"), metrics)
+	if err != nil {
+		return err
+	}
+	// Closed only after ListenAndServe has returned, so Prometheus can still scrape this instance while it drains and
+	// finishes its running requests.
+	defer func() { _ = metricsSrv.Close() }()
 	return srv.ListenAndServe(ctx)
+}
+
+// publicMux returns the router of the public port, with the API routes mounted. The API router also has a /metrics
+// route, which must not be reachable by clients: metrics have their own listener (startMetricsServer).
+func publicMux(apiRoutes http.Handler) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.Handle("/", apiRoutes)
+	mux.Handle("/metrics", http.NotFoundHandler())
+	return mux
+}
+
+// startMetricsServer serves GET /metrics on its own address, without authentication: the address must only be
+// reachable by Prometheus. An address that cannot be used is returned as an error, so the gateway does not run
+// unmonitored. The returned server's Addr is the address it really listens on.
+func startMetricsServer(addr string, metrics *observability.Metrics) (*http.Server, error) {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("metrics listener: %w", err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("GET /metrics", metrics.Handler())
+	srv := &http.Server{Addr: ln.Addr().String(), Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		slog.Info("metrics listener started", "addr", srv.Addr)
+		if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("metrics listener stopped", "err", err)
+		}
+	}()
+	return srv, nil
 }
 
 // requestOptions returns the request pipeline settings, with the stream limits, the client write timeout and the

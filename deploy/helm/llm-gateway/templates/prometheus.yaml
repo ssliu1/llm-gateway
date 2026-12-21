@@ -20,7 +20,7 @@ data:
             regex: gateway
             action: keep
           - source_labels: [__meta_kubernetes_pod_container_port_name]
-            regex: http
+            regex: metrics
             action: keep
           - source_labels: [__meta_kubernetes_namespace]
             target_label: namespace
@@ -70,6 +70,8 @@ spec:
         checksum/config: {{ .Values.prometheus | toJson | sha256sum }}
     spec:
       serviceAccountName: prometheus
+      securityContext: {{- include "llmgw.podSecurity" . | nindent 8 }}
+        runAsUser: 65534 # nobody, the user of the official image
       containers:
         - name: prometheus
           image: {{ .Values.images.prometheus }}
@@ -82,13 +84,17 @@ spec:
           readinessProbe:
             httpGet: { path: /-/ready, port: http }
             periodSeconds: 5
+          securityContext: {{- include "llmgw.containerSecurity" . | nindent 12 }}
           resources:
             requests: { cpu: 50m, memory: 128Mi }
           volumeMounts:
             - { name: config, mountPath: /etc/prometheus }
+            - { name: data, mountPath: /prometheus }
       volumes:
         - name: config
           configMap: { name: prometheus-config }
+        - name: data
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: Service

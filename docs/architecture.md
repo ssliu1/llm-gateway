@@ -17,7 +17,7 @@ flowchart LR
     GW --> B[Provider B]
     GW --> C[Anthropic]
     GW -.->|OTLP traces| Jaeger
-    Prom[Prometheus] -.->|/metrics| GW
+    Prom[Prometheus] -.->|/metrics, own port| GW
 ```
 
 ## Request lifecycle
@@ -110,9 +110,9 @@ Authentication reads only this snapshot: the key is hashed and looked up in memo
 
 1. Readiness fails and keep-alives are switched off, but requests are still served for `SHUTDOWN_DRAIN_DELAY_SEC` while the load balancer stops routing here. Clients with an open connection get `Connection: close` and reconnect elsewhere.
 2. The listener closes; running requests, including SSE streams, get up to `SHUTDOWN_TIMEOUT_SEC` to finish. Console live streams end at once (the console reconnects).
-3. Anything still running is cut off, and the process waits up to 6 s for those handlers' deferred wrap-up, so their balance reservations are settled or released before it exits. The usage writer is flushed last.
+3. Anything still running is cut off, and the process waits up to 6 s for those handlers' deferred wrap-up, so their balance reservations are settled or released before it exits. The metrics listener closes after that, so Prometheus can scrape the instance until its last request is done. The usage writer is flushed last.
 
-**Observability.** Prometheus metrics at `/metrics`; OpenTelemetry traces with a span per pipeline stage and per upstream attempt, W3C `traceparent` accepted and forwarded; JSON logs carry `request_id` and `trace_id`.
+**Observability.** Prometheus metrics at `/metrics` on a separate listener (`METRICS_ADDR`, `:9091`), never on the public port; OpenTelemetry traces with a span per pipeline stage and per upstream attempt, W3C `traceparent` accepted and forwarded; JSON logs carry `request_id` and `trace_id`.
 
 ## Live view
 
@@ -143,7 +143,8 @@ flowchart LR
 - **Configuration.** Plain settings in the `gateway-config` ConfigMap; `MASTER_KEY`, the admin password, the JWT secret and the MySQL DSN in a Secret (placeholders in the chart, or an existing Secret). A change rolls the pods through a checksum annotation.
 - **Probes.** Startup and liveness on `/healthz`, readiness on `/readyz` (see Probes and graceful shutdown above). An init container waits for MySQL and Redis, because migrations run at startup.
 - **Rolling update and shutdown.** `maxSurge: 1, maxUnavailable: 0`. A terminating pod first sleeps in `preStop` (5 s) while kube-proxy stops sending it new connections, then gets SIGTERM and runs the three shutdown phases (5 s drain, up to 60 s for streams). `terminationGracePeriodSeconds` is computed from these values plus 10 s.
-- **Autoscaling.** Prometheus discovers gateway pods through the Kubernetes API and labels each series with its pod. The Prometheus Adapter serves `gw_requests_per_second` (the 30 s rate of `gw_api_requests_total`) per pod, and the HPA keeps the average at 50 requests/s per pod, between 3 and 10 replicas. Scale-up has no stabilization window; scale-down waits 5 minutes and removes one pod per minute. A Service balances connections, not requests, so the gateway asks clients to reconnect once a keep-alive connection is 30 s old (`HTTP_MAX_CONN_AGE_SEC`); otherwise new pods get no traffic from clients that already have connections.
+- **Container security.** Every pod runs as non-root with the `RuntimeDefault` seccomp profile, no capabilities and no privilege escalation. The root filesystem is read-only except in MySQL; the console and Prometheus get an `emptyDir` for the files they write.
+- **Autoscaling.** Prometheus discovers gateway pods through the Kubernetes API, scrapes their `metrics` port (9091, not in the Service) and labels each series with its pod. The Prometheus Adapter serves `gw_requests_per_second` (the 30 s rate of `gw_api_requests_total`) per pod, and the HPA keeps the average at 50 requests/s per pod, between 3 and 10 replicas. Scale-up has no stabilization window; scale-down waits 5 minutes and removes one pod per minute. A Service balances connections, not requests, so the gateway asks clients to reconnect once a keep-alive connection is 30 s old (`HTTP_MAX_CONN_AGE_SEC`); otherwise new pods get no traffic from clients that already have connections.
 - **Database connections.** Each pod's MySQL pool is 20 connections and MySQL allows 300, so the maximum of 10 replicas plus one surge pod fits. The hourly rollup, which every pod runs, reads `usage_events` in READ COMMITTED so it does not lock rows the usage writers insert into.
 - **Disruptions.** A PodDisruptionBudget allows at most one gateway pod to be evicted at a time.
 - **State.** MySQL is a single-replica StatefulSet with a volume; Redis has no persistence (counters, balance copies, cache and idempotency records, all of which can be rebuilt or lost safely). Neither is highly available in this chart.
