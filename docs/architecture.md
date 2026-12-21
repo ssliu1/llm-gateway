@@ -81,7 +81,7 @@ From these the gateway works out the *stale-after* time: 10 minutes by default, 
 
 ### Reserve and settle
 
-1. **Before the call,** reserve the highest possible cost: the estimated input plus the output limit, for each of the `n` answers.
+1. **Before the call,** reserve the highest possible cost: the estimated input, plus the output limit for each of the `n` answers.
 2. **After the call,** charge the real cost and give back the rest. The charge is never higher than the reservation.
 3. **After a crash,** a cleanup job (the *reconciler*) gives the money back once it is older than the stale-after time.
 
