@@ -24,8 +24,8 @@ test: ## Vet, then run all tests with the race detector (integration tests need 
 lint: ## Run golangci-lint in Docker (same as CI)
 	docker run --rm -v "$(CURDIR)":/app -w /app golangci/golangci-lint:latest golangci-lint run ./...
 
-web: ## Type-check and build the console in Docker
-	docker run --rm -v "$(CURDIR)/web":/app -w /app node:22-alpine sh -c "npm ci --no-audit --no-fund && npm run lint && npm run format:check && npm run build"
+web: ## Lint, test, type-check and build the console in Docker
+	docker run --rm -v "$(CURDIR)/web":/app -w /app node:22-alpine sh -c "npm ci --no-audit --no-fund && npm run lint && npm run format:check && npm test && npm run build"
 
 openapi: ## Lint docs/openapi.yaml in Docker (same as CI)
 	docker run --rm -e REDOCLY_TELEMETRY=off -v "$(CURDIR)/docs":/docs -w /docs node:22-alpine npx -y @redocly/cli@2.98.0 lint --config redocly.yaml openapi.yaml

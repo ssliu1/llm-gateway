@@ -10,6 +10,7 @@
 - Docs: `MASTER_KEY`, `SEED_API_KEY` and `ADMIN_PASSWORD` only apply to an empty database (an existing admin keeps its password and the old seed key stays valid); the README shows a streaming request and `make down`. Commit ids in `loadtest/results.md` point at the rewritten history (issues #36, #37).
 - Grafana in Compose (`http://localhost:3001`, bound to localhost) with a provisioned Prometheus data source and an *LLM Gateway* dashboard: request and error rate, latency percentiles, time to first token, rejections by limit, cache hits, breaker state, failovers and Redis fallbacks.
 - OpenAPI 3.1 description of the public API in `docs/openapi.yaml` (chat completions with streaming, embeddings, rerank, models, health probes) with limits, headers and error codes; linted in CI and with `make openapi`.
+- Console tests (Vitest and Testing Library) for number and cost formatting, the API client's errors and expired sessions, the login flow and the Overview page's empty and error states; run by `make web` and CI. `web/package.json` has the release version again (it still said 0.4.0).
 
 ## v0.8 - balance hot row and semantic cache
 - Balance reservations in a Redis copy of each organization's balance (Lua check-and-deduct), recorded in the ledger only while `accounts.epoch` still matches the copy; settle and release only write ledger rows, which a folder adds to `accounts` every second. One organization went from 613 to 2,952 requests/s at a 3000 target on the test machine (`loadtest/results.md` section 14).
