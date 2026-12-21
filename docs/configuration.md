@@ -73,6 +73,18 @@ Used by `make demo` (`deploy/docker-compose.demo.yml`). Its traffic is for displ
 
 `ADMIN_PASSWORD`, `SEED_API_KEY` and `MASTER_KEY` are applied to the database the first time the stack starts. Changing them in `deploy/.env` afterwards does not change an existing stack: the admin's password is never reset, a new seed key is added next to the old one (`sk-gw-dev-local-key` keeps working), and a new master key cannot read the provider credentials stored under the old one, so the gateway refuses to start. Set them before the first `make up`, or start over with an empty database: `make down`, then `make up` (MySQL keeps its data only while its container exists). On a stack you keep, change the password and revoke keys in the console instead. With a changed `SEED_API_KEY`, use it instead of `sk-gw-dev-local-key` in the README examples.
 
+## Grafana dashboard (Compose)
+
+`make up` and `make demo` also start Grafana on `http://localhost:3001`. The port is bound to `127.0.0.1` only, and viewing needs no login. The home page is the *LLM Gateway* dashboard: request rate, error rate, latency percentiles, time to first token, rejections by limit, cache hits, breaker state, failovers, Redis fallbacks and requests charged by estimate. Each panel's description says which requests it counts.
+
+| File | Purpose |
+| --- | --- |
+| `deploy/grafana/provisioning/datasources/prometheus.yml` | Prometheus data source (`http://prometheus:9090` inside the Compose network). |
+| `deploy/grafana/provisioning/dashboards/dashboards.yml` | Loads every dashboard file from the directory below. |
+| `deploy/grafana/dashboards/llm-gateway.json` | The dashboard. Changes to the file are picked up while Grafana runs. |
+
+To change the dashboard, sign in with Grafana's default `admin` / `admin`, edit it, export the JSON and replace the file; Grafana does not save over a provisioned dashboard. Rejections, failovers, charges by estimate and 4xx/5xx lines stay empty until the first such event, because Prometheus has no series before that. The Helm chart does not include Grafana.
+
 ## Kubernetes (Helm chart)
 
 `deploy/helm/llm-gateway/values.yaml` documents every value. Install one release per namespace (Service names are fixed: `gateway`, `mysql`, `redis`, `mockprovider`, `prometheus`, `console`). The gateway's environment variables above come from the `gateway-config` ConfigMap and the Secret. Metrics are on container port 9091 (`metrics`) of each gateway pod and are not in the `gateway` Service; Prometheus scrapes the pods directly.

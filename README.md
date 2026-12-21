@@ -5,7 +5,7 @@
 # LLM Gateway
 
 **A multi-tenant API gateway for LLM providers, written in Go.**<br>
-One OpenAI-compatible endpoint in front of many models, with rate limits, prepaid billing and failover that stay correct across instances.
+Your app calls one endpoint. The gateway picks a provider, enforces limits, tracks the money,<br>and switches over when a provider goes down.
 
 [![CI](https://github.com/ssliu1/llm-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/ssliu1/llm-gateway/actions/workflows/ci.yml)
 [![Go version](https://img.shields.io/github/go-mod/go-version/ssliu1/llm-gateway)](go.mod)
@@ -15,20 +15,20 @@ One OpenAI-compatible endpoint in front of many models, with rate limits, prepai
 
 <img src="docs/screenshots/chaos-failover.gif" alt="A 503 outage on provider mock-a: its circuit breaker opens, traffic moves to mock-b, and returns after the reset" width="860">
 
-<sub>A 503 outage is injected into <code>mock-a</code> under load. Its circuit breaker opens, traffic moves to <code>mock-b</code>, and it moves back after the reset. Recorded from <code>make demo</code> with synthetic traffic.</sub>
+<sub>I break provider <code>mock-a</code> on purpose. Traffic moves to <code>mock-b</code>, then comes back. (Test traffic, from <code>make demo</code>.)</sub>
 
 </div>
 
 <table>
 <tr>
-<td align="center" width="25%"><h3>+1.3 to 1.5 ms</h3>median overhead<br>at 500 requests/s</td>
-<td align="center" width="25%"><h3>18,001 / 18,001</h3>requests succeeded<br>in a provider outage</td>
-<td align="center" width="25%"><h3>613 → 2,952 req/s</h3>one organization, before<br>and after Redis balances</td>
-<td align="center" width="25%"><h3>0 of 2,702</h3>open streams cut by<br>Kubernetes rolling updates</td>
+<td align="center" width="25%"><h3>+1.3 to 1.5 ms</h3>added to a typical<br>request (median)</td>
+<td align="center" width="25%"><h3>18,001 / 18,001</h3>requests worked while<br>a provider was down</td>
+<td align="center" width="25%"><h3>613 → 2,952 req/s</h3>for one customer, before<br>and after one redesign</td>
+<td align="center" width="25%"><h3>0 of 2,702</h3>streams cut while<br>updating the servers</td>
 </tr>
 </table>
 
-<div align="center"><sub>Measured with k6 and a mock provider on one Apple M4 laptop: compare them with each other, not with other gateways. <a href="loadtest/results.md">Commands, raw tables and caveats</a></sub></div>
+<div align="center"><sub>All measured on one laptop with a fake provider, so don't compare them with other gateways. <a href="loadtest/results.md">How I tested</a></sub></div>
 
 ## Architecture
 
@@ -37,160 +37,207 @@ One OpenAI-compatible endpoint in front of many models, with rate limits, prepai
   <img src="docs/assets/architecture-light.svg" alt="Client apps and the console call stateless Go gateway instances. A request passes ten steps from authentication to settlement. Redis and MySQL hold the shared state, and requests fail over between providers." width="100%">
 </picture>
 
-Gateway instances share their state through Redis and MySQL, so any instance can serve any request. Redis holds what must be fast and shared: rate-limit buckets, concurrency slots, balance copies and the cache. MySQL holds what must not be lost: the balance ledger, configuration and usage. If Redis fails, the gateway keeps serving with local limits and reserves balances in MySQL.
+- **Run as many gateways as you like.** They share everything through Redis and MySQL.
+- **Redis is for speed:** limits, cache and a quick copy of each balance.
+- **MySQL is for what must not get lost:** money, settings and usage.
+- **If Redis goes down,** the gateway gets slower but keeps working.
 
-The full request lifecycle, data model and Kubernetes layout are in [docs/architecture.md](docs/architecture.md).
+More detail: [docs/architecture.md](docs/architecture.md)
 
 ## Hard problems
 
-The parts that took the most thought. Each links to a short record of the problem, the decision and its trade-off.
+The four that taught me the most. Click a title for the full story.
 
-**[One busy organization was limited by one database row](docs/decisions.md#reserve-in-a-redis-copy-of-the-balance-fenced-by-an-epoch).** Every request updated the same balance row twice, which capped an organization at about 700 requests/s. Balances are now reserved in a Redis copy by a Lua script and recorded in a MySQL ledger. Each copy carries a version number (an epoch) that the ledger insert checks, so an outdated copy can refuse a request but cannot overspend.
+#### [1. One database row slowed everything down](docs/decisions.md#reserve-in-a-redis-copy-of-the-balance-fenced-by-an-epoch)
 
-**[When is it still safe to retry a stream?](docs/decisions.md#first-byte-defines-the-point-of-no-return)** Only before the client has received output. The gateway waits for the first upstream byte before it counts an attempt as successful, so retries and failover stay invisible to the client. That wait has its own timeout, because a provider can send `200` and then stall.
+- **Problem:** every request updated the same balance row, so one customer got stuck at about 700 requests/s.
+- **Fix:** take the money from a copy in Redis first, then write it down in MySQL.
+- **Result:** 613 → 2,952 requests/s in the same test, and the balance still can't be overspent.
 
-**[A hanging provider never looked broken](docs/decisions.md#active-health-probes-can-open-the-breaker).** A fault drill showed no failover for about 85 seconds: clients gave up first, so the circuit breaker never saw a failed call. Failed health probes now open the breaker too, which cut failures in that drill from 3,286 to 931, or 318 with faster probes.
+#### [2. A provider that hangs looks healthy](docs/decisions.md#active-health-probes-can-open-the-breaker)
 
-**[Cleanup must not touch a request that is still running](docs/decisions.md#every-request-has-a-maximum-lifetime-and-cleanup-waits-longer-than-it).** A background job releases balances left reserved by crashed instances. A very long stream, or a client that stopped reading, could outlive its threshold and be served for free. Every request now has a maximum lifetime, and the cleanup threshold is derived from it.
+- **Problem:** a provider took requests but never answered. Clients gave up first, so the gateway saw no error and kept sending.
+- **Fix:** check every provider in the background. Three failed checks in a row, and traffic moves away.
+- **Result:** failed requests in the same test dropped from 3,286 to 931, and to 318 with more frequent checks.
 
-**[A retry must not be charged twice, even while Redis is down](docs/decisions.md#idempotency-survives-a-redis-outage-through-the-balance-ledger).** Idempotency records live in Redis, but the reservation id is derived from the `Idempotency-Key`, so a unique key in the MySQL ledger stops the duplicate before it reaches the provider.
+#### [3. When is it safe to retry a stream?](docs/decisions.md#first-byte-defines-the-point-of-no-return)
 
-**[Autoscaling added pods that received no traffic](docs/decisions.md#keep-alive-connections-get-a-maximum-age).** Keep-alive connections pinned clients to the old pods. The Kubernetes experiments also exposed a connection-pool limit and a deadlock; all three are fixed and [measured again](loadtest/results.md#12-hpa-scale-out-under-load).
+- **Problem:** if the user has already seen half an answer, a retry would start it again.
+- **Fix:** retry only before the first byte reaches the user. After that, end the stream with an error.
+- **Result:** if a provider fails early, the user just gets the answer from another one.
+
+#### [4. Very slow requests were free](docs/decisions.md#every-request-has-a-maximum-lifetime-and-cleanup-waits-longer-than-it)
+
+- **Problem:** a cleanup job returns money held by crashed requests. A very long stream looked crashed, so it got its money back too.
+- **Fix:** every request has a time limit, and the cleanup job always waits longer than that.
+- **Result:** long streams, and clients that stop reading, are now charged.
+
+<details>
+<summary><b>Two more: double charges and idle servers</b></summary>
+
+#### [5. A retry could be charged twice](docs/decisions.md#idempotency-survives-a-redis-outage-through-the-balance-ledger)
+
+- **Problem:** finished requests are remembered in Redis. With Redis down, a retry was billed again.
+- **Fix:** store the request's `Idempotency-Key` in MySQL too, where duplicates are refused.
+- **Result:** the duplicate is stopped before it reaches the provider.
+
+#### [6. New servers got no traffic](docs/decisions.md#keep-alive-connections-get-a-maximum-age)
+
+- **Problem:** Kubernetes added servers, but clients kept their old connections. The new ones sat idle for about 3.5 minutes.
+- **Fix:** ask clients to reconnect every 30 seconds.
+- **Result:** new servers were sharing the load [after about a minute](loadtest/results.md#12-hpa-scale-out-under-load).
+
+</details>
 
 ## Features
 
-| Area | What it does |
+| | |
 | --- | --- |
-| **API** | OpenAI-compatible chat (streaming and non-streaming), embeddings and rerank; converts to and from the Anthropic format, including tool calls |
-| **Tenancy** | Organizations, projects and API keys; hashed keys, model allow-lists, configuration changes without a restart |
-| **Limits** | Requests and tokens per minute, concurrent requests, daily and monthly budgets, shared by all instances |
-| **Billing** | Prepaid balances with reservation and settlement, a MySQL ledger, idempotency keys |
-| **Routing** | Priorities and weights, circuit breakers, active health checks, retries and failover |
-| **Caching** | Exact-match cache, plus an opt-in semantic cache with a tool to choose its threshold |
-| **Operations** | Prometheus metrics, OpenTelemetry traces, structured logs, audit log, encrypted provider credentials, Helm chart with autoscaling |
+| **One API** | Chat, streaming, embeddings and rerank in the OpenAI format. Also talks to Anthropic. |
+| **Teams and keys** | Organizations, projects and API keys. Changes apply without a restart. |
+| **Limits** | Requests, tokens, parallel requests and budgets, counted across all servers. |
+| **Billing** | Prepaid balances. Money is held before a request and settled after it. |
+| **Failover** | Health checks, retries and backup providers. |
+| **Cache** | Repeated requests with `temperature: 0` are free. Similar ones too, if you turn it on. |
+| **Operations** | Metrics, traces, logs, audit log and a Helm chart that scales by itself. |
 
-**Built with** Go (standard `net/http`), MySQL 8, Redis 7 with Lua, React 19 with TypeScript, Prometheus, OpenTelemetry, Docker, Helm, k6 and testcontainers.
+**Built with** Go, MySQL, Redis, React, Prometheus, OpenTelemetry, Docker and Kubernetes.
 
 ## Console
 
 <table>
 <tr>
-<td width="50%" valign="top"><a href="docs/screenshots/overview.png"><img src="docs/screenshots/overview.png" alt="Overview dashboard"></a><br><b>Overview</b><br><sub>Requests, errors, latency and spend, compared with the previous period</sub></td>
-<td width="50%" valign="top"><a href="docs/screenshots/drawer.png"><img src="docs/screenshots/drawer.png" alt="Live traffic with the request details drawer"></a><br><b>Live traffic</b><br><sub>Every request as it finishes, with the time spent in each step and a link to its trace</sub></td>
+<td width="50%" valign="top"><a href="docs/screenshots/overview.png"><img src="docs/screenshots/overview.png" alt="Overview dashboard"></a><br><b>Overview</b><br><sub>Traffic, errors, speed and cost at a glance</sub></td>
+<td width="50%" valign="top"><a href="docs/screenshots/drawer.png"><img src="docs/screenshots/drawer.png" alt="Live traffic with the request details drawer"></a><br><b>Live traffic</b><br><sub>Click a request to see where its time went</sub></td>
 </tr>
 <tr>
-<td width="50%" valign="top"><a href="docs/screenshots/topology.png"><img src="docs/screenshots/topology.png" alt="Topology with one provider down"></a><br><b>Topology</b><br><sub>Line width is traffic, colour is the circuit breaker state</sub></td>
-<td width="50%" valign="top"><a href="docs/screenshots/chaos.png"><img src="docs/screenshots/chaos.png" alt="Chaos panel right after a fault was injected"></a><br><b>Chaos</b><br><sub>Break a mock provider and watch traffic move to the backup (demo mode only)</sub></td>
+<td width="50%" valign="top"><a href="docs/screenshots/topology.png"><img src="docs/screenshots/topology.png" alt="Topology with one provider down"></a><br><b>Topology</b><br><sub>Who gets the traffic, and who is down (red)</sub></td>
+<td width="50%" valign="top"><a href="docs/screenshots/chaos.png"><img src="docs/screenshots/chaos.png" alt="Chaos panel right after a fault was injected"></a><br><b>Chaos</b><br><sub>Break a provider and watch what happens (demo only)</sub></td>
 </tr>
 </table>
 
-Playground, keys, providers, usage, audit log and traces are in [docs/screenshots](docs/screenshots/README.md).
+[More screenshots](docs/screenshots/README.md)
 
 ## Quick start
 
-Requires Docker.
+You only need Docker. It uses a fake provider, so it costs nothing.
 
 ```bash
 make up
 curl localhost:8080/v1/chat/completions \
   -H "Authorization: Bearer sk-gw-dev-local-key" -H "Content-Type: application/json" \
   -d '{"model":"chat-default","messages":[{"role":"user","content":"hi"}]}'
-# streaming: server-sent events, ending with a usage chunk and data: [DONE]
+```
+
+- **Console:** <http://localhost:3000> (login `admin` / `admin123`)
+- **Traces:** <http://localhost:16686>
+- **From your app:** set `OPENAI_BASE_URL=http://localhost:8080/v1` and use the key above.
+- **Stop:** `make down` (this also deletes the data)
+
+**Want to see it in action?** Run `make demo` instead. You get test traffic, a month of sample history and a page where you can break providers.
+
+<details>
+<summary><b>Streaming</b></summary>
+
+```bash
 curl -N localhost:8080/v1/chat/completions \
   -H "Authorization: Bearer sk-gw-dev-local-key" -H "Content-Type: application/json" \
   -d '{"model":"chat-default","stream":true,"messages":[{"role":"user","content":"hi"}]}'
 ```
 
-This starts the gateway, MySQL, Redis, a mock provider (no paid API is called), Prometheus, Jaeger and the console.
-Open the console at <http://localhost:3000> (development login `admin` / `admin123`) and traces at <http://localhost:16686>. Stop the stack with `make down` (this also deletes its data).
-To use it from an application, set `OPENAI_BASE_URL=http://localhost:8080/v1` and use a gateway key. The compose defaults are for local use only. To change the key, the console password or the master key, copy `.env.example` to `deploy/.env` before the first `make up`; on a stack that already ran they take effect only after `make down` (see [docs/configuration.md](docs/configuration.md#compose-level-variables)).
+The answer arrives piece by piece and ends with the token usage and `data: [DONE]`.
 
-### Demo mode
+</details>
+
+<details>
+<summary><b>Your own keys and passwords</b></summary>
+
+The defaults are for local use only. Copy `.env.example` to `deploy/.env` and edit it **before** the first `make up`. If the stack already ran, run `make down` first. All settings: [docs/configuration.md](docs/configuration.md#compose-level-variables).
+
+</details>
+
+<details>
+<summary><b>Kubernetes on your laptop</b></summary>
+
+You need Docker, [kind](https://kind.sigs.k8s.io) and Helm. No cloud account.
 
 ```bash
-make demo
-```
-
-Starts the same stack plus a backup provider (`mock-b`), the Chaos panel, a demo key for the Playground, faster health probes, a traffic generator (several models, streaming, cache hits, a few deliberate failures) and a month of synthetic usage history in a separate `demo-history` organization, so every chart is full. Try Live Traffic, Topology and Chaos. Demo mode is for local use only: the chaos endpoints are disabled unless `CHAOS_ENABLED=true`.
-
-### Kubernetes (local kind cluster)
-
-Requires Docker, [kind](https://kind.sigs.k8s.io) and Helm. No cloud services are used.
-
-```bash
-make k8s-up     # kind cluster + Helm chart (3 gateways, mock provider, console, MySQL, Redis, Prometheus) + Prometheus Adapter
+make k8s-up
 curl localhost:18080/v1/chat/completions \
   -H "Authorization: Bearer sk-gw-dev-local-key" -H "Content-Type: application/json" \
   -d '{"model":"chat-default","messages":[{"role":"user","content":"hi"}]}'
 make k8s-down
 ```
 
-The console is at <http://localhost:13000>. The chart is in [`deploy/helm/llm-gateway`](deploy/helm/llm-gateway); its secrets are placeholders for local use (see [configuration](docs/configuration.md#kubernetes-helm-chart)). The gateway scales on requests per second per pod (HPA, 3 to 10 replicas) and shuts down gracefully during rolling updates.
+The console is at <http://localhost:13000>. It starts with 3 gateways and grows to 10 under load. The passwords in the [chart](deploy/helm/llm-gateway) are placeholders, see [configuration](docs/configuration.md#kubernetes-helm-chart).
+
+</details>
 
 ## Benchmarks
 
-k6 against the mock provider, with everything in Docker on one laptop (Apple M4). The Kubernetes rows ran on a one-node kind cluster.
+Everything ran on one laptop (Apple M4) with a fake provider. The Kubernetes tests used a one-node local cluster.
 
-| Scenario | Result |
+| What I tried | What happened |
 | --- | --- |
-| **Performance** | |
-| Gateway overhead at 500 req/s | median +1.3 to +1.5 ms over a direct call |
-| One organization, 3,000 req/s target | 2,952 req/s with Redis reservations, 613 before; about 3,900 to 4,000 at most |
-| Repeated request served from the cache | median 0.65 ms, against 203.64 ms uncached (mock provider set to a 200 ms delay) |
-| **Correctness** | |
-| 300/min key, 1,000 requests at once over 3 instances | 301 to 302 allowed |
-| 200 concurrent requests, balance for 25 | exactly 25 succeed, balance never negative |
-| **Failure drills** | |
-| Primary provider returns 503 | 18,001 of 18,001 requests succeeded |
-| Redis stopped under load | 17,846 of 17,846 succeeded; median latency rose from 1.8 ms to 85 to 94 ms |
-| Rolling update with about 80 streams open | 0 streams cut; 80 and 84 cut in two runs without graceful shutdown |
-| Pod deleted under load | graceful: 0 of 6,601 failed; forced: 42 of 6,602 failed; ledger correct in both |
-| Autoscaling at 320 req/s | 3 to 7 pods, all ready 37 s after the load started |
+| **How fast is it?** | |
+| 500 requests/s | adds 1.3 to 1.5 ms (median) |
+| One customer sending 3,000 requests/s | handles 2,952, up from 613 |
+| Same question again (cache) | 0.65 ms instead of 204 ms (the fake provider takes 200 ms) |
+| **Does it count correctly?** | |
+| Limit of 300 per minute, 1,000 requests at once, 3 servers | lets 301 to 302 through |
+| Money for 25 requests, 200 arrive together | exactly 25 succeed |
+| **What if something breaks?** | |
+| Main provider returns errors | 18,001 of 18,001 requests still work |
+| Redis stops | 17,846 of 17,846 still work, but median time goes from 1.8 to 85–94 ms |
+| Servers updated with about 80 open streams | 0 cut, compared with 80 and 84 without a graceful shutdown |
+| One server killed by force | 42 of 6,602 requests fail, and the money still adds up |
 
-[loadtest/results.md](loadtest/results.md) has the commands, the environment, the semantic cache evaluation and the known limits.
+Commands, raw numbers and limits: [loadtest/results.md](loadtest/results.md)
 
-## Roadmap
+## What's missing
 
-The project is in maintenance mode after v0.8; these are known gaps, not plans with dates.
+v0.8 was the last version with big new features. Known gaps:
 
-- **Real tokenizer**: count input tokens with the model's tokenizer instead of estimating from body length, so reservations and rate limits are tighter.
-- **Provider credential key rotation**: re-encrypt stored provider keys under a new master key without downtime.
-- **Latency-based routing**: weight routes by measured latency and error rate, not only by static weights and priorities.
-- **Self-hosted model backend**: route to models served in the same cluster (an OpenAI-compatible server such as vLLM) with GPU-aware capacity limits.
-- **Request log replay**: record sampled requests and replay them against a new route or model to compare answers, latency and cost before switching.
+- **Token counting** is an estimate until the provider reports the real number.
+- **The master key** that encrypts provider keys can't be changed yet.
+- **Routing** uses fixed weights. It doesn't prefer the faster provider.
 
-## Release history
+<details>
+<summary><b>What each version added</b></summary>
 
 | Version | Added |
 | --- | --- |
-| v0.8 | Redis balance reservations, semantic cache |
-| v0.7 | Helm chart, autoscaling, graceful shutdown |
-| v0.6 | Console redesign, live traffic, topology, chaos panel, demo mode |
-| v0.5 | CI, load tests and fault drills |
-| v0.4 | Admin API and console, audit log, credential encryption, tracing |
-| v0.3 | Weighted routing, health checks, Anthropic conversion, cache, hot reload |
-| v0.2 | Prices, prepaid balances, budgets, embeddings and rerank |
-| v0.1 | Chat API, authentication, rate limits, circuit breaker, failover, idempotency |
+| v0.8 | Faster billing through Redis, cache for similar questions |
+| v0.7 | Kubernetes: autoscaling and clean shutdown |
+| v0.6 | New console, live traffic, chaos page, demo mode |
+| v0.5 | CI, load tests and failure tests |
+| v0.4 | Admin console, audit log, encrypted keys, tracing |
+| v0.3 | Weighted routing, health checks, Anthropic, cache |
+| v0.2 | Prices, balances and budgets |
+| v0.1 | Chat API, keys, rate limits, failover |
 
-Details and fixes since v0.8 are in the [changelog](docs/CHANGELOG.md).
+Details are in the [changelog](docs/CHANGELOG.md).
+
+</details>
 
 ## Documentation
 
-- [Architecture](docs/architecture.md): request lifecycle, mechanisms, data model
-- [Engineering decisions](docs/decisions.md): problems, choices and trade-offs
-- [Configuration](docs/configuration.md): every environment variable
-- [Load test results](loadtest/results.md): numbers, commands and caveats
+- [Architecture](docs/architecture.md): how a request travels through the gateway
+- [Decisions](docs/decisions.md): what went wrong and why I built it this way
+- [Configuration](docs/configuration.md): every setting
+- [Load tests](loadtest/results.md): every number and how to repeat it
+- [Changelog](docs/CHANGELOG.md): what each version added
 
 ## Development
 
 ```bash
-make test    # go vet + go test -race (integration tests start Redis and MySQL with testcontainers)
-make lint    # golangci-lint in Docker, same as CI
-make web     # console lint and build in Docker
+make test    # all tests, with real Redis and MySQL in Docker
+make lint
+make web     # check and build the console
 make loadtest
 ```
 
-The console is in [`web/`](web/) (React, TypeScript, Vite, Ant Design); for hot reload run `npm install && npm run dev` there with the gateway on port 8080.
+The console lives in [`web/`](web/). To work on it, run `npm install && npm run dev` there while the gateway is running.
 
 ## License
 
