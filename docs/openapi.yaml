@@ -242,9 +242,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/ModelList"
         "401":
-          description: |
-            `invalid_api_key`: the key is missing, unknown or disabled. (The other endpoints answer 403 for a disabled
-            key.)
+          description: "`invalid_api_key`: the key is missing or unknown."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: "`invalid_api_key`: the key is disabled."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }

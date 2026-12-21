@@ -354,13 +354,9 @@ func (c *call) reject(status int, typ, code, msg string) {
 func (c *call) authenticate() bool {
 	key, err := auth.Authenticate(c.snap, c.r.Header.Get("Authorization"))
 	if err != nil {
-		status := http.StatusUnauthorized
-		if errors.Is(err, auth.ErrDisabled) {
-			status = http.StatusForbidden
-		}
+		status := writeAuthError(c.w, err)
 		c.st.span.SetAttributes(attribute.Int("http.status_code", status))
 		c.st.span.SetStatus(codes.Error, "authentication failed")
-		writeError(c.w, status, "authentication_error", "invalid_api_key", err.Error())
 		return false
 	}
 	c.key, c.st.key = key, key
@@ -790,7 +786,7 @@ func (h *Handler) models(w http.ResponseWriter, r *http.Request) {
 	snap := h.Cfg.Load()
 	key, err := auth.Authenticate(snap, r.Header.Get("Authorization"))
 	if err != nil {
-		writeError(w, http.StatusUnauthorized, "authentication_error", "invalid_api_key", err.Error())
+		writeAuthError(w, err)
 		return
 	}
 	var aliases []string
