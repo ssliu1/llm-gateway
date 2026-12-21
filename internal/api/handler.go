@@ -269,7 +269,7 @@ type call struct {
 	raw       []byte
 	body      providers.ChatBody
 	isStream  bool
-	maxTokens int // output tokens to budget for; only chat generates a variable amount
+	maxTokens int // output tokens to reserve for, over all n completions; only chat generates a variable amount
 	routes    []config.Route
 }
 
@@ -404,7 +404,12 @@ func (c *call) parseRequest() bool {
 	return true
 }
 
-// parseOutputLimit works out how many output tokens to reserve for. max_completion_tokens wins over max_tokens.
+// maxCompletions is the largest n (completions per request) accepted, the same limit as OpenAI's.
+const maxCompletions = 128
+
+// parseOutputLimit works out how many output tokens to reserve for: the limit of one completion times n, the number
+// of completions the client asks for. max_completion_tokens wins over max_tokens.
+//
 // A negative value must be refused here: it would make the reservations negative, and a negative token reservation
 // adds tokens to the key's bucket instead of taking them.
 func (c *call) parseOutputLimit() bool {
@@ -426,6 +431,18 @@ func (c *call) parseOutputLimit() bool {
 	if c.maxTokens == 0 {
 		c.maxTokens = c.h.Opt.DefaultMaxTokens
 	}
+	// The provider generates and bills every one of the n completions up to max_tokens, and a charge is capped at the
+	// reservation, so reserving for one completion would serve the others for free.
+	n, set, err := c.body.OptionalInt("n")
+	if !set {
+		n = 1
+	}
+	if err != nil || n < 1 || n > maxCompletions {
+		c.reject(http.StatusBadRequest, "invalid_request_error", "invalid_n",
+			fmt.Sprintf("n must be an integer from 1 to %d", maxCompletions))
+		return false
+	}
+	c.maxTokens *= n
 	return true
 }
 
@@ -480,7 +497,7 @@ func idemBillingBase(keyID int64, idemKey string) string {
 }
 
 // checkRateLimit takes RPM and TPM from the key's buckets. The token reservation is the estimated input plus the
-// maximum output; finish refunds the unused part.
+// maximum output of all completions; finish refunds the unused part.
 func (c *call) checkRateLimit() bool {
 	st, key, h := c.st, c.key, c.h
 	est := st.estInput + c.maxTokens

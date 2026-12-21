@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // useUpstream replaces provider 1 with a test server, for replies the mock provider cannot give.
@@ -82,4 +83,76 @@ func TestMaxTokensValidation(t *testing.T) {
 			}
 		}
 	}
+}
+
+// lastUsage waits for the usage row of the only request that reached a provider and returns its tokens and charge.
+func lastUsage(t *testing.T, e *env) (prompt, completion int, cost int64) {
+	t.Helper()
+	waitForUsage(t, e, 5*time.Second)
+	if err := e.db.QueryRow("SELECT prompt_tokens, completion_tokens, cost_micros FROM usage_events").Scan(&prompt, &completion, &cost); err != nil {
+		t.Fatal(err)
+	}
+	return prompt, completion, cost
+}
+
+// With n = 10 the provider generates ten completions of up to max_tokens each. The reservations used to cover only
+// one, and a charge is capped at the reservation, so nine of them were served for free.
+func TestReservationsCoverAllCompletions(t *testing.T) {
+	e, do := newEnv(t, setup{billing: true, balance: 10_000_000})
+	if _, err := e.db.Exec("UPDATE api_keys SET tpm = 5000"); err != nil {
+		t.Fatal(err)
+	}
+	e.useUpstream(t, replyJSON(`{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":1000,"total_tokens":1010}}`))
+	body := `{"model":"chat-default","n":10,"max_tokens":100,"messages":[{"role":"user","content":"hi"}]}`
+	resp := do("/v1/chat/completions", body, nil)
+	if got := readAll(t, resp); resp.StatusCode != 200 {
+		t.Fatalf("status %d: %s", resp.StatusCode, got)
+	}
+	// Prices: 1 micro per input token, 2 per output token.
+	if _, _, cost := lastUsage(t, e); cost != 10*1+1000*2 {
+		t.Errorf("charged %d, want 2010", cost)
+	}
+	estInput := len(body) / 4
+	var frozen int
+	if err := e.db.QueryRow("SELECT amount_micros FROM balance_txns WHERE type = 'freeze'").Scan(&frozen); err != nil {
+		t.Fatal(err)
+	}
+	if want := estInput*1 + 10*100*2; frozen != want {
+		t.Errorf("reserved %d micros, want %d", frozen, want)
+	}
+	if got, want := resp.Header.Get("X-RateLimit-Remaining-Tokens"), fmt.Sprint(5000-estInput-10*100); got != want {
+		t.Errorf("tokens left after the reservation: %s, want %s", got, want)
+	}
+}
+
+func TestNValidation(t *testing.T) {
+	e, do := newEnv(t, setup{})
+	e.useUpstream(t, replyJSON(`{"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1}}`))
+	for value, want := range map[string]int{
+		"null": 200, "1": 200, "128": 200,
+		"0": 400, "-1": 400, "129": 400, "1.5": 400, `"2"`: 400, "[2]": 400,
+	} {
+		resp := do("/v1/chat/completions", `{"model":"chat-default","n":`+value+`,"messages":[{"role":"user","content":"hi"}]}`, nil)
+		body := readAll(t, resp)
+		if resp.StatusCode != want || (want == 400 && !strings.Contains(body, "invalid_n")) {
+			t.Errorf("n=%s: want %d, got %d %s", value, want, resp.StatusCode, body)
+		}
+	}
+}
+
+// Anthropic has no n: the client gets one completion and pays for that one, whatever was reserved.
+func TestAnthropicReturnsAndChargesOneCompletion(t *testing.T) {
+	e, do := newEnv(t, setup{billing: true, balance: 10_000_000})
+	e.addAnthropicProvider(t)
+	resp := do("/v1/chat/completions", `{"model":"claude-default","n":3,"max_tokens":5,"messages":[{"role":"user","content":"hello"}]}`, nil)
+	body := readAll(t, resp)
+	if resp.StatusCode != 200 || strings.Count(body, `"finish_reason"`) != 1 {
+		t.Fatalf("want one completion: %d %s", resp.StatusCode, body)
+	}
+	// Prices: 3 micros per input token, 15 per output token.
+	prompt, completion, cost := lastUsage(t, e)
+	if completion != 5 || cost != int64(prompt*3+completion*15) {
+		t.Fatalf("prompt=%d completion=%d cost=%d", prompt, completion, cost)
+	}
+	assertSettled(t, e)
 }
