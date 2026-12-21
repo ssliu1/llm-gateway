@@ -73,7 +73,7 @@ Used by `make demo` (`deploy/docker-compose.demo.yml`). Its traffic is for displ
 
 ## Grafana dashboard (Compose)
 
-`make up` and `make demo` also start Grafana on `http://localhost:3001`. The port is bound to `127.0.0.1` only, and viewing needs no login. The home page is the *LLM Gateway* dashboard: request rate, error rate, latency percentiles, time to first token, rejections by limit, cache hits, breaker state, failovers and Redis fallbacks. Each panel's description says which requests it counts.
+`make up` and `make demo` also start Grafana on `http://localhost:3001`. The port is bound to `127.0.0.1` only, and viewing needs no login. The home page is the *LLM Gateway* dashboard: request rate, error rate, latency percentiles, time to first token, rejections by limit, cache hits, breaker state, failovers, Redis fallbacks and requests charged by estimate. Each panel's description says which requests it counts.
 
 | File | Purpose |
 | --- | --- |
@@ -81,7 +81,7 @@ Used by `make demo` (`deploy/docker-compose.demo.yml`). Its traffic is for displ
 | `deploy/grafana/provisioning/dashboards/dashboards.yml` | Loads every dashboard file from the directory below. |
 | `deploy/grafana/dashboards/llm-gateway.json` | The dashboard. Changes to the file are picked up while Grafana runs. |
 
-To change the dashboard, sign in with Grafana's default `admin` / `admin`, edit it, export the JSON and replace the file; Grafana does not save over a provisioned dashboard. Rejections, failovers and 4xx/5xx lines stay empty until the first such event, because Prometheus has no series before that. The Helm chart does not include Grafana.
+To change the dashboard, sign in with Grafana's default `admin` / `admin`, edit it, export the JSON and replace the file; Grafana does not save over a provisioned dashboard. Rejections, failovers, charges by estimate and 4xx/5xx lines stay empty until the first such event, because Prometheus has no series before that. The Helm chart does not include Grafana.
 
 ## Kubernetes (Helm chart)
 
