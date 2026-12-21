@@ -1,6 +1,11 @@
 # Architecture
 
-The gateway is a single Go binary (`cmd/gateway`). Instances are stateless: shared state lives in MySQL (configuration, money, usage) and Redis (counters, balance copies for reservations, cache, idempotency, change notifications), so you can run as many instances as you need behind a load balancer. The admin API and the console use the same process and database.
+How a request travels through the gateway, and what each part does. For the reasons behind it, see [decisions](decisions.md).
+
+- **One Go program** (`cmd/gateway`). Run as many copies as you like: they keep nothing important to themselves.
+- **MySQL** stores what must not get lost: money, settings and usage.
+- **Redis** stores what must be fast: limits, cache and a copy of each balance.
+- **The console** talks to the same program.
 
 ```mermaid
 flowchart LR
@@ -42,27 +47,52 @@ flowchart TD
     M --> N[Async usage event, metrics, trace]
 ```
 
-Every step that must be undone (limiter tokens, concurrency slot, balance reservation, idempotency lock) is released by one deferred wrap-up function, so no early return can leak a reservation.
+Whatever a request takes along the way (tokens, a slot, reserved money) is given back at one single place at the end. So nothing is forgotten when a request stops early.
 
-## Core mechanisms
+## Limits
 
-**Rate limiting.** Two token buckets per API key (requests per minute, tokens per minute) live in Redis and are updated by one Lua script, so a check is atomic across instances and a rejected request consumes nothing from either bucket. The token bucket is reserved up front (estimated input plus the output limit times `n`) and the unused part is refunded when the real usage is known. A negative or non-integer `max_tokens` or `max_completion_tokens` gets `400`, and the limiter treats a negative cost as 0, so nothing can add tokens to a bucket except time and the refund of a reservation. If Redis is unreachable the gateway falls back to a per-instance local limiter and keeps serving (fail-open); the degraded count is exposed as a metric.
+### Rate limits
 
-**Concurrency limit.** Streams can last minutes, so requests per minute cannot bound how many are in flight. Each key has a Redis sorted set of active request ids scored by expiry time. A Lua script drops expired entries and admits a request only if the set is below the limit. A crashed instance's slots expire by themselves, after the stale-after time (below), which is longer than any request can run.
+- Each API key has two limits: requests per minute and tokens per minute.
+- Both work like a bucket in Redis that refills over time. One Lua script checks and takes from both, so all servers count together. A refused request takes nothing.
+- Tokens are reserved before the request: the estimated input, plus the output limit for each of the `n` answers. What isn't used goes back.
+- A negative or broken `max_tokens` gets `400`. Otherwise it could *add* tokens to the bucket.
+- If Redis is down, each server counts for itself and keeps serving. A metric shows it.
 
-**Request lifetime.** Every request has an upper bound on how long it can run. A stream ends at `STREAM_MAX_DURATION_SEC` (5 minutes by default) with a `timeout_error` event; a non-streaming request is bounded by its attempt timeouts. Writing the response is bounded too: the connection gets a write deadline of that limit plus `CLIENT_WRITE_TIMEOUT_SEC` (20 s), so a client that stops reading cannot hold the request open. Inside that, a stream must produce its first byte within `UPSTREAM_FIRST_BYTE_TIMEOUT_SEC` of the response headers (otherwise it is retried or failed over) and may not go silent for longer than `UPSTREAM_IDLE_TIMEOUT_SEC` afterwards. The reconciler, the idempotency placeholder and the concurrency slot treat state older than that bound plus a margin (*stale-after*, 10 minutes by default) as abandoned, so they can never act on a request that is still running.
+### Requests at the same time
 
-**Balance reservation and settlement.** Money is stored as integer micro-units, and the MySQL ledger `balance_txns` is the record: every reservation, settlement and release is a row with `UNIQUE(request_id, type)`. Before calling upstream, the worst-case cost over the candidate routes (estimated input, the output limit for each of the `n` completions; `n` is 1 to 128) is reserved; after the call the real cost (rounded up, capped at the reservation) is charged and the rest is returned. A reconciler releases reservations that were never settled (for example after a crash), once they are older than the stale-after time, which no running request can reach. Each instance runs it every minute over the reservations that became stale in the last 24 hours, and over the whole ledger at startup and once a day, so an old leftover is still found. Billing fails closed: if the reservation cannot be recorded, the request is refused.
+- Streams can run for minutes, so there is also a limit on how many run at once.
+- Redis keeps a list of running requests, each with an expiry time.
+- If a server crashes, its entries disappear by themselves.
 
-**Output limit.** The gateway reserves for the limit the client set (`max_tokens` or `max_completion_tokens`; the larger one if both are set). If there is none, it uses `DEFAULT_MAX_TOKENS` (4096) and also sends that limit to the provider, so the provider cannot write more than was reserved.
+### How long a request may run
 
-- The field is sent as `max_tokens`, or as `max_completion_tokens` to `api.openai.com`. A limit set by the client keeps its name.
-- It is added for each upstream call. The cache key and the idempotency check use the client's own request.
-- A provider that ignores the limit can still write more. The extra output is not charged.
+| Limit | Default | What happens |
+| --- | --- | --- |
+| A stream in total, `STREAM_MAX_DURATION_SEC` | 5 min | it ends with a `timeout_error` |
+| One call that isn't streamed | 120 s | it counts as a provider failure |
+| Waiting for the first byte of a stream, `UPSTREAM_FIRST_BYTE_TIMEOUT_SEC` | 60 s | retry or switch provider |
+| A pause inside a stream, `UPSTREAM_IDLE_TIMEOUT_SEC` | 60 s | the stream ends with an error |
+| Extra time to send the answer, `CLIENT_WRITE_TIMEOUT_SEC` | 20 s | a client that stops reading is cut off |
 
-**A charge without reported usage is an estimate.** Some providers send no usage, and a stream that is cut never reaches the chunk that carries it. When a provider answered and reported no prompt tokens (missing or all zero), the gateway charges the estimated input (request bytes / 4) and an output estimate from what was sent: generated text, reasoning and tool calls of every choice, at four bytes per token, and for streams at least one token per chunk with output. The charge is capped at the reservation like any other. Not charged: cached answers, idempotent replays, requests no provider answered, and a complete `200` reply that is only an error object or not JSON. `gw_usage_estimated_total{provider,status}` counts estimated requests: status 200 means the provider reports no usage, 499, 502 and 504 are streams that were cut. The usage row itself does not say that its tokens are estimated.
+From these the gateway works out the *stale-after* time: 10 minutes by default, and always longer than any request can run. Only then may a cleanup job treat something as left over from a crash.
 
-Since v0.8 the request path does not update the `accounts` row, which made all requests of one organization queue on one row lock:
+## Money
+
+### Reserve and settle
+
+1. **Before the call,** reserve the highest possible cost: the estimated input, plus the output limit for each of the `n` answers.
+2. **After the call,** charge the real cost and give back the rest. The charge is never higher than the reservation.
+3. **After a crash,** a cleanup job (the *reconciler*) gives the money back once it is older than the stale-after time.
+
+- Every step is a row in the ledger, the `balance_txns` table. Each step can exist only once per request.
+- Money is stored in whole micro-units, so there are no rounding errors from decimals.
+- If the reservation can't be saved, the request is refused.
+- The reconciler looks at the last 24 hours every minute, and at everything at startup and once a day.
+
+### The Redis copy of the balance
+
+All requests of one organization used to wait for the same database row. Since v0.8, the money is taken from a copy in Redis first:
 
 ```mermaid
 sequenceDiagram
@@ -78,59 +108,130 @@ sequenceDiagram
     Note over M: folder, every second: add applied = 0 rows to accounts
 ```
 
-- **The Redis must not persist.** A copy restored from an older RDB or AOF snapshot keeps its epoch but may have more `avail` than the truth (the deductions after the snapshot are lost), and the epoch check cannot see that. Compose and the chart run Redis with persistence off; after a restart Redis is empty and every copy is loaded again from MySQL.
-- **Loading a copy** locks the accounts row exclusively, folds pending ledger rows (so the balance is top-ups − charges − open reservations), increases `accounts.epoch` and stores `{avail, epoch, loaded}` in Redis for 10 minutes. One instance loads at a time (a Redis lock).
-- **The epoch is the fence.** A freeze row is only written while the epoch is the copy's, and anything that changes money without going through the copy (loading, a MySQL reservation) increases it. Money returned is credited only to the copy that was current when the return was committed. So a copy can be lower than the truth (after a crash between the two steps, a failed credit, a lost Redis), but never higher: no overspending. A copy older than 5 s that would refuse a request is loaded again first.
-- **Redis unavailable.** The reservation falls back to MySQL: fold, conditional `UPDATE ... WHERE balance_micros >= ?` (a `CHECK` constraint backs it up), epoch + 1. `BALANCE_MODE=mysql` uses only this path. See [decisions](decisions.md#when-redis-is-unavailable-reserve-in-mysql).
-- **Recovery.** Lost Redis data is reloaded from MySQL on the next reservation. Reservations of a crashed instance are in the ledger and released by the reconciler. `billing.Service.Check` audits an organization against its whole ledger (`loadtest/k8s/balance.sh` does the same in SQL).
+- **Epoch:** the version number of a copy. MySQL only accepts a reservation if the number still matches. Anything that changes money without using the copy raises the number.
+- **Never too high:** if something fails, the copy shows too little money, never too much. So nobody can overspend.
+- **Loading a copy:** lock the balance row, add the open ledger rows, raise the epoch, then store it in Redis for 10 minutes. Only one server loads at a time.
+- **Before refusing:** a copy older than 5 seconds is loaded again first.
+- **Redis is down:** reserve directly in MySQL. It is slower, but correct. `BALANCE_MODE=mysql` always does this.
+- **Redis must not save to disk.** An old saved copy could show too much money. After a restart it starts empty and loads from MySQL.
+- **Checking it:** `billing.Service.Check` compares an organization with its whole ledger. `loadtest/k8s/balance.sh` does the same in SQL.
 
-**Circuit breaker, retry and failover.** Each provider has an in-process breaker (closed, open, half-open) that opens at a 50% failure ratio over a sliding window, or after consecutive failed active health probes (a hanging provider produces no failed calls, only probes see it). Failed attempts are retried with jittered backoff and moved to the next provider in the route order. This only happens before the first response byte: streams wait for one byte before the attempt counts as successful, and after that an upstream error ends the stream instead of being retried, because the client has already received output. A non-streaming attempt that runs past its 120 s limit counts as a provider failure; a client that disconnects only frees the half-open trial slot; a failed health probe during half-open reopens the breaker.
+### Output limit
 
-**Idempotency.** With an `Idempotency-Key`, the first request takes a Redis lock (`SET NX`) keyed by API key and a fingerprint of the body. A repeat gets the stored response (marked `Idempotent-Replayed`), a repeat while the first is running gets `409`, and the same key with a different body gets `422`. Because Redis can fail, there is a second check in MySQL: an idempotent request reserves balance under an id derived from the API key and the `Idempotency-Key`, so a repeat collides with `UNIQUE(request_id, type)` in the ledger and gets `409` before any upstream call (with Redis reservations, its Redis deduction is given back). Attempts are numbered by how many earlier attempts failed without a charge, so a failed attempt can still be retried.
+- The gateway reserves for the limit the client sets. If both `max_tokens` and `max_completion_tokens` are set, the larger one counts.
+- Without a limit it uses `DEFAULT_MAX_TOKENS` (4096) and tells the provider too.
+- The name is `max_tokens`, or `max_completion_tokens` for `api.openai.com`. A limit set by the client keeps its name.
+- The cache and the idempotency check use the client's original request.
+- A provider that ignores the limit can still write more. That part isn't charged.
 
-What this covers and what it does not:
+### When the provider reports no usage
 
-- Covered: repeats while Redis is down, concurrent or one after the other; repeats after the 24-hour Redis record expired (they get `409`, not a second charge).
-- Not covered: requests that reserve no balance (billing off, no price, or a cache hit, which is free anyway); a repeat while Redis is down gets `409` instead of the stored response, because only Redis stores responses.
-- A stream that broke after it started was charged, so a retry with the same key gets `409`; the client should use a new key.
+- The gateway estimates it: 4 bytes are about 1 token, for the question and the answer. In streams, each piece with output counts as at least one token.
+- The estimate is never higher than the reservation.
+- **Not charged:** cached answers, replays, requests that no provider answered, and `200` replies that only contain an error or aren't JSON.
+- `gw_usage_estimated_total{provider,status}` counts them. Status 200 means the provider doesn't report usage. 499, 502 and 504 are streams that were cut. The usage row itself doesn't show that it is an estimate.
 
-`usage_events.request_id` being a primary key only stops the same usage event from being written twice.
+### Idempotency
 
-**Routing.** A model alias maps to routes `(provider, upstream model, priority, weight)`. For each request the gateway builds the full attempt order: priority groups ascending, and inside a group a weighted random permutation without replacement. The first element is chosen proportionally to weight, a retry naturally lands on another member of the same group, and a lower-priority group is used only when the higher one is exhausted.
+A client can send an `Idempotency-Key`, so that a retry isn't a second request.
 
-**Protocol conversion.** Clients always speak the OpenAI format. For Anthropic providers the gateway converts the request (system prompt extraction, message merging, tool calls) and converts the response and the streaming event sequence back. Anthropic has no `n`: a request with `n` above 1 gets one completion and is charged for that one. Conversion is tested against hand-written sample files in `internal/providers/testdata`.
+| The same key again | Answer |
+| --- | --- |
+| The first request is finished | the saved answer, marked `Idempotent-Replayed` |
+| The first one is still running | `409` |
+| With a different body | `422` |
+| Redis is down, or the 24 hours are over | `409`, and no second charge |
+| The first one failed and wasn't charged | runs again |
+| The first one was a stream that broke halfway | `409`: it was charged, so use a new key |
 
-**Cache.** Embeddings and non-streaming chat requests with `temperature: 0` are cached in Redis by a hash of organization, model alias and the normalized request body. The cache is checked before the balance is reserved, so a hit costs nothing and needs no database write.
+- Answers are saved in Redis. The ledger in MySQL is the second check, and it works without Redis.
+- **Not covered:** requests that reserve no money, for example without a price.
 
-**Semantic cache (off by default).** When `SEMANTIC_CACHE_THRESHOLD` is set, a cacheable chat request that misses the exact cache gets a second chance: its last user message is embedded (model alias `SEMANTIC_CACHE_EMBED_MODEL`, called through the normal routing with a 2 s limit) and compared with earlier questions in its bucket. The bucket is the hash of the request without that message's text, so only requests with the same organization, model, system prompt, earlier turns and parameters are compared. A bucket is a Redis list of the newest 200 entries, each a binary float32 vector plus the exact-cache key of its answer; the lookup scans them and takes the most similar one if it reaches the threshold. A hit is answered from the exact cache (`X-Cache: SEMANTIC-HIT`, `X-Cache-Similarity`), is free like an exact hit, and is also stored under the new question's exact key. A miss stores its vector after the response is cached. Any failure is a miss. The threshold must be measured for the embedding model in use (`cmd/semeval`, `loadtest/results.md` section 15).
+## Providers
 
-**Streaming.** SSE is forwarded chunk by chunk with flushing. The gateway asks upstream to include token usage in the last chunk, records time to first token, and detects client disconnects to cancel the upstream call.
+### Routing
 
-**Usage rollup.** Every minute each instance recomputes the last 48 hours of `usage_hourly` from `usage_events` (idempotent overwrite), and once at startup everything that is there. A stored row is only replaced when the events hold at least as many requests as it counts, so an hour whose details were partly purged keeps its full numbers. Once a day, details older than 90 days are purged, whole hours at a time and oldest first. It runs in READ COMMITTED, so its scan takes no row locks and cannot deadlock with the usage writers; a batch that still loses a deadlock or lock wait is retried.
+- A model name points to one or more routes: provider, real model name, priority and weight.
+- For each request the gateway makes a full list to try: main providers first, shuffled by weight, then the backups.
 
-**Hot reload.** Keys, providers, routes and prices are loaded into an immutable snapshot held in an atomic pointer, so the request path never touches MySQL for configuration. Any change increments a version in MySQL and publishes a Redis message; every instance reloads on the message and also polls the version every 30 s in case a message is lost. The version is read before the data so a reload can never mark old data as new.
+### Circuit breaker, retry and failover
 
-Authentication reads only this snapshot: the key is hashed and looked up in memory, with no fallback to Redis or MySQL on a miss. So a newly created key, or a change to one (disabled, new limits), takes effect on each instance after its next reload: normally within a second of the change through the pub/sub message, and at most about 30 s if that message is lost. Until then the new key gets `401`. Keeping MySQL off the request path is the point: a database lookup on every unknown key would let anyone with random keys load the database.
+- Each server keeps a breaker per provider. It opens when half of the recent calls fail, or after 3 failed health checks in a row.
+- Failed calls are tried again after a short random wait, on the next provider in the list.
+- This only happens **before the first byte** reaches the client. After that, the stream ends with an error.
+- To see if a provider is back, one test request is let through. If it fails, the breaker opens again.
+- A client that leaves doesn't count against the provider.
 
-**Credentials and admin access.** Provider credentials are encrypted with AES-256-GCM (`enc:v1:` prefix) and decrypted only into the in-memory snapshot. Admin API calls use a separate HS256 token, and every change writes an audit row with before and after state (never secrets).
+### Anthropic
 
-**Probes and graceful shutdown.** `/healthz` (liveness) only says the process is up; `/readyz` (readiness) fails once shutdown has started. Neither checks Redis or MySQL: the gateway is fail-open on Redis, so failing readiness when Redis is down would remove every instance from the load balancer at once and turn a slower gateway into an unreachable one. On SIGTERM (`internal/shutdown`):
+- Clients always use the OpenAI format. The gateway translates requests, answers, streams and tool calls.
+- Anthropic doesn't know `n`: the client gets one answer and pays for one.
+- The tests use sample files in `internal/providers/testdata`.
 
-1. Readiness fails and keep-alives are switched off, but requests are still served for `SHUTDOWN_DRAIN_DELAY_SEC` while the load balancer stops routing here. Clients with an open connection get `Connection: close` and reconnect elsewhere.
-2. The listener closes; running requests, including SSE streams, get up to `SHUTDOWN_TIMEOUT_SEC` to finish. Console live streams end at once (the console reconnects).
-3. Anything still running is cut off, and the process waits up to 6 s for those handlers' deferred wrap-up, so their balance reservations are settled or released before it exits. The metrics listener closes after that, so Prometheus can scrape the instance until its last request is done. The usage writer is flushed last.
+### Streaming
 
-**Observability.** Prometheus metrics at `/metrics` on a separate listener (`METRICS_ADDR`, `:9091`), never on the public port; OpenTelemetry traces with a span per pipeline stage and per upstream attempt, W3C `traceparent` accepted and forwarded; JSON logs carry `request_id` and `trace_id`.
+- Each piece is passed on right away.
+- The gateway asks the provider to report usage at the end, and measures the time to the first token.
+- If the client leaves, the call to the provider is cancelled.
+
+## Cache
+
+- **Exact cache:** embeddings, and chat with `temperature: 0` that isn't streamed. The same request from the same organization gets the saved answer for free. It is checked before any money is reserved.
+- **Semantic cache (off by default):** also finds similar questions.
+  - The last question is turned into numbers and compared with the newest 200 earlier ones.
+  - Everything else must be the same: organization, model, system prompt, earlier messages and settings.
+  - A hit is free and marked `X-Cache: SEMANTIC-HIT`. Any error counts as a miss.
+  - Set the threshold (`SEMANTIC_CACHE_THRESHOLD`) only after measuring your own model with `cmd/semeval`. See section 15 of the [results](../loadtest/results.md).
+
+## Settings and access
+
+### Changes without a restart
+
+- Keys, providers, routes and prices are kept in memory, so a request never waits for MySQL to read them.
+- A change sends a message through Redis, and every server reloads, normally within a second. Every 30 seconds they also check by themselves, in case a message got lost.
+- Until then a brand-new key gets `401`. Unknown keys are never looked up in the database, so random keys can't overload it.
+
+### Secrets and admins
+
+- Provider keys are encrypted with AES-256-GCM and only decrypted in memory.
+- Admins log in with a separate token. Every change is written to the audit log, without secrets.
+
+## Usage data
+
+- Every request becomes one row in `usage_events`. Rows are written in batches in the background.
+- Every minute, the totals per hour are counted again for the last 48 hours. Counting again is safe, even if several servers do it.
+- Details are deleted after 90 days, a whole hour at a time. The totals stay.
+- A total is never replaced by a smaller one, so deleting details can't shrink it.
+
+## Metrics, traces and logs
+
+- **Metrics:** Prometheus format, on their own port (`METRICS_ADDR`, `:9091`), never on the public one.
+- **Dashboard:** Compose starts Grafana with a ready dashboard on <http://localhost:3001>.
+- **Traces:** one span per step and per provider call, with OpenTelemetry. A `traceparent` from the client is continued.
+- **Logs:** JSON, with `request_id` and `trace_id`.
+
+## Starting and stopping
+
+- `/healthz` says the program is running. `/readyz` fails once shutdown has started.
+- Neither checks Redis or MySQL. All servers share one Redis, so they would all go offline together.
+
+When a server is told to stop:
+
+1. `/readyz` fails, but requests are still served for `SHUTDOWN_DRAIN_DELAY_SEC`. Clients are asked to reconnect elsewhere.
+2. No new connections. Running requests and streams get up to `SHUTDOWN_TIMEOUT_SEC` to finish.
+3. What is still running is cut. The program waits up to 6 seconds, so that their money is settled.
 
 ## Live view
 
-Finished requests are published to an in-memory ring buffer (`internal/livefeed`, 2000 entries) by the request pipeline's deferred `finish()`. Each event carries the per-stage timings recorded by the pipeline (`mark()` after auth, rate limit, cache, balance freeze, upstream, response and settle). The console reads them over Server-Sent Events (`/admin/api/live/stream`, sent with `fetch` because `EventSource` cannot set the Authorization header) and one request at a time for the drawer. Subscribers have a bounded queue; a slow one loses events instead of blocking a request. The buffer is per instance and lost on restart: it is for watching, not for accounting (usage is stored in MySQL).
-
-The topology page combines the breaker state and last probe of each provider with request and error counts from the same buffer. The chaos page forwards faults to the `/admin/faults` endpoint of registered `mock` providers, and only when `CHAOS_ENABLED=true`.
+- The newest 2000 requests are kept in memory, with the time spent in each step. The console shows them live.
+- A viewer that is too slow misses some. Requests never wait for a viewer.
+- Each server shows only its own requests, and they are gone after a restart. The real records are in MySQL.
+- **Topology** shows each provider's state together with the same live numbers.
+- **Chaos** can only break fake providers, and only with `CHAOS_ENABLED=true`.
 
 ## Kubernetes deployment
 
-The Helm chart in `deploy/helm/llm-gateway` runs the whole stack in one namespace; `make k8s-up` installs it on a local kind cluster together with the Prometheus Adapter.
+The Helm chart in `deploy/helm/llm-gateway` runs everything. `make k8s-up` installs it on a local cluster.
 
 ```mermaid
 flowchart LR
@@ -148,14 +249,15 @@ flowchart LR
     Console[console nginx] -->|/admin/api, /v1| Svc
 ```
 
-- **Configuration.** Plain settings in the `gateway-config` ConfigMap; `MASTER_KEY`, the admin password, the JWT secret and the MySQL DSN in a Secret (placeholders in the chart, or an existing Secret). A change rolls the pods through a checksum annotation.
-- **Probes.** Startup and liveness on `/healthz`, readiness on `/readyz` (see Probes and graceful shutdown above). An init container waits for MySQL and Redis, because migrations run at startup.
-- **Rolling update and shutdown.** `maxSurge: 1, maxUnavailable: 0`. A terminating pod first sleeps in `preStop` (5 s) while kube-proxy stops sending it new connections, then gets SIGTERM and runs the three shutdown phases (5 s drain, up to 60 s for streams). `terminationGracePeriodSeconds` is computed from these values plus 10 s.
-- **Container security.** Every pod runs as non-root with the `RuntimeDefault` seccomp profile, no capabilities and no privilege escalation. The root filesystem is read-only except in MySQL; the console and Prometheus get an `emptyDir` for the files they write.
-- **Autoscaling.** Prometheus discovers gateway pods through the Kubernetes API, scrapes their `metrics` port (9091, not in the Service) and labels each series with its pod. The Prometheus Adapter serves `gw_requests_per_second` (the 30 s rate of `gw_api_requests_total`) per pod, and the HPA keeps the average at 50 requests/s per pod, between 3 and 10 replicas. Scale-up has no stabilization window; scale-down waits 5 minutes and removes one pod per minute. A Service balances connections, not requests, so the gateway asks clients to reconnect once a keep-alive connection is 30 s old (`HTTP_MAX_CONN_AGE_SEC`); otherwise new pods get no traffic from clients that already have connections.
-- **Database connections.** Each pod's MySQL pool is 20 connections and MySQL allows 300, so the maximum of 10 replicas plus one surge pod fits. The hourly rollup, which every pod runs, reads `usage_events` in READ COMMITTED so it does not lock rows the usage writers insert into.
-- **Disruptions.** A PodDisruptionBudget allows at most one gateway pod to be evicted at a time.
-- **State.** MySQL is a single-replica StatefulSet with a volume; Redis has no persistence (counters, balance copies, cache and idempotency records, all of which can be rebuilt or lost safely). Neither is highly available in this chart.
+- **Settings** are in a ConfigMap, passwords and keys in a Secret. Changing one restarts the pods, one after another.
+- **Scaling:** the target is 50 requests/s per pod, from 3 to 10 pods. It grows at once, and shrinks by one pod a minute after 5 quiet minutes.
+- **How it knows the load:** Prometheus reads each pod, and the Prometheus Adapter gives the number to Kubernetes.
+- **New pods get traffic** because clients are asked to reconnect every 30 seconds. Kubernetes shares out connections, not requests.
+- **Updates:** a new pod starts before an old one stops. The old one first waits 5 seconds for traffic to move away, then follows the three steps above, with up to 60 seconds for streams.
+- **Database connections:** 20 per pod. With 10 pods plus one during an update that is 220, and MySQL allows 300.
+- **Security:** no pod runs as root. The filesystem is read-only, except in MySQL.
+- **Planned maintenance** (such as emptying a node) can stop only one gateway pod at a time.
+- **Not highly available:** the chart runs one MySQL (with a volume) and one Redis (nothing saved).
 
 ## Data model
 
@@ -166,10 +268,10 @@ flowchart LR
 | `providers` | Upstream providers: kind, base URL, encrypted credential, enabled flag. |
 | `models`, `model_routes` | Model aliases and their routes (provider, upstream model, priority, weight). |
 | `prices` | Price per million input/output tokens for a provider and upstream model; the newest row wins. |
-| `accounts` | Balance and reserved amount per organization, up to about a second behind the ledger; `epoch` numbers the Redis copies of the balance. |
-| `balance_txns` | Append-only ledger: `topup`, `freeze`, `settle`, `release`; unique per request and type; `applied` says whether the row is already in `accounts`. |
-| `usage_events` | One row per request (tokens, cost, latency, status); primary key is the request id; kept 90 days, rounded up to whole hours. |
-| `usage_hourly` | Hourly rollup per key, model and provider, recomputed idempotently; kept indefinitely. |
+| `accounts` | Balance and reserved money per organization, up to a second behind the ledger. `epoch` is the version of the Redis copy. |
+| `balance_txns` | The ledger: `topup`, `freeze`, `settle`, `release`. One of each per request. `applied` says if the row is already in `accounts`. |
+| `usage_events` | One row per request: tokens, cost, time, status. Kept for 90 days. |
+| `usage_hourly` | Totals per hour, key, model and provider. Kept forever. |
 | `config_version` | Counter that triggers snapshot reloads. |
 | `admins`, `audit_logs` | Console users (bcrypt) and the change history. |
 
@@ -185,7 +287,7 @@ internal/{auth,config,billing,budget,cache,idempotency,ratelimit,
           observability,seed,db,mockprovider,testutil}
 migrations/                     SQL migrations, applied at startup
 web/                            React console
-deploy/                         docker compose, Prometheus and collector config
+deploy/                         docker compose, Prometheus, Grafana and collector config
 deploy/helm, deploy/kind         Helm chart, Prometheus Adapter values, kind cluster config
 loadtest/                       k6 scripts and results
 ```
