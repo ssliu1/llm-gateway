@@ -59,7 +59,7 @@ func TestStreamEndsAtMaxDurationAndIsCharged(t *testing.T) {
 	if status != 200 || !strings.Contains(body, `"type":"timeout_error"`) {
 		t.Fatalf("status %d, want an error event of type timeout_error at the end:\n%s", status, body)
 	}
-	time.Sleep(200 * time.Millisecond)
+	waitForUsage(t, e, 5*time.Second)
 	var st, completion int
 	var cost int64
 	if err := e.db.QueryRow("SELECT status, completion_tokens, cost_micros FROM usage_events").Scan(&st, &completion, &cost); err != nil {

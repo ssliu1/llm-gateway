@@ -25,7 +25,7 @@ func TestAnthropicNonStream(t *testing.T) {
 			t.Fatalf("missing %s in %s", want, body)
 		}
 	}
-	time.Sleep(100 * time.Millisecond)
+	waitForUsage(t, e, 5*time.Second)
 	var completion int
 	var cost int64
 	e.db.QueryRow("SELECT completion_tokens, cost_micros FROM usage_events WHERE model_alias='claude-default'").Scan(&completion, &cost)
