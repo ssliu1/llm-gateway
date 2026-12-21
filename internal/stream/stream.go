@@ -39,7 +39,9 @@ type Limits struct {
 type Stats struct {
 	PromptTokens     int
 	CompletionTokens int
-	UsageReported    bool          // whether upstream reported usage; if not, CompletionTokens is estimated from the chunk count
+	UsageReported    bool          // whether upstream reported usage
+	OutputEstimate   int           // completion tokens estimated from the forwarded output, for when upstream reports none
+	ErrorEvent       bool          // whether upstream sent an error event inside the stream
 	TTFT             time.Duration // from request start to the first line written to the client
 	Done             bool          // whether [DONE] was received (normal end)
 	UpstreamErr      error         // upstream failed or disconnected mid-stream
@@ -66,10 +68,9 @@ func (c *Capture) write(p []byte) {
 }
 
 type chunk struct {
+	Error   *json.RawMessage `json:"error"`
 	Choices []struct {
-		Delta struct {
-			Content string `json:"content"`
-		} `json:"delta"`
+		Delta Output `json:"delta"`
 	} `json:"choices"`
 	Usage *struct {
 		PromptTokens     int `json:"prompt_tokens"`
@@ -101,7 +102,7 @@ func Forward(w http.ResponseWriter, src *bufio.Reader, start time.Time, cp *Capt
 	// The default per-line limit is 64KB; chunks with tool calls etc. can be longer, so raise it to 1MB to avoid ErrTooLong
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 
-	contentChunks := 0
+	outputChunks, outputBytes := 0, 0
 	first := true
 	for sc.Scan() {
 		// The idle clock only runs while waiting for upstream: it is paused while a line is written to the client, so a
@@ -119,17 +120,27 @@ func Forward(w http.ResponseWriter, src *bufio.Reader, start time.Time, cp *Capt
 			if string(payload) == "[DONE]" {
 				st.Done = true
 			} else {
+				// The error is ignored on purpose: a field of an unexpected type is skipped and the rest is still
+				// read, so an unusual delta cannot hide the usage. The line is forwarded either way.
 				var c chunk
-				if json.Unmarshal(payload, &c) == nil {
-					if c.Usage != nil {
-						st.PromptTokens = c.Usage.PromptTokens
-						st.CompletionTokens = c.Usage.CompletionTokens
-						st.UsageReported = true
-					}
-					if len(c.Choices) > 0 && c.Choices[0].Delta.Content != "" {
-						contentChunks++
+				_ = json.Unmarshal(payload, &c)
+				if c.Usage != nil {
+					st.PromptTokens = c.Usage.PromptTokens
+					st.CompletionTokens = c.Usage.CompletionTokens
+					st.UsageReported = true
+				}
+				if c.Error != nil {
+					st.ErrorEvent = true
+				}
+				for _, ch := range c.Choices { // several with n > 1
+					if n := ch.Delta.Bytes(); n > 0 {
+						outputChunks++
+						outputBytes += n
 					}
 				}
+				// Most providers send one token per chunk, so counting chunks is close; the size covers those that
+				// pack more into a chunk. Kept up to date here because the loop can end at any line.
+				st.OutputEstimate = max(outputChunks, EstimateTokens(outputBytes))
 			}
 		}
 		out := append(append(make([]byte, 0, len(line)+1), line...), '\n')
@@ -157,9 +168,6 @@ func Forward(w http.ResponseWriter, src *bufio.Reader, start time.Time, cp *Capt
 		st.UpstreamErr = err
 	case !st.Done:
 		st.UpstreamErr = errors.New("upstream disconnected before sending [DONE]")
-	}
-	if !st.UsageReported {
-		st.CompletionTokens = contentChunks // rough estimate when upstream gives no usage: about one token per content chunk
 	}
 	if st.UpstreamErr != nil && !errors.Is(st.UpstreamErr, io.EOF) {
 		// tell the client the stream ended abnormally (OpenAI-style error event), then close with [DONE]

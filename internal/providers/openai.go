@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"strings"
@@ -56,13 +57,25 @@ func (b ChatBody) String(key string) string {
 	return s
 }
 
-// Int returns a top-level integer field, or 0 if it is missing or not a number.
+// Int returns a top-level integer field, or 0 if it is missing or not an integer.
 func (b ChatBody) Int(key string) int {
-	var n int
-	if raw, ok := b[key]; ok {
-		_ = json.Unmarshal(raw, &n)
-	}
+	n, _, _ := b.OptionalInt(key)
 	return n
+}
+
+// OptionalInt reads a top-level integer field. set is false when the field is missing or null. Anything that is not a
+// whole number is an error, so the gateway never reserves for a default while the provider sees another value.
+// 100.0 counts as 100: JSON does not tell the two apart.
+func (b ChatBody) OptionalInt(key string) (n int, set bool, err error) {
+	raw, ok := b[key]
+	if !ok || string(raw) == "null" {
+		return 0, false, nil
+	}
+	var f float64
+	if err := json.Unmarshal(raw, &f); err != nil || f != math.Trunc(f) || math.Abs(f) > 1<<53 {
+		return 0, true, fmt.Errorf("%s must be an integer", key)
+	}
+	return int(f), true, nil
 }
 
 // Bool returns a top-level boolean field, or false if it is missing or not a boolean.

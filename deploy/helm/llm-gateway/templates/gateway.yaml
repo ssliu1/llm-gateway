@@ -24,18 +24,21 @@ spec:
     spec:
       # Must cover preStop + drain delay + shutdown timeout, plus a margin for the final wrap-up (6 s).
       terminationGracePeriodSeconds: {{ add $sd.preStopSeconds $sd.drainDelaySeconds $sd.timeoutSeconds 10 }}
+      securityContext: {{- include "llmgw.podSecurity" . | nindent 8 }}
       initContainers:
         # Wait for MySQL and Redis so the gateway does not crash-loop while they start (it runs migrations at startup).
         - name: wait-for-deps
           image: {{ .Values.images.gateway }}
           imagePullPolicy: {{ .Values.images.pullPolicy }}
           command: ["sh", "-c", "until nc -z mysql 3306 && nc -z redis 6379; do echo waiting for mysql and redis; sleep 2; done"]
+          securityContext: {{- include "llmgw.containerSecurity" . | nindent 12 }}
       containers:
         - name: gateway
           image: {{ .Values.images.gateway }}
           imagePullPolicy: {{ .Values.images.pullPolicy }}
           ports:
             - { name: http, containerPort: 8080 }
+            - { name: metrics, containerPort: 9091 } # scraped by Prometheus; deliberately not in the Service
           envFrom:
             - configMapRef: { name: gateway-config }
             - secretRef: { name: {{ include "llmgw.secretName" . }} }
@@ -62,6 +65,7 @@ spec:
               # moment to apply that. Sleeping before SIGTERM keeps serving the requests that still arrive meanwhile.
               exec: { command: ["sleep", "{{ $sd.preStopSeconds }}"] }
           {{- end }}
+          securityContext: {{- include "llmgw.containerSecurity" . | nindent 12 }}
           resources: {{- toYaml .Values.gateway.resources | nindent 12 }}
 ---
 apiVersion: v1

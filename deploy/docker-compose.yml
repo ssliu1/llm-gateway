@@ -42,6 +42,8 @@ services:
       MYSQL_DSN: root:root@tcp(mysql:3306)/llmgw
       REDIS_ADDR: redis:6379
       HTTP_ADDR: ":8080"
+      # Not published on the host: only Prometheus, on the same network, needs it.
+      METRICS_ADDR: ":9091"
       # Dev-only console login; change all three for anything other than local use.
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin123}
@@ -74,7 +76,7 @@ services:
   web:
     build:
       context: ../web
-    ports: ["3000:80"]
+    ports: ["3000:8080"]
     depends_on: [gateway]
 
   prometheus:

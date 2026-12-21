@@ -46,7 +46,7 @@ func TestAnthropicStream(t *testing.T) {
 			t.Fatalf("missing %s in %s", want, body)
 		}
 	}
-	if n := usageCount("WHERE model_alias='claude-default' AND completion_tokens=4 AND status=200"); n != 1 {
+	if n := usageCount("WHERE model_alias='claude-default' AND completion_tokens=4 AND status=200", 1); n != 1 {
 		t.Fatalf("stream usage rows=%d", n)
 	}
 }

@@ -126,3 +126,25 @@ func TestNamedBucketsRefund(t *testing.T) {
 		}
 	}
 }
+
+// A negative cost must not refill a bucket, and a settlement must not give back more than was reserved, with Redis
+// and with the local fallback. Before, a negative estimate from a request body emptied the limit of its meaning.
+func TestNegativeCostDoesNotRefill(t *testing.T) {
+	dead := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1})
+	defer dead.Close()
+	for name, l := range map[string]*Limiter{"redis": New(testutil.NewRedis(t)), "fallback": New(dead)} {
+		ctx := context.Background()
+		lim := Limit{TPM: 100}
+		if r := l.Allow(ctx, 1, lim, 100); !r.Allowed {
+			t.Fatalf("%s: a full bucket should admit 100", name)
+		}
+		l.Allow(ctx, 1, lim, -100000)
+		if r := l.Allow(ctx, 1, lim, 50); r.Allowed {
+			t.Errorf("%s: a negative cost refilled the bucket", name)
+		}
+		l.Settle(ctx, 1, lim, 10, -100000) // reserved 10, so at most 10 come back
+		if r := l.Allow(ctx, 1, lim, 50); r.Allowed {
+			t.Errorf("%s: a negative actual usage refilled the bucket", name)
+		}
+	}
+}

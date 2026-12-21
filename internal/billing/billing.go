@@ -198,17 +198,36 @@ func (s *Service) close(ctx context.Context, orgID int64, requestID string, cost
 	return charged, nil
 }
 
+const (
+	// recentWindow is how far back the frequent reconciler run looks, counted from the age at which a reservation is
+	// stale. A leftover is normally released by the first run after it became stale, so a day is plenty.
+	recentWindow = 24 * time.Hour
+	// fullScanEvery is how often the reconciler checks the whole ledger instead.
+	fullScanEvery = 24 * time.Hour
+	// releaseBatch is how many reservations are looked up at a time.
+	releaseBatch = 500
+)
+
 // ReleaseStale is the reconciliation step: a reservation that was never settled (the instance crashed
 // mid-request, or the settle call failed) would keep money frozen forever. Reservations older than
-// olderThan with no settle/release row are returned in full. It returns how many were released.
+// olderThan with no settle/release row are returned in full, at most limit of them. It returns how many were released.
+//
+// It checks every reservation ever made, so its cost grows with the ledger; see RunReconciler.
 func (s *Service) ReleaseStale(ctx context.Context, olderThan time.Duration, limit int) (int, error) {
+	released, _, err := s.releaseBetween(ctx, time.Unix(0, 0), time.Now().Add(-olderThan), limit)
+	return released, err
+}
+
+// releaseBetween releases up to limit open reservations made in [from, to). more says whether another call is worth
+// it: the limit was reached and at least one of the reservations found is closed now.
+func (s *Service) releaseBetween(ctx context.Context, from, to time.Time, limit int) (released int, more bool, err error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT f.org_id, f.request_id FROM balance_txns f
-		 WHERE f.type = 'freeze' AND f.created_at < ?
+		 WHERE f.type = 'freeze' AND f.created_at >= ? AND f.created_at < ?
 		   AND NOT EXISTS (SELECT 1 FROM balance_txns c WHERE c.request_id = f.request_id AND c.type IN ('settle','release'))
-		 LIMIT ?`, time.Now().UTC().Add(-olderThan), limit)
+		 LIMIT ?`, from.UTC(), to.UTC(), limit)
 	if err != nil {
-		return 0, fmt.Errorf("scan stale reservations: %w", err)
+		return 0, false, fmt.Errorf("scan stale reservations: %w", err)
 	}
 	type item struct {
 		org int64
@@ -219,43 +238,76 @@ func (s *Service) ReleaseStale(ctx context.Context, olderThan time.Duration, lim
 		var it item
 		if err := rows.Scan(&it.org, &it.id); err != nil {
 			rows.Close()
-			return 0, fmt.Errorf("scan stale row: %w", err)
+			return 0, false, fmt.Errorf("scan stale row: %w", err)
 		}
 		items = append(items, it)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	released := 0
+	failed := 0
 	for _, it := range items {
 		switch err := s.Release(ctx, it.org, it.id); {
 		case err == nil:
 			released++
 		case errors.Is(err, ErrAlreadyClosed):
-			// settled concurrently, fine
+			// settled concurrently, or released by another instance: fine
 		default:
+			failed++
 			slog.Error("failed to release stale reservation", "request_id", it.id, "err", err)
 		}
 	}
-	return released, nil
+	return released, len(items) == limit && failed < len(items), nil
 }
 
-// RunReconciler runs ReleaseStale periodically until ctx is cancelled.
+// releaseAll releases all stale reservations, batch by batch: those of the whole ledger if full is set, otherwise
+// those that became stale within recentWindow.
+func (s *Service) releaseAll(ctx context.Context, olderThan time.Duration, full bool) (int, error) {
+	to := time.Now().Add(-olderThan)
+	from := to.Add(-recentWindow)
+	if full {
+		from = time.Unix(0, 0)
+	}
+	total := 0
+	for {
+		n, more, err := s.releaseBetween(ctx, from, to, releaseBatch)
+		total += n
+		if err != nil || !more {
+			return total, err
+		}
+	}
+}
+
+// RunReconciler releases stale reservations every interval until ctx is cancelled.
+//
+// The frequent runs only look at the last day of reservations. Checking all of them means one index lookup per
+// request ever served, every minute, on every instance. The whole ledger is checked at startup (the gateway may have
+// been down for longer than the window) and once a day, so an old open reservation is still released.
 func (s *Service) RunReconciler(ctx context.Context, interval, olderThan time.Duration) {
+	s.runReconciler(ctx, interval, olderThan, fullScanEvery)
+}
+
+func (s *Service) runReconciler(ctx context.Context, interval, olderThan, fullEvery time.Duration) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
+	var lastFull time.Time // zero, so the first run is a full one
 	for {
+		full := time.Since(lastFull) >= fullEvery
+		n, err := s.releaseAll(ctx, olderThan, full)
+		if err != nil && ctx.Err() == nil {
+			slog.Error("reconciliation failed", "err", err)
+		}
+		if n > 0 {
+			slog.Info("released stale reservations", "count", n)
+		}
+		if full && err == nil { // after an error the next run is a full one again
+			lastFull = time.Now()
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			n, err := s.ReleaseStale(ctx, olderThan, 500)
-			if err != nil {
-				slog.Error("reconciliation failed", "err", err)
-			} else if n > 0 {
-				slog.Info("released stale reservations", "count", n)
-			}
 		}
 	}
 }
