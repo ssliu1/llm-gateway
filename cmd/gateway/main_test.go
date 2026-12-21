@@ -26,10 +26,10 @@ func get(t *testing.T, url string) (int, string) {
 	return resp.StatusCode, string(body)
 }
 
-// Clients reach the public port, so it must not serve /metrics; the metrics listener serves only /metrics.
+// Clients reach the public routes, so they must not include /metrics; the metrics listener serves only /metrics.
 func TestMetricsAreOnTheirOwnListener(t *testing.T) {
 	metrics := observability.NewMetrics()
-	public := httptest.NewServer(publicMux((&api.Handler{Metrics: metrics}).Routes()))
+	public := httptest.NewServer((&api.Handler{Metrics: metrics}).Routes())
 	defer public.Close()
 	metricsSrv, err := startMetricsServer("127.0.0.1:0", metrics)
 	if err != nil {

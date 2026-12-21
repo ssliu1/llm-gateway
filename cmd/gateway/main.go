@@ -186,7 +186,8 @@ func run() error {
 	}
 
 	// The admin API shares the process and port but has its own routes and its own (JWT) authentication.
-	root := publicMux(h.Routes())
+	root := http.NewServeMux()
+	root.Handle("/", h.Routes())
 	if adm, err := newAdminServer(ctx, sqlDB, rdb, bill, cph, breakers, health, live); err != nil {
 		return err
 	} else if adm != nil {
@@ -214,15 +215,6 @@ func run() error {
 	// finishes its running requests.
 	defer func() { _ = metricsSrv.Close() }()
 	return srv.ListenAndServe(ctx)
-}
-
-// publicMux returns the router of the public port, with the API routes mounted. The API router also has a /metrics
-// route, which must not be reachable by clients: metrics have their own listener (startMetricsServer).
-func publicMux(apiRoutes http.Handler) *http.ServeMux {
-	mux := http.NewServeMux()
-	mux.Handle("/", apiRoutes)
-	mux.Handle("/metrics", http.NotFoundHandler())
-	return mux
 }
 
 // startMetricsServer serves GET /metrics on its own address, without authentication: the address must only be

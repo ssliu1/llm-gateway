@@ -175,7 +175,7 @@ type Handler struct {
 	Opt      Options
 }
 
-// Routes returns the public routes.
+// Routes returns the public routes. Metrics have their own listener (cmd/gateway).
 func (h *Handler) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/chat/completions", h.proxy(epChat))
@@ -183,7 +183,6 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("POST /v1/rerank", h.proxy(epRerank))
 	mux.HandleFunc("GET /v1/models", h.models)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
-	mux.Handle("GET /metrics", h.Metrics.Handler())
 	return mux
 }
 
