@@ -148,3 +148,26 @@ func TestNegativeCostDoesNotRefill(t *testing.T) {
 		}
 	}
 }
+
+// The refund used to be counted from the full reservation, not from what the bucket gave. The bucket was then full
+// again after every such request, so the limit had no effect.
+func TestRefundOfReservationAboveCapacity(t *testing.T) {
+	dead := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1})
+	t.Cleanup(func() { dead.Close() })
+	for name, l := range map[string]*Limiter{"redis": New(testutil.NewRedis(t)), "local fallback": New(dead)} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			lim := Limit{TPM: 1000}
+			if r := l.Allow(ctx, 1, lim, 5000); !r.Allowed {
+				t.Fatalf("a full bucket must let the request in: %+v", r)
+			}
+			l.Settle(ctx, 1, lim, 5000, 600) // 400 of 1000 are left, plus a few refilled meanwhile
+			if r := l.Allow(ctx, 1, lim, 700); r.Allowed {
+				t.Fatalf("600 of 1000 tokens were used, but 700 more were allowed: %+v", r)
+			}
+			if r := l.Allow(ctx, 1, lim, 400); !r.Allowed {
+				t.Fatalf("the unused 400 tokens were not given back: %+v", r)
+			}
+		})
+	}
+}

@@ -458,8 +458,7 @@ func TestModelsAndMetrics(t *testing.T) {
 	if len(out.Data) != 1 || out.Data[0].ID != "chat-default" {
 		t.Fatalf("%+v", out)
 	}
-	resp, _ = http.Get(e.gw.URL + "/metrics")
-	if b := readAll(t, resp); !strings.Contains(b, "gw_requests_total") && !strings.Contains(b, "go_goroutines") {
+	if len(e.metricLines(t, "go_goroutines ")) != 1 {
 		t.Fatal("metrics output is empty")
 	}
 }
@@ -512,18 +511,7 @@ func (e *env) addAnthropicProvider(t *testing.T) *mockprovider.Server {
 // instead of nothing) and count rejected requests too.
 func TestAPIRequestCounterExistsFromStart(t *testing.T) {
 	e, do := newEnv(t, setup{})
-	metric := func() string {
-		resp, err := http.Get(e.gw.URL + "/metrics")
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, line := range strings.Split(readAll(t, resp), "\n") {
-			if strings.HasPrefix(line, "gw_api_requests_total ") {
-				return line
-			}
-		}
-		return "missing"
-	}
+	metric := func() string { return strings.Join(e.metricLines(t, "gw_api_requests_total "), "\n") }
 	if got := metric(); got != "gw_api_requests_total 0" {
 		t.Fatalf("before any request: %q", got)
 	}

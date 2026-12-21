@@ -13,7 +13,8 @@ info:
     `n`, `temperature`) and passes every other field on, so the request schemas below list the common fields, not all of
     them. `model` is an alias configured in the gateway, replaced with the provider's own model name on the way out.
 
-    **Limits.** A request body may be at most 4 MiB. `max_tokens` may be at most 32768 and `n` at most 128. A
+    **Limits.** A request body may be at most 4 MiB. `max_tokens` and `max_completion_tokens` may be at most
+    32768 and `n` at most 128. A chat request without a limit gets 4096 (`DEFAULT_MAX_TOKENS`). A
     non-streaming upstream call may take 120 s; failed calls are retried at most twice, also on other providers, but
     never after the first byte was sent to the client. A stream may run for 5 minutes (`STREAM_MAX_DURATION_SEC`).
 
@@ -367,7 +368,7 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
           example:
-            error: { message: max_tokens must not exceed 32768, type: invalid_request_error, code: max_tokens_too_large }
+            error: { message: max_tokens and max_completion_tokens must not exceed 32768, type: invalid_request_error, code: max_tokens_too_large }
     Unauthorized:
       description: "`invalid_api_key`: the key is missing or unknown."
       headers:
@@ -535,18 +536,20 @@ components:
           items: { $ref: "#/components/schemas/ChatMessage" }
         stream: { type: boolean, default: false }
         max_tokens:
-          type: integer
+          type: [integer, "null"]
           minimum: 0
           maximum: 32768
           description: |
-            Most output tokens of one completion. Rate limit and balance are reserved for this many; without it, or with
-            0, for 1024 (the answer may then still be longer, except from an Anthropic provider, which gets 1024 as its
-            limit).
+            Most output tokens of one completion. Rate limit and balance are reserved for this many. If neither this nor
+            `max_completion_tokens` is set (missing, null or 0), the gateway uses 4096 (`DEFAULT_MAX_TOKENS`) and sends
+            that limit to the provider. An answer cut at the limit ends with `finish_reason: "length"`.
         max_completion_tokens:
-          type: integer
+          type: [integer, "null"]
           minimum: 0
           maximum: 32768
-          description: Used instead of `max_tokens` when it is over 0.
+          description: |
+            The newer name of `max_tokens`. If both are set, the gateway reserves for the larger one; which one is obeyed
+            depends on the provider.
         n:
           type: integer
           minimum: 1

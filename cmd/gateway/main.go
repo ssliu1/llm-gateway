@@ -186,7 +186,8 @@ func run() error {
 	}
 
 	// The admin API shares the process and port but has its own routes and its own (JWT) authentication.
-	root := publicMux(h.Routes())
+	root := http.NewServeMux()
+	root.Handle("/", h.Routes())
 	if adm, err := newAdminServer(ctx, sqlDB, rdb, bill, cph, breakers, health, live); err != nil {
 		return err
 	} else if adm != nil {
@@ -216,15 +217,6 @@ func run() error {
 	return srv.ListenAndServe(ctx)
 }
 
-// publicMux returns the router of the public port, with the API routes mounted. The API router also has a /metrics
-// route, which must not be reachable by clients: metrics have their own listener (startMetricsServer).
-func publicMux(apiRoutes http.Handler) *http.ServeMux {
-	mux := http.NewServeMux()
-	mux.Handle("/", apiRoutes)
-	mux.Handle("/metrics", http.NotFoundHandler())
-	return mux
-}
-
 // startMetricsServer serves GET /metrics on its own address, without authentication: the address must only be
 // reachable by Prometheus. An address that cannot be used is returned as an error, so the gateway does not run
 // unmonitored. The returned server's Addr is the address it really listens on.
@@ -245,10 +237,11 @@ func startMetricsServer(addr string, metrics *observability.Metrics) (*http.Serv
 	return srv, nil
 }
 
-// requestOptions returns the request pipeline settings, with the stream limits, the client write timeout and the
-// semantic cache's embedding model read from the environment. STREAM_MAX_DURATION_SEC and CLIENT_WRITE_TIMEOUT_SEC
-// must be positive: without either limit a request could outlive the reconciler threshold and be served for free
-// (issues #24 and #35). The two upstream timeouts may be 0 (off).
+// requestOptions returns the request pipeline settings, some of them read from the environment.
+//   - DEFAULT_MAX_TOKENS must be positive: with 0 nothing is reserved for the output, so it would be free.
+//   - STREAM_MAX_DURATION_SEC and CLIENT_WRITE_TIMEOUT_SEC must be positive: without either limit a request could
+//     outlive the reconciler threshold and be served for free (issues #24 and #35).
+//   - The two upstream timeouts may be 0 (off).
 func requestOptions() (api.Options, error) {
 	opt := api.DefaultOptions()
 	opt.SemanticEmbedModel = env("SEMANTIC_CACHE_EMBED_MODEL", opt.SemanticEmbedModel)
@@ -256,6 +249,10 @@ func requestOptions() (api.Options, error) {
 	opt.FirstByteTimeout = time.Duration(envInt("UPSTREAM_FIRST_BYTE_TIMEOUT_SEC", int(opt.FirstByteTimeout/time.Second))) * time.Second
 	opt.StreamIdleTimeout = time.Duration(envInt("UPSTREAM_IDLE_TIMEOUT_SEC", int(opt.StreamIdleTimeout/time.Second))) * time.Second
 	opt.ClientWriteTimeout = time.Duration(envInt("CLIENT_WRITE_TIMEOUT_SEC", int(opt.ClientWriteTimeout/time.Second))) * time.Second
+	opt.DefaultMaxTokens = envInt("DEFAULT_MAX_TOKENS", opt.DefaultMaxTokens)
+	if opt.DefaultMaxTokens <= 0 || opt.DefaultMaxTokens > opt.MaxTokensLimit {
+		return opt, fmt.Errorf("DEFAULT_MAX_TOKENS must be between 1 and %d, got %d", opt.MaxTokensLimit, opt.DefaultMaxTokens)
+	}
 	if opt.StreamMaxDuration <= 0 {
 		return opt, fmt.Errorf("STREAM_MAX_DURATION_SEC must be a positive number of seconds, got %q", os.Getenv("STREAM_MAX_DURATION_SEC"))
 	}

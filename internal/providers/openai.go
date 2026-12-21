@@ -6,9 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"net"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -87,6 +90,34 @@ func (b ChatBody) Bool(key string) bool {
 	return v
 }
 
+// WithOutputLimit returns a copy of the chat body with defaultMax added if the client set no output limit. The gateway
+// reserves balance for defaultMax tokens; a provider that is not told could write more, and that part would be free.
+// A limit set by the client keeps its name.
+func WithOutputLimit(body ChatBody, p *config.Provider, defaultMax int) ChatBody {
+	out := maps.Clone(body)
+	limited := false
+	for _, field := range []string{"max_tokens", "max_completion_tokens"} {
+		if body.Int(field) > 0 {
+			limited = true
+		} else {
+			delete(out, field) // null and 0 mean "not set" here; a provider may read 0 differently
+		}
+	}
+	if !limited {
+		out[outputLimitField(p)] = json.RawMessage(strconv.Itoa(defaultMax))
+	}
+	return out
+}
+
+// outputLimitField returns the name of the limit field for provider p. OpenAI's reasoning models refuse max_tokens;
+// some compatible servers only know max_tokens.
+func outputLimitField(p *config.Provider) string {
+	if u, err := url.Parse(p.BaseURL); err == nil && strings.EqualFold(u.Hostname(), "api.openai.com") {
+		return "max_completion_tokens"
+	}
+	return "max_tokens"
+}
+
 // OpenAIPost sends a request (chat completions, embeddings or rerank, selected by path) to an OpenAI-compatible
 // upstream and returns the *http.Response once headers arrive (the caller closes Body).
 // It replaces model with the real upstream model name; for streaming it forces include_usage so the last chunk carries token usage.
@@ -103,8 +134,8 @@ func OpenAIPost(ctx context.Context, client *http.Client, p *config.Provider, pa
 	if err != nil {
 		return nil, fmt.Errorf("marshal upstream request: %w", err)
 	}
-	url := strings.TrimRight(p.BaseURL, "/") + path
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	endpoint := strings.TrimRight(p.BaseURL, "/") + path
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return nil, fmt.Errorf("build upstream request: %w", err)
 	}

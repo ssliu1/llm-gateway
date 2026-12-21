@@ -3,6 +3,7 @@ package api_test
 import (
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -20,11 +21,9 @@ func replySSE(payloads ...string) http.HandlerFunc {
 // metricLines returns the lines of /metrics that start with prefix.
 func (e *env) metricLines(t *testing.T, prefix string) (lines []string) {
 	t.Helper()
-	resp, err := http.Get(e.gw.URL + "/metrics")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, line := range strings.Split(readAll(t, resp), "\n") {
+	rec := httptest.NewRecorder()
+	e.h.Metrics.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+	for _, line := range strings.Split(rec.Body.String(), "\n") {
 		if strings.HasPrefix(line, prefix) {
 			lines = append(lines, line)
 		}

@@ -26,10 +26,10 @@ func get(t *testing.T, url string) (int, string) {
 	return resp.StatusCode, string(body)
 }
 
-// Clients reach the public port, so it must not serve /metrics; the metrics listener serves only /metrics.
+// Clients reach the public routes, so they must not include /metrics; the metrics listener serves only /metrics.
 func TestMetricsAreOnTheirOwnListener(t *testing.T) {
 	metrics := observability.NewMetrics()
-	public := httptest.NewServer(publicMux((&api.Handler{Metrics: metrics}).Routes()))
+	public := httptest.NewServer((&api.Handler{Metrics: metrics}).Routes())
 	defer public.Close()
 	metricsSrv, err := startMetricsServer("127.0.0.1:0", metrics)
 	if err != nil {
@@ -65,5 +65,22 @@ func TestMetricsListenerReportsAddressInUse(t *testing.T) {
 	if second, err := startMetricsServer(first.Addr, observability.NewMetrics()); err == nil {
 		second.Close()
 		t.Fatal("a second listener on the same address did not fail")
+	}
+}
+
+// The default output limit must be one a client could set: with 0 nothing would be reserved for the output.
+func TestDefaultMaxTokensSetting(t *testing.T) {
+	for value, want := range map[string]int{"": 4096, "1": 1, "1024": 1024, "32768": 32768, "0": 0, "-1": 0, "32769": 0} {
+		t.Setenv("DEFAULT_MAX_TOKENS", value)
+		opt, err := requestOptions()
+		if want == 0 {
+			if err == nil {
+				t.Errorf("DEFAULT_MAX_TOKENS=%q was accepted", value)
+			}
+			continue
+		}
+		if err != nil || opt.DefaultMaxTokens != want {
+			t.Errorf("DEFAULT_MAX_TOKENS=%q: got %d (%v), want %d", value, opt.DefaultMaxTokens, err, want)
+		}
 	}
 }

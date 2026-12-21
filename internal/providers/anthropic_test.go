@@ -120,7 +120,7 @@ func TestRequestInvariants(t *testing.T) {
 		t.Fatalf("tool_choice: %v", req.ToolChoice)
 	}
 
-	// system messages are lifted out; max_tokens defaulted; temperature capped
+	// system messages are lifted out; temperature capped
 	body, _ = ParseChatBody(readFile(t, "req_basic.in.json"))
 	out, _ = ToAnthropicRequest(body, "m")
 	s := string(out)

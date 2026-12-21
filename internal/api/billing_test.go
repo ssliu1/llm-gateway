@@ -31,7 +31,7 @@ func TestChatChargesActualCost(t *testing.T) {
 	if resp.StatusCode != 200 || resp.Header.Get("X-Balance-Remaining-Micros") == "" {
 		t.Fatalf("status=%d headers=%v body=%s", resp.StatusCode, resp.Header, body)
 	}
-	time.Sleep(100 * time.Millisecond)
+	waitForUsage(t, e, 5*time.Second)
 	// mock usage for chatBody: prompt = len(message)/4+1 tokens, 5 completion tokens; price in=1.0, out=2.0 per token (micros)
 	var prompt, completion int
 	var cost int64
@@ -142,7 +142,7 @@ func TestEmbeddingsCacheHitIsFree(t *testing.T) {
 	if first.StatusCode != 200 || first.Header.Get("X-Cache") != "" || !strings.Contains(b1, `"embedding"`) {
 		t.Fatalf("status=%d headers=%v body=%s", first.StatusCode, first.Header, b1)
 	}
-	time.Sleep(100 * time.Millisecond) // cache is written during wrap-up
+	waitForUsage(t, e, 5*time.Second) // the wrap-up writes the usage row after the cache
 	balanceAfterFirst, _ := account(t, e)
 
 	second := do("/v1/embeddings", embedBody, nil)
@@ -153,15 +153,15 @@ func TestEmbeddingsCacheHitIsFree(t *testing.T) {
 	if e.mocks[0].Requests() != 1 {
 		t.Fatalf("upstream calls=%d, want 1", e.mocks[0].Requests())
 	}
-	time.Sleep(100 * time.Millisecond)
+	if n := usageCount("WHERE cached = 1", 1); n != 1 {
+		t.Fatalf("expected one cached usage row, got %d", n)
+	}
 	if balance, _ := account(t, e); balance != balanceAfterFirst {
 		t.Fatalf("a cache hit must not be charged: %d -> %d", balanceAfterFirst, balance)
 	}
-	var cachedRows int
 	var cachedCost int64
-	e.db.QueryRow("SELECT COUNT(*), COALESCE(SUM(cost_micros),0) FROM usage_events WHERE cached = 1").Scan(&cachedRows, &cachedCost)
-	if cachedRows != 1 || cachedCost != 0 {
-		t.Fatalf("expected one cached usage row with cost 0, got %d rows cost %d", cachedRows, cachedCost)
+	if err := e.db.QueryRow("SELECT cost_micros FROM usage_events WHERE cached = 1").Scan(&cachedCost); err != nil || cachedCost != 0 {
+		t.Fatalf("the cached usage row must have cost 0, got %d (err %v)", cachedCost, err)
 	}
 }
 
@@ -172,7 +172,7 @@ func TestRerank(t *testing.T) {
 	if resp.StatusCode != 200 || !strings.Contains(body, "relevance_score") {
 		t.Fatalf("status=%d body=%s", resp.StatusCode, body)
 	}
-	time.Sleep(100 * time.Millisecond)
+	waitForUsage(t, e, 5*time.Second)
 	var prompt int
 	var cost int64
 	e.db.QueryRow("SELECT prompt_tokens, cost_micros FROM usage_events").Scan(&prompt, &cost)
