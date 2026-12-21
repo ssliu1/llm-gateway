@@ -1,6 +1,8 @@
 package api_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,11 +12,13 @@ import (
 	"time"
 )
 
-// useUpstream replaces provider 1 with a test server, for replies the mock provider cannot give.
+// useUpstream replaces provider 1 with a test server, for replies the mock provider cannot give. The request body has
+// always been read completely before reply runs, which can read it again.
 func (e *env) useUpstream(t *testing.T, reply http.HandlerFunc) {
 	t.Helper()
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.Copy(io.Discard, r.Body)
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
 		reply(w, r)
 	}))
 	t.Cleanup(s.Close)
@@ -122,6 +126,109 @@ func TestReservationsCoverAllCompletions(t *testing.T) {
 	}
 	if got, want := resp.Header.Get("X-RateLimit-Remaining-Tokens"), fmt.Sprint(5000-estInput-10*100); got != want {
 		t.Errorf("tokens left after the reservation: %s, want %s", got, want)
+	}
+}
+
+// Without an output limit the gateway used to reserve for a default that the provider was never told, and output above
+// it was free: 2070 of 10020 micros were charged here. The provider in this test has 5000 tokens to say and obeys
+// max_tokens.
+func TestProviderGetsTheLimitThatWasReserved(t *testing.T) {
+	tests := []struct {
+		name, limit string // limit goes into the request as is
+		sent        string // limit fields the provider must receive
+		generated   int    // tokens, over all completions
+		reserved    int    // output tokens reserved for
+	}{
+		{"omitted", ``, `max_tokens=4096`, 4096, 4096},
+		{"max_tokens 0", `"max_tokens":0,`, `max_tokens=4096`, 4096, 4096},
+		{"max_tokens null", `"max_tokens":null,`, `max_tokens=4096`, 4096, 4096},
+		{"max_completion_tokens 0", `"max_completion_tokens":0,`, `max_tokens=4096`, 4096, 4096},
+		{"max_completion_tokens null", `"max_completion_tokens":null,`, `max_tokens=4096`, 4096, 4096},
+		{"omitted, two completions", `"n":2,`, `max_tokens=4096`, 2 * 4096, 2 * 4096},
+		{"both set, max_tokens larger", `"max_tokens":5000,"max_completion_tokens":5,`, `max_tokens=5000 max_completion_tokens=5`, 5000, 5000},
+		{"both set, max_tokens smaller", `"max_tokens":5,"max_completion_tokens":5000,`, `max_tokens=5 max_completion_tokens=5000`, 5, 5000},
+		{"0 next to a limit", `"max_tokens":50,"max_completion_tokens":0,`, `max_tokens=50`, 50, 50},
+		{"set by the client", `"max_tokens":50,`, `max_tokens=50`, 50, 50},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e, do := newEnv(t, setup{billing: true, balance: 10_000_000})
+			var sent []string // written before the reply is sent, read after it has arrived
+			e.useUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+				var req map[string]json.RawMessage
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+				}
+				for _, field := range []string{"max_tokens", "max_completion_tokens"} {
+					if v, ok := req[field]; ok {
+						sent = append(sent, field+"="+string(v))
+					}
+				}
+				limit, n := 5000, 1
+				_ = json.Unmarshal(req["max_tokens"], &limit) // keeps 5000 when the field is missing or null
+				_ = json.Unmarshal(req["n"], &n)
+				if limit == 0 {
+					limit = 5000
+				}
+				replyJSON(fmt.Sprintf(`{"choices":[],"usage":{"prompt_tokens":20,"completion_tokens":%d}}`, n*min(5000, limit)))(w, r)
+			})
+			body := `{"model":"chat-default",` + tt.limit + `"messages":[{"role":"user","content":"hi, tell me everything"}]}`
+			resp := do("/v1/chat/completions", body, nil)
+			if got := readAll(t, resp); resp.StatusCode != 200 {
+				t.Fatalf("status %d: %s", resp.StatusCode, got)
+			}
+			if got := strings.Join(sent, " "); got != tt.sent {
+				t.Errorf("the provider received %q, want %q", got, tt.sent)
+			}
+			var reserved int
+			if err := e.db.QueryRow("SELECT amount_micros FROM balance_txns WHERE type = 'freeze'").Scan(&reserved); err != nil {
+				t.Fatal(err)
+			}
+			// Prices: 1 micro per input token, 2 per output token.
+			if want := len(body)/4 + 2*tt.reserved; reserved != want {
+				t.Errorf("reserved %d micros, want %d", reserved, want)
+			}
+			prompt, completion, cost := lastUsage(t, e)
+			if want := int64(20 + 2*tt.generated); completion != tt.generated || cost != want {
+				t.Errorf("charged %d micros for %d+%d tokens, want %d for 20+%d", cost, prompt, completion, want, tt.generated)
+			}
+		})
+	}
+}
+
+// Both limits are checked, whichever one the provider would obey.
+func TestLargerOfTwoLimitsIsChecked(t *testing.T) {
+	_, do := newEnv(t, setup{})
+	for _, limits := range []string{`"max_tokens":32769,"max_completion_tokens":5`, `"max_tokens":5,"max_completion_tokens":32769`} {
+		resp := do("/v1/chat/completions", `{"model":"chat-default",`+limits+`,"messages":[{"role":"user","content":"hi"}]}`, nil)
+		if body := readAll(t, resp); resp.StatusCode != 400 || !strings.Contains(body, "max_tokens_too_large") {
+			t.Errorf("%s: want 400 max_tokens_too_large, got %d %s", limits, resp.StatusCode, body)
+		}
+	}
+}
+
+// A key with fewer tokens per minute than the default limit can still send requests without a limit, and the tokens
+// they use are counted.
+func TestDefaultLimitAboveTPM(t *testing.T) {
+	e, do := newEnv(t, setup{})
+	if _, err := e.db.Exec("UPDATE api_keys SET tpm = 1000"); err != nil {
+		t.Fatal(err)
+	}
+	e.useUpstream(t, replyJSON(`{"choices":[],"usage":{"prompt_tokens":20,"completion_tokens":580}}`))
+	send := func(limit string) int {
+		resp := do("/v1/chat/completions", `{"model":"chat-default",`+limit+`"messages":[{"role":"user","content":"hi"}]}`, nil)
+		readAll(t, resp)
+		return resp.StatusCode
+	}
+	if code := send(""); code != 200 {
+		t.Fatalf("first request without a limit: %d", code)
+	}
+	lastUsage(t, e) // the refund comes before the usage row
+	if code := send(""); code != 429 {
+		t.Errorf("600 of 1000 tokens are used, a second request without a limit: want 429, got %d", code)
+	}
+	if code := send(`"max_tokens":300,`); code != 200 {
+		t.Errorf("400 tokens are left, a request for 300: want 200, got %d", code)
 	}
 }
 

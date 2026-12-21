@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ssliu1/llm-gateway/internal/api"
 )
 
 const claudeBody = `{"model":"claude-default","messages":[{"role":"system","content":"be brief"},{"role":"user","content":"hello"}],"max_tokens":4}`
@@ -51,13 +53,14 @@ func TestAnthropicStream(t *testing.T) {
 	}
 }
 
-// The client sent no max_tokens, which Anthropic requires: the adapter must fill it in (the mock rejects the request otherwise).
+// The client sent no max_tokens, which Anthropic requires (the mock rejects the request without it): the gateway sends
+// its default, set to 3 here, so the answer is cut there and the client sees finish_reason "length".
 func TestAnthropicDefaultMaxTokensFilledIn(t *testing.T) {
-	e, do := newEnv(t, setup{})
+	e, do := newEnv(t, setup{opt: func(o *api.Options) { o.DefaultMaxTokens = 3 }})
 	e.addAnthropicProvider(t)
 	resp := do("/v1/chat/completions", `{"model":"claude-default","messages":[{"role":"user","content":"hello"}]}`, nil)
 	body := readAll(t, resp)
-	if resp.StatusCode != 200 {
+	if resp.StatusCode != 200 || !strings.Contains(body, `"completion_tokens":3`) || !strings.Contains(body, `"finish_reason":"length"`) {
 		t.Fatalf("status=%d body=%s", resp.StatusCode, body)
 	}
 }

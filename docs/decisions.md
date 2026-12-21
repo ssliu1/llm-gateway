@@ -21,6 +21,32 @@ Short records of choices that shaped the design. Each one was made while buildin
 **Decision.** `n` must be an integer from 1 to 128 (OpenAI's limit) and multiplies the completion part of both reservations. Anthropic has no `n`; the conversion drops it, as before, and the client gets one completion. The reservation is not lowered for that, because it is made before a provider is chosen and must cover every route of the alias; the settlement charges the one completion.
 **Trade-off.** A request with a large `n` needs that much spendable balance for a moment, even on an Anthropic route. A client that sends `n` to an Anthropic model has to notice that it got one choice; refusing would break aliases that mix providers.
 
+## A request without an output limit gets one
+
+**Problem**
+- Before each call the gateway reserves money for the longest possible answer. It never charges more than it reserved.
+- Without `max_tokens` it reserved for 1024 tokens but did not tell the provider, which could write more. The rest was free: in one test, 2,070 of 10,020 micro-units were charged.
+- `0` and `null` had the same effect. With two different limits set, only `max_completion_tokens` counted (43 of 10,020 charged).
+
+**Fix**
+- Reserve for `DEFAULT_MAX_TOKENS` (4096) and send the same limit to the provider.
+- If both limits are set, reserve for the larger one. Providers differ in which one they obey.
+- Send the default as `max_tokens`, but as `max_completion_tokens` to `api.openai.com`. OpenAI's reasoning models refuse the old name, and some other providers only document the old one.
+
+**Why not something else**
+- Only reserve more: anything above the new number is still free.
+- Charge more than was reserved: the balance could go below zero.
+- Refuse requests without a limit: this breaks ordinary OpenAI clients.
+- Keep 1024: it would cut normal long answers. 4096 is a judgement, not a measurement.
+- Set the field name per provider: cleaner, but it needs a database, admin API and console change.
+
+**Cost**
+- Answers above 4096 tokens are cut, unless the client sets its own limit.
+- Four times as much is reserved while such a request runs, so a low balance gets `402` sooner and a low tokens-per-minute limit gets `429` sooner. The unused part is given back afterwards.
+- A key with fewer than about 4096 tokens per minute needs its full minute's allowance for each such request, so it has to wait between them.
+- Other hosts that refuse `max_tokens`, such as a reasoning model on Azure, need the client to send `max_completion_tokens`.
+- A provider that ignores the limit can still write more than was reserved, for free.
+
 ## Estimate the tokens when the provider reports none
 
 **Problem.** The charge came from the provider's usage numbers. A provider that sends none (or zeros) was used almost for free: a 200 stream with a 20,000-byte prompt cost 2 micros in a test, a non-streaming reply 0.

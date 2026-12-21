@@ -44,7 +44,7 @@ import (
 type Options struct {
 	MaxBodyBytes     int64
 	MaxTokensLimit   int // per-request max_tokens limit
-	DefaultMaxTokens int // value used for the rate-limit reservation when the client sends no max_tokens
+	DefaultMaxTokens int // output limit of a chat request that sets none: reserved for, and sent to the provider
 	MaxRetries       int // maximum retries before the first byte
 	RetryBase        time.Duration
 	RetryMax         time.Duration
@@ -80,7 +80,7 @@ func DefaultOptions() Options {
 	return Options{
 		MaxBodyBytes:     4 << 20,
 		MaxTokensLimit:   32768,
-		DefaultMaxTokens: 1024,
+		DefaultMaxTokens: 4096,
 		MaxRetries:       2,
 		RetryBase:        100 * time.Millisecond,
 		RetryMax:         2 * time.Second,
@@ -412,7 +412,8 @@ func (c *call) parseRequest() bool {
 const maxCompletions = 128
 
 // parseOutputLimit works out how many output tokens to reserve for: the limit of one completion times n, the number
-// of completions the client asks for. max_completion_tokens wins over max_tokens.
+// of completions. If both limit fields are set the larger one counts, because providers differ in which one they obey.
+// Without a limit it is DefaultMaxTokens, which the provider is told too (providers.WithOutputLimit).
 //
 // A negative value must be refused here: it would make the reservations negative, and a negative token reservation
 // adds tokens to the key's bucket instead of taking them.
@@ -423,13 +424,11 @@ func (c *call) parseOutputLimit() bool {
 			c.reject(http.StatusBadRequest, "invalid_request_error", "invalid_max_tokens", field+" must be a non-negative integer")
 			return false
 		}
-		if v > 0 {
-			c.maxTokens = v
-		}
+		c.maxTokens = max(c.maxTokens, v)
 	}
 	if c.maxTokens > c.h.Opt.MaxTokensLimit {
 		c.reject(http.StatusBadRequest, "invalid_request_error", "max_tokens_too_large",
-			fmt.Sprintf("max_tokens must not exceed %d", c.h.Opt.MaxTokensLimit))
+			fmt.Sprintf("max_tokens and max_completion_tokens must not exceed %d", c.h.Opt.MaxTokensLimit))
 		return false
 	}
 	if c.maxTokens == 0 {

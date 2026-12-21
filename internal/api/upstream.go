@@ -140,6 +140,9 @@ func (h *Handler) tryOnce(clientCtx, ctx context.Context, cancel context.CancelF
 		trace.WithAttributes(attribute.String("provider", prov.Name), attribute.String("upstream_model", rt.UpstreamModel), attribute.Bool("stream", isStream)))
 	defer span.End()
 
+	if path == epChat.path {
+		body = providers.WithOutputLimit(body, prov, h.Opt.DefaultMaxTokens)
+	}
 	resp, err := providers.Do(ctx, h.HTTP, prov, path, rt.UpstreamModel, body)
 	if err != nil {
 		span.RecordError(err)
