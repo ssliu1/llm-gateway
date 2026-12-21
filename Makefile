@@ -9,7 +9,7 @@ KUBECTL := kubectl --context kind-$(KIND_CLUSTER)
 HELM := helm --kube-context kind-$(KIND_CLUSTER)
 ADAPTER_CHART_VERSION := 5.4.4
 
-.PHONY: help build test lint up down seed demo loadtest web k8s-images k8s-up k8s-down
+.PHONY: help build test lint up down seed demo loadtest web openapi k8s-images k8s-up k8s-down
 
 help: ## Show this help
 	@grep -E '^[a-z0-9-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -26,6 +26,9 @@ lint: ## Run golangci-lint in Docker (same as CI)
 
 web: ## Type-check and build the console in Docker
 	docker run --rm -v "$(CURDIR)/web":/app -w /app node:22-alpine sh -c "npm ci --no-audit --no-fund && npm run lint && npm run format:check && npm run build"
+
+openapi: ## Lint docs/openapi.yaml in Docker (same as CI)
+	docker run --rm -e REDOCLY_TELEMETRY=off -v "$(CURDIR)/docs":/docs -w /docs node:22-alpine npx -y @redocly/cli@2.98.0 lint --config redocly.yaml openapi.yaml
 
 up: ## Start the whole stack (gateway, console, MySQL, Redis, mock provider, Prometheus, Grafana, Jaeger)
 	$(COMPOSE) up --build -d

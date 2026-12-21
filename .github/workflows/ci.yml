@@ -49,6 +49,18 @@ jobs:
       - name: Type-check and build the console
         run: npm run build
 
+  openapi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Lint the OpenAPI file
+        env:
+          REDOCLY_TELEMETRY: "off"
+        run: npx -y @redocly/cli@2.98.0 lint --config docs/redocly.yaml docs/openapi.yaml
+
   compose:
     # Makes sure the images still build, the stack starts and the gateway answers a request through the mock provider.
     runs-on: ubuntu-latest
