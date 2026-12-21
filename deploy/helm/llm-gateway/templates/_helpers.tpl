@@ -16,3 +16,17 @@ app.kubernetes.io/name: {{ .name }}
 {{- define "llmgw.secretName" -}}
 {{- if .Values.secrets.existingSecret }}{{ .Values.secrets.existingSecret }}{{ else }}llm-gateway-secrets{{ end }}
 {{- end }}
+
+{{/* Pod securityContext of every pod: no container may run as root. Pods whose image does not have a numeric
+     user add runAsUser. */}}
+{{- define "llmgw.podSecurity" -}}
+runAsNonRoot: true
+seccompProfile: { type: RuntimeDefault }
+{{- end }}
+
+{{/* Container securityContext; MySQL is the only container that does not use it (it needs a writable root). */}}
+{{- define "llmgw.containerSecurity" -}}
+allowPrivilegeEscalation: false
+readOnlyRootFilesystem: true
+capabilities: { drop: [ALL] }
+{{- end }}

@@ -63,6 +63,22 @@ jobs:
             -H "Authorization: Bearer sk-gw-dev-local-key" -H "Content-Type: application/json" \
             -d '{"model":"chat-default","messages":[{"role":"user","content":"hi"}]}'
           curl -sf -o /dev/null localhost:3000/
+      - name: Containers run as non-root
+        run: |
+          for s in gateway mockprovider web; do
+            uid=$(docker compose -f deploy/docker-compose.yml exec -T $s id -u)
+            echo "$s runs as uid $uid"
+            [ "$uid" != 0 ]
+          done
+      - name: Metrics are scraped, but not on the public port
+        run: |
+          [ "$(curl -s -o /dev/null -w '%{http_code}' localhost:8080/metrics)" = 404 ]
+          for i in $(seq 1 20); do
+            curl -s localhost:9090/api/v1/targets | grep -q '"health":"up"' && exit 0
+            sleep 2
+          done
+          curl -s localhost:9090/api/v1/targets
+          exit 1
       - name: Logs on failure
         if: failure()
         run: docker compose -f deploy/docker-compose.yml logs
@@ -88,6 +104,7 @@ jobs:
             -H "Authorization: Bearer sk-gw-dev-local-key" -H "Content-Type: application/json" \
             -d '{"model":"chat-default","messages":[{"role":"user","content":"hi"}]}'
           curl -sf -o /dev/null localhost:13000/
+          [ "$(curl -s -o /dev/null -w '%{http_code}' localhost:18080/metrics)" = 404 ]
           # The HPA must get a per-pod request rate from the Prometheus Adapter (it needs a scrape and a relist).
           for i in $(seq 1 40); do
             t=$(kubectl -n llm-gateway get hpa gateway -o jsonpath='{.status.currentMetrics[0].pods.current.averageValue}')
