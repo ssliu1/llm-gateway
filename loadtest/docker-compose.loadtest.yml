@@ -10,6 +10,7 @@ services:
       MYSQL_DSN: root:root@tcp(mysql:3306)/llmgw
       REDIS_ADDR: redis:6379
       HTTP_ADDR: ":8080"
+      METRICS_ADDR: ":9091"
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin123}
       ADMIN_JWT_SECRET: ${ADMIN_JWT_SECRET:-dev-only-jwt-secret-change-me}
       MASTER_KEY: ${MASTER_KEY:-ZGV2LW9ubHktbWFzdGVyLWtleS0zMi1ieXRlcy0hISE=}

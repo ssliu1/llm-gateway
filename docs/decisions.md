@@ -107,6 +107,18 @@ Short records of choices that shaped the design. Each one was made while buildin
 **Decision.** Fail readiness and disable keep-alives, keep serving for a drain delay, close the listener and wait for running requests up to a timeout, then cut the rest and wait a few seconds for their wrap-up (settlement) before exiting. In Kubernetes a `preStop` sleep covers the time between the pod being marked terminating and kube-proxy removing it.
 **Trade-off.** A pod takes up to drain delay + timeout + wrap-up to stop, and `terminationGracePeriodSeconds` must cover all of it. Streams longer than the timeout are still cut, and their clients see a broken stream.
 
+## Metrics on their own port, not behind authentication
+
+**Problem.** `/metrics` was on the public port without authentication, so any client could read model and provider names, traffic, token and cost counters.
+**Decision.** Serve it on a second listener (`METRICS_ADDR`) that is not in the Kubernetes Service and not published by Compose. The alternative, a token on the public port, is one more secret to give to Prometheus and to rotate, and the endpoint would still face the internet. The listener starts before the public one, and an address in use stops startup; at shutdown it closes after the last request, so a draining instance is still scraped.
+**Trade-off.** Anything that can reach the pod network can still read the metrics; the chart has no NetworkPolicy, because it depends on the cluster's network plugin. Two gateways on one host need different `METRICS_ADDR` values.
+
+## Non-root containers, with a read-only root filesystem where the image allows it
+
+**Problem.** The images had no `USER` and the chart no `securityContext`, so a bug in any component would have run code as root in its container.
+**Decision.** The Go images use a numeric uid (Kubernetes cannot check `runAsNonRoot` against a user name). The console uses `nginx-unprivileged`, the same nginx on port 8080 with its pid and temporary files in `/tmp`, instead of patching the config of the root image. MySQL, Redis and Prometheus run as the user their official image already creates. All containers drop every capability and use the default seccomp profile.
+**Trade-off.** The chart now depends on the user ids of third-party images, so replacing one of them can need a chart change. MySQL keeps a writable root filesystem, because it writes its socket and temporary files outside the data volume.
+
 ## Autoscale on requests per pod with the Prometheus Adapter, not KEDA
 
 **Problem.** The HPA should follow load. CPU is a poor signal here: a pod holding hundreds of streams that wait on a slow model uses almost no CPU, and the mock provider makes CPU even less representative. Requests per second per pod is the signal, and the gateway already exports a request counter to Prometheus.

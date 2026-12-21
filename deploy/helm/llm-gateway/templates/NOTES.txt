@@ -1,8 +1,9 @@
 LLM Gateway is starting in namespace {{ .Release.Namespace }}.
 
   kubectl -n {{ .Release.Namespace }} get pods
-  kubectl -n {{ .Release.Namespace }} port-forward svc/gateway 8080:8080    # API, admin API and /metrics
+  kubectl -n {{ .Release.Namespace }} port-forward svc/gateway 8080:8080    # API and admin API
   kubectl -n {{ .Release.Namespace }} port-forward svc/console 3000:80      # console
+  kubectl -n {{ .Release.Namespace }} port-forward deploy/gateway 9091:9091 # /metrics of one pod (not in the Service)
 
 {{- if not .Values.secrets.existingSecret }}
 

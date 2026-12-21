@@ -7,6 +7,7 @@ metadata:
 data:
   REDIS_ADDR: "redis:6379"
   HTTP_ADDR: ":8080"
+  METRICS_ADDR: ":9091"
   ADMIN_USERNAME: {{ .Values.gateway.adminUsername | quote }}
   UPSTREAM_HEADER_TIMEOUT_SEC: {{ .Values.gateway.upstreamHeaderTimeoutSec | quote }}
   STREAM_MAX_DURATION_SEC: {{ .Values.gateway.stream.maxDurationSeconds | quote }}

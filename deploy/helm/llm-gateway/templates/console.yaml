@@ -9,7 +9,7 @@ metadata:
 data:
   default.conf: |
     server {
-      listen 80;
+      listen 8080;
       root /usr/share/nginx/html;
       index index.html;
 
@@ -56,22 +56,27 @@ spec:
       annotations:
         checksum/nginx: {{ .Values.console | toJson | sha256sum }}
     spec:
+      securityContext: {{- include "llmgw.podSecurity" . | nindent 8 }}
       containers:
         - name: console
           image: {{ .Values.images.console }}
           imagePullPolicy: {{ .Values.images.pullPolicy }}
           ports:
-            - { name: http, containerPort: 80 }
+            - { name: http, containerPort: 8080 }
           readinessProbe:
             httpGet: { path: /, port: http }
             periodSeconds: 5
+          securityContext: {{- include "llmgw.containerSecurity" . | nindent 12 }}
           resources:
             requests: { cpu: 20m, memory: 16Mi }
           volumeMounts:
             - { name: nginx, mountPath: /etc/nginx/conf.d }
+            - { name: tmp, mountPath: /tmp } # nginx pid and temporary files
       volumes:
         - name: nginx
           configMap: { name: console-nginx }
+        - name: tmp
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: Service
