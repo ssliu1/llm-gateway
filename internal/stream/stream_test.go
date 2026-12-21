@@ -29,7 +29,54 @@ func TestForwardNormalWithUsage(t *testing.T) {
 func TestForwardWithoutUsageEstimates(t *testing.T) {
 	src := "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\n\ndata: [DONE]\n\n"
 	st := Forward(httptest.NewRecorder(), bufio.NewReader(strings.NewReader(src)), time.Now(), nil, Limits{})
-	if st.UsageReported || st.CompletionTokens != 2 {
+	if st.UsageReported || st.CompletionTokens != 0 || st.OutputEstimate != 2 {
+		t.Fatalf("%+v", st)
+	}
+}
+
+// The estimate covers everything the client received: big chunks by their size, tool calls, reasoning, every choice.
+func TestForwardOutputEstimate(t *testing.T) {
+	cases := map[string]struct {
+		deltas []string
+		want   int
+	}{
+		"one big chunk":  {[]string{`{"delta":{"content":"` + strings.Repeat("x", 400) + `"}}`}, 100},
+		"tool call":      {[]string{`{"delta":{"tool_calls":[{"function":{"name":"find","arguments":"{\"city\":\"Paris\"}"}}]}}`}, 5}, // 4 + 16 bytes
+		"reasoning":      {[]string{`{"delta":{"reasoning_content":"12345678"}}`}, 2},
+		"two choices":    {[]string{`{"delta":{"content":"a"}},{"index":1,"delta":{"content":"b"}}`}, 2},
+		"role and empty": {[]string{`{"delta":{"role":"assistant","content":""}}`, `{"delta":{}}`}, 0},
+	}
+	for name, c := range cases {
+		src := ""
+		for _, d := range c.deltas {
+			src += `data: {"choices":[` + d + "]}\n\n"
+		}
+		st := Forward(httptest.NewRecorder(), bufio.NewReader(strings.NewReader(src+"data: [DONE]\n\n")), time.Now(), nil, Limits{})
+		if st.OutputEstimate != c.want {
+			t.Errorf("%s: estimated %d tokens, want %d", name, st.OutputEstimate, c.want)
+		}
+	}
+}
+
+// A delta with an unexpected type must not hide the usage in the same chunk.
+func TestForwardUsageSurvivesUnexpectedDelta(t *testing.T) {
+	src := `data: {"choices":[{"delta":{"content":[1]}}],"usage":{"prompt_tokens":7,"completion_tokens":3}}` + "\n\ndata: [DONE]\n\n"
+	st := Forward(httptest.NewRecorder(), bufio.NewReader(strings.NewReader(src)), time.Now(), nil, Limits{})
+	if !st.UsageReported || st.PromptTokens != 7 || st.CompletionTokens != 3 {
+		t.Fatalf("%+v", st)
+	}
+}
+
+// brokenClient fails every write, like a connection the client has closed.
+type brokenClient struct{ *httptest.ResponseRecorder }
+
+func (brokenClient) Write([]byte) (int, error) { return 0, errors.New("connection reset") }
+
+// When the client goes away the output produced so far still has an estimate.
+func TestForwardClientErrorKeepsEstimate(t *testing.T) {
+	src := "data: {\"choices\":[{\"delta\":{\"content\":\"12345678\"}}]}\n\ndata: [DONE]\n\n"
+	st := Forward(brokenClient{httptest.NewRecorder()}, bufio.NewReader(strings.NewReader(src)), time.Now(), nil, Limits{})
+	if st.ClientErr == nil || st.OutputEstimate != 2 {
 		t.Fatalf("%+v", st)
 	}
 }

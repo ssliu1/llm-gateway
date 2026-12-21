@@ -227,6 +227,8 @@ type reqState struct {
 	ttft      time.Duration
 
 	estInput  int   // estimated input tokens
+	estOutput int   // output tokens estimated from the answer, used when the provider reports no usage
+	estimated bool  // prompt and/or completed are estimates (see fillMissingUsage)
 	frozen    int64 // amount reserved from the org balance (0 = nothing reserved)
 	price     billing.Price
 	cached    bool   // served from the response cache
@@ -235,6 +237,8 @@ type reqState struct {
 	semBucket string    // semantic-cache bucket; set with semVec when the fresh response should be added to it
 	semVec    []float64 // embedding of the last user message, computed during the lookup and reused when storing
 	cost      int64     // amount actually charged
+	// failedReply: the provider answered 200, but with an error instead of a result (nothing was generated).
+	failedReply bool
 
 	stream  bool
 	stages  []livefeed.Stage // timing of each pipeline stage, for the request detail view
@@ -269,7 +273,7 @@ type call struct {
 	raw       []byte
 	body      providers.ChatBody
 	isStream  bool
-	maxTokens int // output tokens to budget for; only chat generates a variable amount
+	maxTokens int // output tokens to reserve for, over all n completions; only chat generates a variable amount
 	routes    []config.Route
 }
 
@@ -387,19 +391,8 @@ func (c *call) parseRequest() bool {
 	}
 	c.isStream = c.ep.stream && body.Bool("stream")
 	st.stream = c.isStream
-	if c.ep.kind == "chat" {
-		c.maxTokens = body.Int("max_tokens")
-		if v := body.Int("max_completion_tokens"); v > 0 {
-			c.maxTokens = v
-		}
-		if c.maxTokens > h.Opt.MaxTokensLimit {
-			c.reject(http.StatusBadRequest, "invalid_request_error", "max_tokens_too_large",
-				fmt.Sprintf("max_tokens must not exceed %d", h.Opt.MaxTokensLimit))
-			return false
-		}
-		if c.maxTokens == 0 {
-			c.maxTokens = h.Opt.DefaultMaxTokens
-		}
+	if c.ep.kind == "chat" && !c.parseOutputLimit() {
+		return false
 	}
 	if !key.ModelAllowed(st.alias) {
 		c.reject(http.StatusForbidden, "permission_error", "model_not_allowed", "this API key may not use model "+st.alias)
@@ -412,6 +405,48 @@ func (c *call) parseRequest() bool {
 		return false
 	}
 	st.estInput = len(c.raw) / 4
+	return true
+}
+
+// maxCompletions is the largest n (completions per request) accepted, the same limit as OpenAI's.
+const maxCompletions = 128
+
+// parseOutputLimit works out how many output tokens to reserve for: the limit of one completion times n, the number
+// of completions the client asks for. max_completion_tokens wins over max_tokens.
+//
+// A negative value must be refused here: it would make the reservations negative, and a negative token reservation
+// adds tokens to the key's bucket instead of taking them.
+func (c *call) parseOutputLimit() bool {
+	for _, field := range []string{"max_tokens", "max_completion_tokens"} {
+		v, _, err := c.body.OptionalInt(field)
+		if err != nil || v < 0 {
+			c.reject(http.StatusBadRequest, "invalid_request_error", "invalid_max_tokens", field+" must be a non-negative integer")
+			return false
+		}
+		if v > 0 {
+			c.maxTokens = v
+		}
+	}
+	if c.maxTokens > c.h.Opt.MaxTokensLimit {
+		c.reject(http.StatusBadRequest, "invalid_request_error", "max_tokens_too_large",
+			fmt.Sprintf("max_tokens must not exceed %d", c.h.Opt.MaxTokensLimit))
+		return false
+	}
+	if c.maxTokens == 0 {
+		c.maxTokens = c.h.Opt.DefaultMaxTokens
+	}
+	// The provider generates and bills every one of the n completions up to max_tokens, and a charge is capped at the
+	// reservation, so reserving for one completion would serve the others for free.
+	n, set, err := c.body.OptionalInt("n")
+	if !set {
+		n = 1
+	}
+	if err != nil || n < 1 || n > maxCompletions {
+		c.reject(http.StatusBadRequest, "invalid_request_error", "invalid_n",
+			fmt.Sprintf("n must be an integer from 1 to %d", maxCompletions))
+		return false
+	}
+	c.maxTokens *= n
 	return true
 }
 
@@ -466,7 +501,7 @@ func idemBillingBase(keyID int64, idemKey string) string {
 }
 
 // checkRateLimit takes RPM and TPM from the key's buckets. The token reservation is the estimated input plus the
-// maximum output; finish refunds the unused part.
+// maximum output of all completions; finish refunds the unused part.
 func (c *call) checkRateLimit() bool {
 	st, key, h := c.st, c.key, c.h
 	est := st.estInput + c.maxTokens

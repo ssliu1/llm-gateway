@@ -172,7 +172,9 @@ type aRequest struct {
 //   - tool results (role "tool") become tool_result blocks inside a user message, assistant tool_calls become tool_use blocks;
 //   - consecutive messages of the same role are merged, because Anthropic expects alternating roles;
 //   - max_tokens is mandatory for Anthropic, so a default is filled in when the client sent none;
-//   - temperature is capped at 1 (OpenAI allows up to 2, Anthropic only 1).
+//   - temperature is capped at 1 (OpenAI allows up to 2, Anthropic only 1);
+//   - n is dropped: Anthropic has no such parameter and always returns one completion. The gateway still reserves for n
+//     completions, because another route of the alias may honor it, and charges the one that was generated.
 func ToAnthropicRequest(body ChatBody, upstreamModel string) ([]byte, error) {
 	var msgs []oaMessage
 	if raw, ok := body["messages"]; ok {

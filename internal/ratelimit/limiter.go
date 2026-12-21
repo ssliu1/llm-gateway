@@ -170,6 +170,8 @@ func (l *Limiter) allow(ctx context.Context, rk, tk string, lim Limit, estTokens
 	if lim.RPM <= 0 && lim.TPM <= 0 {
 		return Result{Allowed: true}
 	}
+	// A negative cost would add tokens to the bucket, so a caller could refill it at will. It costs nothing instead.
+	estTokens = max(estTokens, 0)
 	res, err := l.take.Run(ctx, l.client, []string{rk, tk},
 		lim.RPM, strconv.FormatFloat(rate(lim.RPM), 'f', 6, 64),
 		lim.TPM, strconv.FormatFloat(rate(lim.TPM), 'f', 6, 64),
@@ -203,6 +205,7 @@ func (l *Limiter) Settle(ctx context.Context, keyID int64, lim Limit, reserved, 
 }
 
 func (l *Limiter) settle(ctx context.Context, tk string, lim Limit, reserved, actual int) {
+	actual = max(actual, 0) // never give back more than was reserved
 	if lim.TPM <= 0 || reserved <= actual {
 		return
 	}
