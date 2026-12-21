@@ -134,7 +134,6 @@ func (h *Handler) replyStream(w http.ResponseWriter, clientCtx, ctx context.Cont
 			st.errCode = "upstream_idle_timeout"
 		}
 		up.br.Record(false)
-		h.setBreakerGauge(up.prov, up.br)
 	}
 	if st.idemKey != "" && st.status == http.StatusOK && cp != nil && !cp.Truncated {
 		st.idemRec = &idempotency.Record{Status: 200, ContentType: "text/event-stream", Body: append([]byte(nil), cp.Buf.Bytes()...)}

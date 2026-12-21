@@ -175,6 +175,7 @@ func newEnv(t *testing.T, s setup) (*env, func(path, body string, hdr map[string
 			h.Semantic = cache.NewSemantic(rdb, time.Minute, s.semantic)
 		}
 	}
+	h.Metrics.ExportBreakerStates(h.BreakerStates)
 	e.h = h
 	e.rdb = rdb
 	if s.health {
@@ -275,6 +276,29 @@ func TestAuthAndAllowlist(t *testing.T) {
 	resp = do("/v1/chat/completions", chatBody, nil)
 	if resp.StatusCode != 403 {
 		t.Fatalf("model outside the allowlist should give 403, got %d", resp.StatusCode)
+	}
+}
+
+// A key that was refused gets the same status everywhere. GET /v1/models used to answer 401 for a disabled key.
+func TestRefusedKeyGetsTheSameStatusEverywhere(t *testing.T) {
+	e, _ := newEnv(t, setup{})
+	if _, err := e.db.Exec("UPDATE api_keys SET disabled = 1"); err != nil {
+		t.Fatal(err)
+	}
+	e.reloadConfig(t)
+	for _, endpoint := range []string{"POST /v1/chat/completions", "POST /v1/embeddings", "POST /v1/rerank", "GET /v1/models"} {
+		for header, want := range map[string]int{"Bearer " + testKey: 403, "Bearer wrong": 401, "": 401} {
+			method, path, _ := strings.Cut(endpoint, " ")
+			req, _ := http.NewRequest(method, e.gw.URL+path, strings.NewReader(chatBody))
+			req.Header.Set("Authorization", header)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if body := readAll(t, resp); resp.StatusCode != want || !strings.Contains(body, "invalid_api_key") {
+				t.Errorf("%s with %q: want %d invalid_api_key, got %d %s", endpoint, header, want, resp.StatusCode, body)
+			}
+		}
 	}
 }
 

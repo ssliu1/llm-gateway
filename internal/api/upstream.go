@@ -3,8 +3,10 @@ package api
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -33,6 +35,7 @@ type upstreamOK struct {
 
 type upstreamFail struct {
 	clientGone  bool
+	notSent     bool // this provider cannot serve the request, so nothing was sent to it
 	status      int
 	code, msg   string
 	passthrough *struct {
@@ -41,8 +44,14 @@ type upstreamFail struct {
 	} // upstream returned 4xx: pass it through to the client unchanged
 }
 
-func (h *Handler) setBreakerGauge(p *config.Provider, br *resilience.Breaker) {
-	h.Metrics.BreakerState.WithLabelValues(p.Name).Set(float64(br.State()))
+// BreakerStates returns the breaker state of every enabled provider by name. It is read on every metrics scrape, because
+// a breaker also changes without a request: through health probes and by time.
+func (h *Handler) BreakerStates() map[string]float64 {
+	states := map[string]float64{}
+	for id, p := range h.Cfg.Load().Providers {
+		states[p.Name] = float64(h.Breakers.Get(id).State())
+	}
+	return states
 }
 
 // pick selects the first route whose breaker allows a request; routes that already failed for this request are skipped first and only retried when nothing else is left.
@@ -62,21 +71,19 @@ func (h *Handler) pick(routes []config.Route, failed []bool) (int, *resilience.B
 
 // Rules of callUpstream:
 //   - Failure = connection error, timeout, 5xx, 429 (counted by the breaker); other 4xx are the caller's fault, returned as is and not counted.
+//   - A route whose provider cannot take the request (providers.RequestError) is dropped: nothing was sent, so the breaker
+//     does not count it, it uses up no attempt and there is no wait. If no route is left the caller gets a 400.
 //   - Retry and failover only happen before "the client has received any byte": a streaming request counts as successful only once Peek got the first byte,
 //     a non-streaming request only once the body has been read completely.
 //   - Backoff listens to ctx and stops immediately when the client disconnects.
 func (h *Handler) callUpstream(ctx context.Context, snap *config.Snapshot, path string, routes []config.Route, body providers.ChatBody, isStream bool) (*upstreamOK, *upstreamFail) {
 	failed := make([]bool, len(routes))
 	lastMsg := ""
-	for attempt := 0; attempt <= h.Opt.MaxRetries; attempt++ {
-		if attempt > 0 {
-			if err := resilience.Sleep(ctx, resilience.Backoff(attempt-1, h.Opt.RetryBase, h.Opt.RetryMax)); err != nil {
-				return nil, &upstreamFail{clientGone: true}
-			}
-		}
+	var notSent *upstreamFail // why the last dropped route could not take the request
+	for attempt := 0; attempt <= h.Opt.MaxRetries; {
 		idx, br := h.pick(routes, failed)
 		if idx < 0 {
-			break // every provider is circuit-broken
+			break // no route left, or every provider is circuit-broken
 		}
 		rt := routes[idx]
 		prov := snap.Providers[rt.ProviderID]
@@ -100,12 +107,27 @@ func (h *Handler) callUpstream(ctx context.Context, snap *config.Snapshot, path 
 			// slot that another request has taken in the meantime.
 			return nil, &upstreamFail{clientGone: true}
 		}
+		if fail.notSent {
+			notSent = fail
+			routes = slices.Concat(routes[:idx], routes[idx+1:]) // a copy: the caller still uses its slice
+			failed = slices.Delete(failed, idx, idx+1)
+			continue
+		}
 		if !retryable {
 			return nil, fail
 		}
 		failed[idx] = true
 		lastMsg = fail.msg
 		h.Metrics.Failover.WithLabelValues(prov.Name).Inc()
+		attempt++
+		if attempt <= h.Opt.MaxRetries {
+			if err := resilience.Sleep(ctx, resilience.Backoff(attempt-1, h.Opt.RetryBase, h.Opt.RetryMax)); err != nil {
+				return nil, &upstreamFail{clientGone: true}
+			}
+		}
+	}
+	if notSent != nil && len(routes) == 0 {
+		return nil, notSent
 	}
 	if lastMsg == "" {
 		return nil, &upstreamFail{status: http.StatusServiceUnavailable, code: "no_available_provider", msg: "all upstream providers are currently unavailable (circuit open)"}
@@ -131,7 +153,6 @@ func (h *Handler) tryOnce(clientCtx, ctx context.Context, cancel context.CancelF
 			// because only ctx.Err() was checked, so it was never counted and a half-open trial slot leaked.
 			br.Record(false)
 		}
-		h.setBreakerGauge(prov, br)
 		return nil, &upstreamFail{msg: msg}, true
 	}
 
@@ -146,6 +167,12 @@ func (h *Handler) tryOnce(clientCtx, ctx context.Context, cancel context.CancelF
 	resp, err := providers.Do(ctx, h.HTTP, prov, path, rt.UpstreamModel, body)
 	if err != nil {
 		span.RecordError(err)
+		var bad *providers.RequestError
+		if errors.As(err, &bad) {
+			span.SetStatus(codes.Error, "request not sent")
+			br.Release() // no verdict on the provider; gives back the trial slot, if this was one
+			return nil, &upstreamFail{notSent: true, status: http.StatusBadRequest, code: bad.Code, msg: bad.Msg}, false
+		}
 		span.SetStatus(codes.Error, "upstream call failed")
 		return markFail(err.Error())
 	}
@@ -160,7 +187,6 @@ func (h *Handler) tryOnce(clientCtx, ctx context.Context, cancel context.CancelF
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		resp.Body.Close()
 		br.Record(true) // 4xx means the provider is alive; the request itself is at fault
-		h.setBreakerGauge(prov, br)
 		return nil, &upstreamFail{passthrough: &struct {
 			status int
 			body   []byte
@@ -202,6 +228,5 @@ func (h *Handler) tryOnce(clientCtx, ctx context.Context, cancel context.CancelF
 		ok.body = b
 	}
 	br.Record(true)
-	h.setBreakerGauge(prov, br)
 	return ok, nil, false
 }

@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -65,17 +66,46 @@ func TestAnthropicDefaultMaxTokensFilledIn(t *testing.T) {
 	}
 }
 
-// A request that cannot be converted to the Anthropic format fails with an OpenAI-style error instead of crashing.
-func TestAnthropicUnconvertibleRequestFailsCleanly(t *testing.T) {
-	e, do := newEnv(t, setup{billing: true, balance: 1_000_000})
-	e.addAnthropicProvider(t)
-	// a system role message that survives conversion would make the mock answer 400; use an invalid body instead:
-	resp := do("/v1/chat/completions", `{"model":"claude-default","messages":"oops"}`, nil)
-	body := readAll(t, resp)
-	if resp.StatusCode != 502 && resp.StatusCode != 400 {
-		t.Fatalf("status=%d body=%s", resp.StatusCode, body)
+// Requests that cannot be put into the Anthropic format are the caller's mistake. They used to count as failures of
+// the provider: each was tried three times, so four of them opened its breaker, and every other caller of the model got
+// an error for 30 seconds.
+func TestUnsendableRequestsDoNotBlockTheProvider(t *testing.T) {
+	const balance = 1_000_000
+	e, do := newEnv(t, setup{billing: true, balance: balance})
+	mock := e.addAnthropicProvider(t)
+	// Room for one of these requests at a time: a token reservation that is not given back makes the next one a 429.
+	if _, err := e.db.Exec("UPDATE api_keys SET tpm = 1500"); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(body, `"error"`) {
-		t.Fatalf("expected an OpenAI-style error body: %s", body)
+	e.reloadConfig(t)
+
+	for _, tc := range []struct{ path, body, code string }{
+		{"/v1/embeddings", `{"model":"claude-default","input":"hello"}`, "endpoint_not_supported"},
+		{"/v1/rerank", `{"model":"claude-default","query":"q","documents":["a","b"]}`, "endpoint_not_supported"},
+		{"/v1/chat/completions", `{"model":"claude-default","max_tokens":1000,"messages":"oops"}`, "invalid_request_format"},
+		{"/v1/chat/completions", `{"model":"claude-default","max_tokens":1000,"stream":true,"messages":"oops"}`, "invalid_request_format"},
+		{"/v1/chat/completions", `{"model":"claude-default","max_tokens":1000,"messages":[{"role":"user","content":"hi"}],"tools":"oops"}`, "invalid_request_format"},
+	} {
+		for range 12 { // the breaker judges after 10 calls
+			resp := do(tc.path, tc.body, nil)
+			body := readAll(t, resp)
+			if resp.StatusCode != 400 || !strings.Contains(body, `"code":"`+tc.code+`"`) || !strings.Contains(body, `"type":"invalid_request_error"`) {
+				t.Fatalf("%s %s: want 400 %s, got %d %s", tc.path, tc.body, tc.code, resp.StatusCode, body)
+			}
+		}
+	}
+	if n := mock.Requests(); n != 0 {
+		t.Errorf("the provider got %d requests, want none", n)
+	}
+	acc, err := e.bill.Get(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if acc.Balance != balance || acc.Frozen != 0 {
+		t.Errorf("reservations were not given back: %+v", acc)
+	}
+	resp := do("/v1/chat/completions", claudeBody, nil)
+	if body := readAll(t, resp); resp.StatusCode != 200 {
+		t.Fatalf("a normal request must still work, got %d %s", resp.StatusCode, body)
 	}
 }

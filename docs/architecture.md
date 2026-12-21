@@ -161,11 +161,14 @@ A client can send an `Idempotency-Key`, so that a retry isn't a second request.
 - This only happens **before the first byte** reaches the client. After that, the stream ends with an error.
 - To see if a provider is back, one test request is let through. If it fails, the breaker opens again.
 - A client that leaves doesn't count against the provider.
+- A request that a provider can't take isn't sent and doesn't count against it. The gateway skips to the next route, or answers `400` if there is none.
+- `gw_breaker_state` shows the state at the moment Prometheus asks, also without traffic.
 
 ### Anthropic
 
 - Clients always use the OpenAI format. The gateway translates requests, answers, streams and tool calls.
 - Anthropic doesn't know `n`: the client gets one answer and pays for one.
+- Anthropic has no embeddings or rerank. If the model has no other route, the client gets `400`.
 - The tests use sample files in `internal/providers/testdata`.
 
 ### Streaming

@@ -115,3 +115,28 @@ func TestHealthProbeRestoresRecoveredProvider(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// gw_breaker_state used to be written only when a request used the provider. With one request at the start and none
+// after it, the metric stayed at 0 (closed) while the health probes opened the breaker and later let it half-open.
+func TestBreakerMetricFollowsHealthProbesWithoutTraffic(t *testing.T) {
+	e, do := newEnv(t, setup{health: true})
+	readAll(t, do("/v1/chat/completions", chatBody, nil))
+	waitForState := func(want string) {
+		t.Helper()
+		var got []string
+		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			got = e.metricLines(t, "gw_breaker_state")
+			if len(got) == 1 && got[0] == `gw_breaker_state{provider="mock-0"} `+want {
+				return
+			}
+		}
+		t.Fatalf("want state %s, got %v", want, got)
+	}
+	waitForState("0")
+	e.mocks[0].SetFaults(mockprovider.Faults{Down: true})
+	waitForState("1")
+	e.mocks[0].SetFaults(mockprovider.Faults{})
+	waitForState("2") // the next request is the trial
+	readAll(t, do("/v1/chat/completions", chatBody, nil))
+	waitForState("0")
+}

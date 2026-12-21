@@ -196,10 +196,14 @@ func (b *Breaker) Release() {
 	}
 }
 
-// State returns the current state (still shows open if the open period has elapsed but no request has triggered the transition yet).
+// State returns the current state. An open breaker whose open period is over counts as half-open: the next request will
+// be let through as the trial, even though the change itself only happens when that request arrives.
 func (b *Breaker) State() State {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.state == Open && b.now().Sub(b.openedAt) >= b.cfg.OpenFor {
+		return HalfOpen
+	}
 	return b.state
 }
 
