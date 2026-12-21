@@ -227,6 +227,8 @@ type reqState struct {
 	ttft      time.Duration
 
 	estInput  int   // estimated input tokens
+	estOutput int   // output tokens estimated from the answer, used when the provider reports no usage
+	estimated bool  // prompt and/or completed are estimates (see fillMissingUsage)
 	frozen    int64 // amount reserved from the org balance (0 = nothing reserved)
 	price     billing.Price
 	cached    bool   // served from the response cache
@@ -235,6 +237,8 @@ type reqState struct {
 	semBucket string    // semantic-cache bucket; set with semVec when the fresh response should be added to it
 	semVec    []float64 // embedding of the last user message, computed during the lookup and reused when storing
 	cost      int64     // amount actually charged
+	// failedReply: the provider answered 200, but with an error instead of a result (nothing was generated).
+	failedReply bool
 
 	stream  bool
 	stages  []livefeed.Stage // timing of each pipeline stage, for the request detail view

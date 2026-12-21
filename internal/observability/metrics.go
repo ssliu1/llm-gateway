@@ -20,6 +20,7 @@ type Metrics struct {
 	Failover       *prometheus.CounterVec   // from_provider
 	BreakerState   *prometheus.GaugeVec     // provider: 0 closed 1 open 2 half_open
 	UsageDropped   prometheus.Counter
+	UsageEstimated *prometheus.CounterVec // provider, status; requests charged by estimate
 	IdemReplays    prometheus.Counter
 	CacheHits      prometheus.Counter
 	ProviderUp     *prometheus.GaugeVec // provider: 1 when the last health probe succeeded
@@ -61,6 +62,8 @@ func NewMetrics() *Metrics {
 			Name: "gw_breaker_state", Help: "Circuit breaker state: 0 closed, 1 open, 2 half_open"}, []string{"provider"}),
 		UsageDropped: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "gw_usage_events_dropped_total", Help: "Usage events dropped because the queue was full"}),
+		UsageEstimated: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "gw_usage_estimated_total", Help: "Requests whose tokens, and so their charge, were estimated because the provider reported no usage (status 200) or the stream was cut before it did"}, []string{"provider", "status"}),
 		IdemReplays: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "gw_idempotent_replays_total", Help: "Idempotent replays"}),
 		ProviderUp: prometheus.NewGaugeVec(prometheus.GaugeOpts{
@@ -89,7 +92,7 @@ func NewMetrics() *Metrics {
 	m.Reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	m.Reg.MustRegister(m.Requests, m.Duration, m.TTFT, m.Tokens, m.RateLimited, m.Failover,
 		m.BreakerState, m.UsageDropped, m.IdemReplays, m.CacheHits, m.ProviderUp, m.ProbeLatency, m.ConfigVersion, m.Cost, m.LimiterDegrade,
-		m.APIRequests, m.BalanceFallback, m.SemanticLookups, m.SemanticLookup)
+		m.APIRequests, m.UsageEstimated, m.BalanceFallback, m.SemanticLookups, m.SemanticLookup)
 	return m
 }
 

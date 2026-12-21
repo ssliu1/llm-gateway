@@ -27,12 +27,8 @@ func (h *Handler) finish(ctx context.Context, st *reqState) {
 	defer cancel()
 	defer annotateSpan(st) // the span itself is ended by serve after finish returns
 
-	// If the stream was cut before upstream reported usage, charge at least the estimated input.
+	fillMissingUsage(st)
 	prompt, completed := st.prompt, st.completed
-	cut := st.status == 499 || st.status == http.StatusBadGateway || st.status == http.StatusGatewayTimeout
-	if prompt == 0 && st.provider != nil && !st.cached && cut {
-		prompt = st.estInput
-	}
 
 	st.slot.Release(bg) // nil-safe
 	h.settleRateLimit(bg, st, prompt+completed)
@@ -44,6 +40,23 @@ func (h *Handler) finish(ctx context.Context, st *reqState) {
 		h.recordUsage(st, prompt, completed)
 	}
 	h.publishLive(st, prompt, completed)
+}
+
+// fillMissingUsage estimates the tokens of a request that a provider worked on without reporting usage: the stream was
+// cut before the usage chunk, or the provider never sends one. Without this such requests were almost free. Counts
+// that were reported are kept, and all-zero usage means "not reported", because every request has input.
+//
+// The estimate is charged like reported usage, so settlement caps it at the reservation. Cached answers and requests
+// no provider answered cost nothing, and neither does a complete reply that is only an error.
+func fillMissingUsage(st *reqState) {
+	if st.provider == nil || st.cached || st.prompt > 0 || (st.failedReply && st.status == http.StatusOK) {
+		return
+	}
+	st.estimated = true
+	st.prompt = st.estInput
+	if st.completed == 0 {
+		st.completed = st.estOutput
+	}
 }
 
 // annotateSpan puts the outcome on the request span.
@@ -150,6 +163,9 @@ func (h *Handler) recordUsage(st *reqState, prompt, completed int) {
 		provID = st.provider.ID
 	}
 	h.Metrics.Requests.WithLabelValues(st.alias, provName, strconv.Itoa(st.status)).Inc()
+	if st.estimated {
+		h.Metrics.UsageEstimated.WithLabelValues(provName, strconv.Itoa(st.status)).Inc()
+	}
 	h.Metrics.Duration.WithLabelValues(st.alias).Observe(latency.Seconds())
 	if st.ttft > 0 {
 		h.Metrics.TTFT.WithLabelValues(st.alias).Observe(st.ttft.Seconds())
