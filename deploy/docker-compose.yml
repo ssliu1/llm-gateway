@@ -84,6 +84,21 @@ services:
     ports: ["9090:9090"]
     depends_on: [gateway]
 
+  # Dashboards on the Prometheus data, provisioned from deploy/grafana. Open http://localhost:3001 (no login to view).
+  grafana:
+    image: grafana/grafana:13.3.3
+    environment:
+      # Local use only, like the port binding below: anyone who can reach the port may view, only admin may edit.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/llm-gateway.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["127.0.0.1:3001:3000"]
+    depends_on: [prometheus]
+
   otel-collector:
     image: otel/opentelemetry-collector:0.110.0
     command: ["--config=/etc/otelcol/config.yaml"]

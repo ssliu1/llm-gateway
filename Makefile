@@ -27,13 +27,13 @@ lint: ## Run golangci-lint in Docker (same as CI)
 web: ## Type-check and build the console in Docker
 	docker run --rm -v "$(CURDIR)/web":/app -w /app node:22-alpine sh -c "npm ci --no-audit --no-fund && npm run lint && npm run format:check && npm run build"
 
-up: ## Start the whole stack (gateway, console, MySQL, Redis, mock provider, Prometheus, Jaeger)
+up: ## Start the whole stack (gateway, console, MySQL, Redis, mock provider, Prometheus, Grafana, Jaeger)
 	$(COMPOSE) up --build -d
-	@echo "gateway http://localhost:8080  console http://localhost:3000  jaeger http://localhost:16686"
+	@echo "gateway http://localhost:8080  console http://localhost:3000  grafana http://localhost:3001  jaeger http://localhost:16686"
 
 demo: ## Start the stack in demo mode: backup provider, chaos panel and a traffic generator (display only)
 	$(DEMO_COMPOSE) up --build -d
-	@echo "console http://localhost:3000 (admin / admin123)  jaeger http://localhost:16686"
+	@echo "console http://localhost:3000 (admin / admin123)  grafana http://localhost:3001  jaeger http://localhost:16686"
 	@echo "Try: Live Traffic, Topology, then Chaos > 503 outage on mock-a and watch traffic move to mock-b."
 
 down: ## Stop the stack and the load test extras
