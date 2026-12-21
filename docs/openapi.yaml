@@ -10,17 +10,18 @@ info:
     gateway key (`sk-gw-...`).
 
     The gateway only reads the request fields it needs (`model`, `stream`, `max_tokens`, `max_completion_tokens`,
-    `temperature`) and passes every other field on, so the request schemas below list the common fields, not all of
+    `n`, `temperature`) and passes every other field on, so the request schemas below list the common fields, not all of
     them. `model` is an alias configured in the gateway, replaced with the provider's own model name on the way out.
 
-    **Limits.** A request body may be at most 4 MiB. `max_tokens` may be at most 32768. A non-streaming upstream call
-    may take 120 s; failed calls are retried at most twice, also on other providers, but never after the first byte
-    was sent to the client. A stream may run for 5 minutes (`STREAM_MAX_DURATION_SEC`).
+    **Limits.** A request body may be at most 4 MiB. `max_tokens` may be at most 32768 and `n` at most 128. A
+    non-streaming upstream call may take 120 s; failed calls are retried at most twice, also on other providers, but
+    never after the first byte was sent to the client. A stream may run for 5 minutes (`STREAM_MAX_DURATION_SEC`).
 
-    **Errors.** Errors have the OpenAI shape, see the `Error` schema. When a provider rejects a request with a 4xx
-    other than 429, its status and body are passed on unchanged, so `error.code` can be missing or be the provider's
-    own. The `X-RateLimit-Remaining-*` and `X-Balance-Remaining-Micros` headers are also sent with errors that happen
-    after the rate limit check and the balance reservation. An unknown path or a wrong method is answered in plain text by the HTTP server.
+    **Errors.** Errors have the OpenAI shape, see the `Error` schema. When a provider rejects a request with a 4xx other
+    than 429, its status and body are passed on unchanged, so `error.code` can be missing or be the provider's own. The
+    `X-RateLimit-Remaining-*` and `X-Balance-Remaining-Micros` headers are also sent with errors that happen after the
+    rate limit check and the balance reservation. An unknown path or a wrong method is answered in plain text by the
+    HTTP server.
 
     The admin API (`/admin/api`) and `/metrics` are not part of this document.
 servers:
@@ -358,6 +359,8 @@ components:
         - `invalid_json`: the body is not a JSON object.
         - `missing_model`: `model` is missing or not a string.
         - `max_tokens_too_large`: chat only, `max_tokens` or `max_completion_tokens` is over 32768.
+        - `invalid_max_tokens`: chat only, `max_tokens` or `max_completion_tokens` is negative or not a whole number.
+        - `invalid_n`: chat only, `n` is not a whole number from 1 to 128.
       headers:
         X-Request-Id: { $ref: "#/components/headers/X-Request-Id" }
       content:
@@ -536,13 +539,22 @@ components:
           minimum: 0
           maximum: 32768
           description: |
-            Most output tokens. Rate limit and balance are reserved for this many; without it, or with 0, for 1024 (the
-            answer may then still be longer, except from an Anthropic provider, which gets 1024 as its limit).
+            Most output tokens of one completion. Rate limit and balance are reserved for this many; without it, or with
+            0, for 1024 (the answer may then still be longer, except from an Anthropic provider, which gets 1024 as its
+            limit).
         max_completion_tokens:
           type: integer
           minimum: 0
           maximum: 32768
           description: Used instead of `max_tokens` when it is over 0.
+        n:
+          type: integer
+          minimum: 1
+          maximum: 128
+          default: 1
+          description: |
+            Number of completions. Rate limit and balance are reserved for all of them. Anthropic providers return one
+            whatever `n` says.
         temperature:
           type: number
           description: Exactly 0 makes a non-streaming request cacheable. Capped at 1 for Anthropic providers.
