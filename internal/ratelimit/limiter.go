@@ -205,7 +205,8 @@ func (l *Limiter) Settle(ctx context.Context, keyID int64, lim Limit, reserved, 
 }
 
 func (l *Limiter) settle(ctx context.Context, tk string, lim Limit, reserved, actual int) {
-	actual = max(actual, 0) // never give back more than was reserved
+	// Never give back more than was taken. A reservation above the limit only took the limit.
+	actual, reserved = max(actual, 0), min(reserved, lim.TPM)
 	if lim.TPM <= 0 || reserved <= actual {
 		return
 	}
