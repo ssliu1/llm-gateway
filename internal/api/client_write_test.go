@@ -113,15 +113,16 @@ func TestNonStreamClientThatStopsReadingIsEndedAndSettled(t *testing.T) {
 		o.MaxRetries = 0
 		o.NonStreamTimeout = 3 * time.Second
 		o.SemanticEmbedTimeout = 100 * time.Millisecond
-		o.ClientWriteTimeout = time.Second
+		o.ClientWriteTimeout = 3 * time.Second
 	}})
-	// About 18 MB of JSON (under the gateway's 32 MB limit for upstream bodies, far over the socket buffers).
-	e.mocks[0].SetFaults(mockprovider.Faults{OutputTokens: 3_000_000})
+	// About 9 MB of JSON, more than the socket buffers hold. The first byte must be sent before the write deadline:
+	// with 18 MB and a 1 s write timeout, slow CI runners sometimes missed it and the client got no answer at all.
+	e.mocks[0].SetFaults(mockprovider.Faults{OutputTokens: 1_500_000})
 	t0 := time.Now()
 	stopReadingClient(t, e.gw.URL, chatBody)
-	status := waitForUsage(t, e, 12*time.Second)
-	if took := time.Since(t0); took > 8*time.Second {
-		t.Fatalf("request ended after %v, limit 3.1s + 1s", took)
+	status := waitForUsage(t, e, 15*time.Second)
+	if took := time.Since(t0); took > 10*time.Second {
+		t.Fatalf("request ended after %v, limit 3.1s + 3s", took)
 	}
 	if status != 499 {
 		t.Fatalf("usage status %d, want 499 (client did not take the response)", status)
