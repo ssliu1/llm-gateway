@@ -69,7 +69,7 @@ Used by `make demo` (`deploy/docker-compose.demo.yml`). Its traffic is for displ
 
 ## Compose-level variables
 
-`deploy/docker-compose.yml` forwards these from your shell or from `deploy/.env` (Compose reads `.env` from the directory of the compose file, so a `.env` in the repository root is ignored): `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `ADMIN_JWT_SECRET`, `MASTER_KEY`, `SEED_API_KEY`, `UPSTREAM_HEADER_TIMEOUT_SEC`, `HEALTH_INTERVAL_SEC`, `JAEGER_UI_URL`, `DEMO_RATE` (demo overlay). The built-in defaults are for local use only. `MASTER_KEY` must be base64 of 32 bytes (`openssl rand -base64 32`) or the gateway does not start.
+`deploy/docker-compose.yml` forwards these from your shell or from `deploy/.env` (Compose reads `.env` from the directory of the compose file, so a `.env` in the repository root is ignored): `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `ADMIN_JWT_SECRET`, `MASTER_KEY`, `SEED_API_KEY`, `DEFAULT_MAX_TOKENS`, `UPSTREAM_HEADER_TIMEOUT_SEC`, `HEALTH_INTERVAL_SEC`, `JAEGER_UI_URL`, `DEMO_RATE` (demo overlay). The built-in defaults are for local use only. `MASTER_KEY` must be base64 of 32 bytes (`openssl rand -base64 32`) or the gateway does not start.
 
 `ADMIN_PASSWORD`, `SEED_API_KEY` and `MASTER_KEY` are applied to the database the first time the stack starts. Changing them in `deploy/.env` afterwards does not change an existing stack: the admin's password is never reset, a new seed key is added next to the old one (`sk-gw-dev-local-key` keeps working), and a new master key cannot read the provider credentials stored under the old one, so the gateway refuses to start. Set them before the first `make up`, or start over with an empty database: `make down`, then `make up` (MySQL keeps its data only while its container exists). On a stack you keep, change the password and revoke keys in the console instead. With a changed `SEED_API_KEY`, use it instead of `sk-gw-dev-local-key` in the README examples.
 
@@ -102,6 +102,7 @@ To change the dashboard, sign in with Grafana's default `admin` / `admin`, edit 
 | `gateway.autoscaling.targetRequestsPerPod` | `50` | Target average requests/s per pod. |
 | `gateway.maxConnAgeSeconds` | `30` | `HTTP_MAX_CONN_AGE_SEC`. |
 | `gateway.stream.maxDurationSeconds`, `firstByteTimeoutSeconds`, `idleTimeoutSeconds` | `300`, `60`, `60` | `STREAM_MAX_DURATION_SEC`, `UPSTREAM_FIRST_BYTE_TIMEOUT_SEC`, `UPSTREAM_IDLE_TIMEOUT_SEC`. |
+| `gateway.defaultMaxTokens` | `4096` | `DEFAULT_MAX_TOKENS`. |
 | `gateway.clientWriteTimeoutSeconds` | `20` | `CLIENT_WRITE_TIMEOUT_SEC`. |
 | `gateway.balanceMode` | `redis` | `BALANCE_MODE`. |
 | `gateway.semanticCache.threshold` | `""` (off) | `SEMANTIC_CACHE_THRESHOLD`. |

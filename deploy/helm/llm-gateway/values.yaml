@@ -28,6 +28,8 @@ secrets:
 gateway:
   replicas: 3 # used only when autoscaling is disabled; otherwise the HPA owns the replica count
   adminUsername: admin
+  # Output limit for chat requests that set none (1 to 32768). See docs/configuration.md.
+  defaultMaxTokens: 4096
   upstreamHeaderTimeoutSec: 60
   # Streams: the longest a stream may run (must be > 0; the reconciler threshold and other cleanup TTLs are derived
   # from it), the wait for the first byte after the headers, and the longest gap between lines. See docs/configuration.md.
