@@ -100,7 +100,7 @@ What this covers and what it does not:
 
 **Streaming.** SSE is forwarded chunk by chunk with flushing. The gateway asks upstream to include token usage in the last chunk, records time to first token, and detects client disconnects to cancel the upstream call.
 
-**Usage rollup.** Every minute each instance recomputes the last 48 hours of `usage_hourly` from `usage_events` (idempotent overwrite). It runs in READ COMMITTED, so its scan takes no row locks and cannot deadlock with the usage writers; a batch that still loses a deadlock or lock wait is retried.
+**Usage rollup.** Every minute each instance recomputes the last 48 hours of `usage_hourly` from `usage_events` (idempotent overwrite), and once at startup everything that is there. A stored row is only replaced when the events hold at least as many requests as it counts, so an hour whose details were partly purged keeps its full numbers. Once a day, details older than 90 days are purged, whole hours at a time and oldest first. It runs in READ COMMITTED, so its scan takes no row locks and cannot deadlock with the usage writers; a batch that still loses a deadlock or lock wait is retried.
 
 **Hot reload.** Keys, providers, routes and prices are loaded into an immutable snapshot held in an atomic pointer, so the request path never touches MySQL for configuration. Any change increments a version in MySQL and publishes a Redis message; every instance reloads on the message and also polls the version every 30 s in case a message is lost. The version is read before the data so a reload can never mark old data as new.
 
@@ -161,7 +161,7 @@ flowchart LR
 | `prices` | Price per million input/output tokens for a provider and upstream model; the newest row wins. |
 | `accounts` | Balance and reserved amount per organization, up to about a second behind the ledger; `epoch` numbers the Redis copies of the balance. |
 | `balance_txns` | Append-only ledger: `topup`, `freeze`, `settle`, `release`; unique per request and type; `applied` says whether the row is already in `accounts`. |
-| `usage_events` | One row per request (tokens, cost, latency, status); primary key is the request id; kept 90 days. |
+| `usage_events` | One row per request (tokens, cost, latency, status); primary key is the request id; kept 90 days, rounded up to whole hours. |
 | `usage_hourly` | Hourly rollup per key, model and provider, recomputed idempotently; kept indefinitely. |
 | `config_version` | Counter that triggers snapshot reloads. |
 | `admins`, `audit_logs` | Console users (bcrypt) and the change history. |

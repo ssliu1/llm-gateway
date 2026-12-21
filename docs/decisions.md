@@ -162,6 +162,12 @@ Short records of choices that shaped the design. Each one was made while buildin
 **Decision.** Every minute, recompute the last 48 hours from `usage_events` and overwrite the rollup rows; backfill everything at startup.
 **Trade-off.** Idempotent and self-healing, at the cost of rescanning two days of events each run. Details are purged after 90 days; the rollup keeps the history.
 
+## The rollup never loses requests to a purge
+
+**Problem.** The purge cut at "now minus 90 days", in the middle of an hour, and the backfill at the next start recomputed that hour from the remaining events: 60 requests became 30, for good.
+**Decision.** The purge deletes whole hours, oldest first. In addition a rollup row is only replaced by a recount with at least as many requests. Events are only added or purged, so a lower count always means that details are missing. That also covers an hour that an older version or an interrupted purge left incomplete, and another instance purging during a backfill. Skipping the oldest hour in the backfill was rejected: on a young database the oldest hour is incomplete because nothing was there before, and it must be counted.
+**Trade-off.** Deleting usage events by hand no longer lowers the rollup; its rows have to be changed too. Details live up to an hour longer than 90 days.
+
 ## Concurrency limit as an expiring sorted set
 
 **Problem.** A plain counter leaks slots when an instance crashes mid-request.

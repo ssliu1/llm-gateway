@@ -2,6 +2,7 @@ package usage
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 	"time"
 
@@ -84,4 +85,100 @@ func TestBackfillAndPurge(t *testing.T) {
 	if hourly != 3 {
 		t.Fatalf("rollup must keep history, got %d", hourly)
 	}
+}
+
+// insertMinutely adds one event per minute of the hour h, from minute from up to (not including) minute to.
+// All of them share one rollup row. Each has 10 prompt tokens, 1 completion token and costs 5 micros.
+func insertMinutely(t *testing.T, d *sql.DB, h time.Time, from, to int) {
+	t.Helper()
+	for m := from; m < to; m++ {
+		at := h.Add(time.Duration(m) * time.Minute)
+		if _, err := d.Exec(`INSERT INTO usage_events (request_id, key_id, project_id, org_id, model_alias, prompt_tokens,
+			completion_tokens, cost_micros, latency_ms, status, created_at) VALUES (?, 1, 1, 1, 'm', 10, 1, 5, 100, 200, ?)`,
+			at.Format(time.RFC3339), at); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// assertHour checks the rollup row of hour h against n events of insertMinutely.
+func assertHour(t *testing.T, d *sql.DB, h time.Time, n int, when string) {
+	t.Helper()
+	var requests, in, out, cost, latency int
+	if err := d.QueryRow(`SELECT requests, tokens_in, tokens_out, cost_micros, latency_ms_sum FROM usage_hourly WHERE hour = ?`, h).
+		Scan(&requests, &in, &out, &cost, &latency); err != nil {
+		t.Fatalf("%s: %v", when, err)
+	}
+	if requests != n || in != 10*n || out != n || cost != 5*n || latency != 100*n {
+		t.Fatalf("%s: requests=%d in=%d out=%d cost=%d latency=%d, want %d requests", when, requests, in, out, cost, latency, n)
+	}
+}
+
+func countEvents(t *testing.T, d *sql.DB) (n int) {
+	t.Helper()
+	if err := d.QueryRow("SELECT COUNT(*) FROM usage_events").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// The retention limit falls into the middle of an hour. The purge used to cut there, and the backfill of the next
+// start recomputed the hour from the half that was left: 60 requests became 30.
+func TestPurgeDeletesWholeHoursOnly(t *testing.T) {
+	d := testutil.NewMySQL(t)
+	ctx := context.Background()
+	h := time.Now().UTC().Add(-90 * 24 * time.Hour).Truncate(time.Hour)
+	previous := h.Add(-time.Hour)
+	insertMinutely(t, d, previous, 0, 60)
+	insertMinutely(t, d, h, 0, 60)
+	if err := Backfill(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	n, err := PurgeEvents(ctx, d, time.Since(h.Add(30*time.Minute)))
+	if err != nil || n != 60 || countEvents(t, d) != 60 {
+		t.Fatalf("purged %d (err %v), %d left: want the whole older hour purged and the cut hour kept", n, err, countEvents(t, d))
+	}
+	if err := Backfill(ctx, d); err != nil { // what every gateway start does
+		t.Fatal(err)
+	}
+	assertHour(t, d, previous, 60, "purged hour")
+	assertHour(t, d, h, 60, "hour with the retention limit")
+}
+
+// A purge by an older version, or one that was interrupted, has already left the oldest hour with part of its events.
+func TestBackfillKeepsAPartlyPurgedHour(t *testing.T) {
+	d := testutil.NewMySQL(t)
+	ctx := context.Background()
+	h := time.Now().UTC().Add(-90 * 24 * time.Hour).Truncate(time.Hour)
+	insertMinutely(t, d, h, 0, 60)
+	insertMinutely(t, d, h.Add(time.Hour), 0, 20)
+	if err := Backfill(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec("DELETE FROM usage_events WHERE created_at < ?", h.Add(30*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := Backfill(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	assertHour(t, d, h, 60, "partly purged hour")
+	assertHour(t, d, h.Add(time.Hour), 20, "next hour")
+}
+
+// A young database also starts in the middle of an hour, but there nothing was purged: everything must be counted,
+// both when there is no rollup row yet and when the gateway stopped after writing one for part of the hour.
+func TestBackfillCountsTheFirstHourOfAFreshDatabase(t *testing.T) {
+	d := testutil.NewMySQL(t)
+	ctx := context.Background()
+	h := time.Now().UTC().Add(-72 * time.Hour).Truncate(time.Hour) // outside the 48 hours that are always recomputed
+	insertMinutely(t, d, h, 30, 40)
+	if err := Backfill(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	assertHour(t, d, h, 10, "first start")
+	insertMinutely(t, d, h, 40, 60)
+	if err := Backfill(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	assertHour(t, d, h, 30, "second start")
 }
