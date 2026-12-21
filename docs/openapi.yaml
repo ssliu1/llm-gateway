@@ -1,0 +1,702 @@
+openapi: 3.1.0
+info:
+  title: LLM Gateway API
+  version: 0.8.0
+  license:
+    name: MIT
+    identifier: MIT
+  description: |
+    The public API of the gateway. It follows the OpenAI API, so OpenAI SDKs work with a changed base URL and a
+    gateway key (`sk-gw-...`).
+
+    The gateway only reads the request fields it needs (`model`, `stream`, `max_tokens`, `max_completion_tokens`,
+    `n`, `temperature`) and passes every other field on, so the request schemas below list the common fields, not all of
+    them. `model` is an alias configured in the gateway, replaced with the provider's own model name on the way out.
+
+    **Limits.** A request body may be at most 4 MiB. `max_tokens` may be at most 32768 and `n` at most 128. A
+    non-streaming upstream call may take 120 s; failed calls are retried at most twice, also on other providers, but
+    never after the first byte was sent to the client. A stream may run for 5 minutes (`STREAM_MAX_DURATION_SEC`).
+
+    **Errors.** Errors have the OpenAI shape, see the `Error` schema. When a provider rejects a request with a 4xx other
+    than 429, its status and body are passed on unchanged, so `error.code` can be missing or be the provider's own. The
+    `X-RateLimit-Remaining-*` and `X-Balance-Remaining-Micros` headers are also sent with errors that happen after the
+    rate limit check and the balance reservation. An unknown path or a wrong method is answered in plain text by the
+    HTTP server.
+
+    The admin API (`/admin/api`) and `/metrics` are not part of this document.
+servers:
+  - url: http://localhost:8080
+    description: Local Docker Compose stack (`make up`)
+security:
+  - apiKey: []
+tags:
+  - name: Inference
+    description: Requests forwarded to a provider. Rate limits, budgets, balance, caching and idempotency apply.
+  - name: Models
+    description: The model aliases a key may use.
+  - name: Health
+    description: Probes for load balancers and Kubernetes.
+
+paths:
+  /v1/chat/completions:
+    post:
+      tags: [Inference]
+      operationId: createChatCompletion
+      summary: Create a chat completion
+      description: |
+        With `"stream": true` the answer is a stream of server-sent events. Requests to an alias routed to an Anthropic
+        provider are converted, and answered in the OpenAI format.
+
+        A non-streaming request with `temperature` explicitly 0 may be answered from the cache (see `X-Cache`).
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/Traceparent"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatCompletionRequest"
+            examples:
+              plain:
+                summary: Non-streaming
+                value:
+                  model: chat-default
+                  max_tokens: 50
+                  messages:
+                    - { role: user, content: Hello }
+              stream:
+                summary: Streaming
+                value:
+                  model: chat-default
+                  stream: true
+                  messages:
+                    - { role: user, content: Hello }
+      responses:
+        "200":
+          description: The completion, or the stream of its chunks.
+          headers:
+            X-Request-Id: { $ref: "#/components/headers/X-Request-Id" }
+            X-Trace-Id: { $ref: "#/components/headers/X-Trace-Id" }
+            X-Gateway-Provider: { $ref: "#/components/headers/X-Gateway-Provider" }
+            X-Cache: { $ref: "#/components/headers/X-Cache" }
+            X-Cache-Similarity: { $ref: "#/components/headers/X-Cache-Similarity" }
+            Idempotent-Replayed: { $ref: "#/components/headers/Idempotent-Replayed" }
+            X-RateLimit-Remaining-Requests: { $ref: "#/components/headers/X-RateLimit-Remaining-Requests" }
+            X-RateLimit-Remaining-Tokens: { $ref: "#/components/headers/X-RateLimit-Remaining-Tokens" }
+            X-Balance-Remaining-Micros: { $ref: "#/components/headers/X-Balance-Remaining-Micros" }
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatCompletion"
+            text/event-stream:
+              schema:
+                type: string
+                description: |
+                  Each event is one `data:` line followed by an empty line. Its payload is a `ChatCompletionChunk`; the
+                  last event is `data: [DONE]`. The gateway always asks the provider for token usage, so a chunk with
+                  `usage` and empty `choices` comes before it.
+
+                  The status is already 200 when a stream fails half way. The gateway then sends a `StreamError` as the
+                  last payload before `[DONE]`: type `upstream_error` when the provider failed or went silent, type
+                  `timeout_error` when the stream reached the maximum duration.
+              example: |+
+                data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1767225600,"model":"mock-chat","choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":null}]}
+
+                data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1767225600,"model":"mock-chat","choices":[],"usage":{"prompt_tokens":8,"completion_tokens":1,"total_tokens":9}}
+
+                data: [DONE]
+
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "402": { $ref: "#/components/responses/PaymentRequired" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/ModelNotFound" }
+        "409": { $ref: "#/components/responses/IdempotencyConflict" }
+        "413": { $ref: "#/components/responses/BodyTooLarge" }
+        "422": { $ref: "#/components/responses/IdempotencyMismatch" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        4XX: { $ref: "#/components/responses/UpstreamRejected" }
+        "502": { $ref: "#/components/responses/UpstreamFailed" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        "504":
+          description: |
+            Streaming only, `stream_max_duration`: no provider sent a first byte before the maximum stream duration.
+          headers:
+            X-Request-Id: { $ref: "#/components/headers/X-Request-Id" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /v1/embeddings:
+    post:
+      tags: [Inference]
+      operationId: createEmbedding
+      summary: Create embeddings
+      description: |
+        Every successful answer is cached, so the same request again is answered with `X-Cache: HIT`. Not available for
+        an alias that is routed to an Anthropic provider (502).
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/Traceparent"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EmbeddingRequest"
+            example:
+              model: embed-default
+              input: [first text, second text]
+      responses:
+        "200":
+          description: One vector per input.
+          headers:
+            X-Request-Id: { $ref: "#/components/headers/X-Request-Id" }
+            X-Trace-Id: { $ref: "#/components/headers/X-Trace-Id" }
+            X-Gateway-Provider: { $ref: "#/components/headers/X-Gateway-Provider" }
+            X-Cache: { $ref: "#/components/headers/X-Cache" }
+            Idempotent-Replayed: { $ref: "#/components/headers/Idempotent-Replayed" }
+            X-RateLimit-Remaining-Requests: { $ref: "#/components/headers/X-RateLimit-Remaining-Requests" }
+            X-RateLimit-Remaining-Tokens: { $ref: "#/components/headers/X-RateLimit-Remaining-Tokens" }
+            X-Balance-Remaining-Micros: { $ref: "#/components/headers/X-Balance-Remaining-Micros" }
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EmbeddingList"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "402": { $ref: "#/components/responses/PaymentRequired" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/ModelNotFound" }
+        "409": { $ref: "#/components/responses/IdempotencyConflict" }
+        "413": { $ref: "#/components/responses/BodyTooLarge" }
+        "422": { $ref: "#/components/responses/IdempotencyMismatch" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        4XX: { $ref: "#/components/responses/UpstreamRejected" }
+        "502": { $ref: "#/components/responses/UpstreamFailed" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /v1/rerank:
+    post:
+      tags: [Inference]
+      operationId: createRerank
+      summary: Rank documents by relevance to a query
+      description: |
+        Follows the Jina and Cohere rerank format; OpenAI has no such endpoint. Never cached. Not available for an alias
+        that is routed to an Anthropic provider (502).
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/Traceparent"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RerankRequest"
+            example:
+              model: rerank-default
+              query: gateway
+              documents: [a proxy for APIs, a garden gate]
+              top_n: 1
+      responses:
+        "200":
+          description: The documents' indexes and scores, best first.
+          headers:
+            X-Request-Id: { $ref: "#/components/headers/X-Request-Id" }
+            X-Trace-Id: { $ref: "#/components/headers/X-Trace-Id" }
+            X-Gateway-Provider: { $ref: "#/components/headers/X-Gateway-Provider" }
+            Idempotent-Replayed: { $ref: "#/components/headers/Idempotent-Replayed" }
+            X-RateLimit-Remaining-Requests: { $ref: "#/components/headers/X-RateLimit-Remaining-Requests" }
+            X-RateLimit-Remaining-Tokens: { $ref: "#/components/headers/X-RateLimit-Remaining-Tokens" }
+            X-Balance-Remaining-Micros: { $ref: "#/components/headers/X-Balance-Remaining-Micros" }
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RerankResult"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "402": { $ref: "#/components/responses/PaymentRequired" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/ModelNotFound" }
+        "409": { $ref: "#/components/responses/IdempotencyConflict" }
+        "413": { $ref: "#/components/responses/BodyTooLarge" }
+        "422": { $ref: "#/components/responses/IdempotencyMismatch" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        4XX: { $ref: "#/components/responses/UpstreamRejected" }
+        "502": { $ref: "#/components/responses/UpstreamFailed" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /v1/models:
+    get:
+      tags: [Models]
+      operationId: listModels
+      summary: List the model aliases this key may use
+      description: Not rate limited, and answered without `X-Request-Id`.
+      responses:
+        "200":
+          description: The aliases, sorted by name.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelList"
+        "401":
+          description: |
+            `invalid_api_key`: the key is missing, unknown or disabled. (The other endpoints answer 403 for a disabled
+            key.)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /healthz:
+    get:
+      tags: [Health]
+      operationId: getLiveness
+      summary: Liveness
+      description: Answers 200 whenever the process can serve HTTP. Does not check Redis, MySQL or providers.
+      security: []
+      responses:
+        "200":
+          description: The process is up.
+          content:
+            text/plain:
+              schema: { type: string, const: ok }
+
+  /readyz:
+    get:
+      tags: [Health]
+      operationId: getReadiness
+      summary: Readiness
+      description: |
+        Answers 200 until graceful shutdown starts, then 503. Does not check Redis or MySQL, because the gateway keeps
+        serving in a degraded mode when Redis is down.
+      security: []
+      responses:
+        "200":
+          description: Ready for traffic.
+          content:
+            text/plain:
+              schema: { type: string, const: ok }
+        "503":
+          description: Shutting down; send new requests elsewhere.
+          content:
+            text/plain:
+              schema: { type: string }
+              example: shutting down
+
+components:
+  securitySchemes:
+    apiKey:
+      type: http
+      scheme: bearer
+      description: A gateway API key (`sk-gw-...`).
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: |
+        Makes a retry safe. The first successful answer is kept for 24 hours and replayed, with
+        `Idempotent-Replayed: true` and without a second charge, to a request of the same API key with the same
+        `Idempotency-Key` and a byte-for-byte identical body. Failed requests are not kept, so they can be retried with
+        the same key. A streamed answer over 1 MiB is not kept either; a retry of it gets 409 `idempotency_key_reused` if
+        it was charged.
+      schema: { type: string }
+      example: order-1234-summary
+    Traceparent:
+      name: traceparent
+      in: header
+      required: false
+      description: W3C trace context. When tracing is on, the gateway's spans join this trace.
+      schema: { type: string }
+      example: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
+
+  headers:
+    X-Request-Id:
+      description: |
+        Id generated by the gateway for this request, also in its logs, usage records and the console. Sent with errors
+        too. An `X-Request-Id` sent by the client is ignored.
+      schema: { type: string, pattern: "^req_[0-9a-f]{24}$" }
+    X-Trace-Id:
+      description: OpenTelemetry trace id, with errors too. Only sent when tracing is on.
+      schema: { type: string }
+    X-Gateway-Provider:
+      description: Name of the provider that answered. Not sent for a cached or replayed answer.
+      schema: { type: string }
+    X-Cache:
+      description: |
+        Only sent when the answer came from the cache, which costs nothing. `HIT`: an identical earlier request.
+        `SEMANTIC-HIT`: a chat request with a similar enough last user message (off by default).
+      schema: { type: string, enum: [HIT, SEMANTIC-HIT] }
+    X-Cache-Similarity:
+      description: Cosine similarity of the matched question, sent with `SEMANTIC-HIT`.
+      schema: { type: string }
+      example: "0.9731"
+    Idempotent-Replayed:
+      description: Sent when a stored answer was replayed for a repeated `Idempotency-Key`.
+      schema: { type: string, const: "true" }
+    X-RateLimit-Remaining-Requests:
+      description: Requests left in the key's per-minute bucket. Only sent when the key has such a limit.
+      schema: { type: integer }
+    X-RateLimit-Remaining-Tokens:
+      description: |
+        Tokens left in the key's per-minute bucket, after reserving the estimated input plus the maximum output of this
+        request. The unused part is given back when the request ends. Only sent when the key has such a limit.
+      schema: { type: integer }
+    X-Balance-Remaining-Micros:
+      description: |
+        The organization's balance after reserving the highest possible cost of this request, in micro-units (1 unit =
+        1,000,000). Not sent for cached, replayed or free requests.
+      schema: { type: integer, format: int64 }
+    Retry-After:
+      description: Seconds to wait. Sent with `rate_limit_*` errors, not with `budget_*` errors.
+      schema: { type: integer }
+
+  responses:
+    BadRequest:
+      description: |
+        - `invalid_json`: the body is not a JSON object.
+        - `missing_model`: `model` is missing or not a string.
+        - `max_tokens_too_large`: chat only, `max_tokens` or `max_completion_tokens` is over 32768.
+        - `invalid_max_tokens`: chat only, `max_tokens` or `max_completion_tokens` is negative or not a whole number.
+        - `invalid_n`: chat only, `n` is not a whole number from 1 to 128.
+      headers:
+        X-Request-Id: { $ref: "#/components/headers/X-Request-Id" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example:
+            error: { message: max_tokens must not exceed 32768, type: invalid_request_error, code: max_tokens_too_large }
+    Unauthorized:
+      description: "`invalid_api_key`: the key is missing or unknown."
+      headers:
+        X-Request-Id: { $ref: "#/components/headers/X-Request-Id" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example:
+            error: { message: invalid API key, type: authentication_error, code: invalid_api_key }
+    PaymentRequired:
+      description: "`insufficient_balance`: the balance does not cover the highest possible cost of this request."
+      headers:
+        X-Request-Id: { $ref: "#/components/headers/X-Request-Id" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example:
+            error: { message: insufficient balance, type: billing_error, code: insufficient_balance }
+    Forbidden:
+      description: |
+        - `model_not_allowed`: the key's allowlist does not contain this model.
+        - `invalid_api_key`: the key is disabled.
+      headers:
+        X-Request-Id: { $ref: "#/components/headers/X-Request-Id" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example:
+            error: { message: this API key may not use model chat-default, type: permission_error, code: model_not_allowed }
+    ModelNotFound:
+      description: "`model_not_found`: no such alias, or it has no enabled route."
+      headers:
+        X-Request-Id: { $ref: "#/components/headers/X-Request-Id" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example:
+            error: { message: unknown model gpt-x, type: invalid_request_error, code: model_not_found }
+    IdempotencyConflict:
+      description: |
+        - `idempotency_in_progress`: the first request with this `Idempotency-Key` is still running; retry later.
+        - `idempotency_key_reused`: a request with this key was already charged or is still running, and its answer is not
+          stored; use a new key.
+      headers:
+        X-Request-Id: { $ref: "#/components/headers/X-Request-Id" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example:
+            error:
+              message: a request with the same Idempotency-Key is still being processed
+              type: invalid_request_error
+              code: idempotency_in_progress
+    BodyTooLarge:
+      description: "`body_too_large`: the body is over 4 MiB or could not be read."
+      headers:
+        X-Request-Id: { $ref: "#/components/headers/X-Request-Id" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example:
+            error: { message: request body too large or unreadable, type: invalid_request_error, code: body_too_large }
+    IdempotencyMismatch:
+      description: "`idempotency_mismatch`: this `Idempotency-Key` was already used with a different body."
+      headers:
+        X-Request-Id: { $ref: "#/components/headers/X-Request-Id" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example:
+            error:
+              message: Idempotency-Key was already used with a different request body
+              type: invalid_request_error
+              code: idempotency_mismatch
+    TooManyRequests:
+      description: |
+        - `rate_limit_rpm`, `rate_limit_tpm`: the key's requests or tokens per minute are used up.
+        - `rate_limit_concurrency`: too many requests of this key are running.
+        - `budget_daily_exceeded`, `budget_monthly_exceeded` (type `budget_error`, no `Retry-After`): the key's spending
+          limit is used up.
+      headers:
+        X-Request-Id: { $ref: "#/components/headers/X-Request-Id" }
+        Retry-After: { $ref: "#/components/headers/Retry-After" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example:
+            error: { message: "exceeded the rpm limit, please retry later", type: rate_limit_error, code: rate_limit_rpm }
+    UpstreamRejected:
+      description: |
+        The provider rejected the request with a 4xx other than 429. Its status is passed on, also when it is one of the
+        statuses listed above, with its body (converted to the OpenAI error shape for Anthropic providers).
+      headers:
+        X-Request-Id: { $ref: "#/components/headers/X-Request-Id" }
+      content:
+        application/json:
+          schema:
+            type: object
+            description: The provider's error body.
+    UpstreamFailed:
+      description: "`upstream_failed`: every attempt failed (connection error, timeout, 5xx or 429 from the provider)."
+      headers:
+        X-Request-Id: { $ref: "#/components/headers/X-Request-Id" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example:
+            error: { message: "upstream call failed: upstream returned 503", type: upstream_error, code: upstream_failed }
+    Unavailable:
+      description: |
+        - `no_available_provider`: the circuit breakers of all providers of this model are open.
+        - `billing_unavailable` (type `billing_error`): the balance could not be reserved.
+      headers:
+        X-Request-Id: { $ref: "#/components/headers/X-Request-Id" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example:
+            error:
+              message: all upstream providers are currently unavailable (circuit open)
+              type: upstream_error
+              code: no_available_provider
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [message]
+          properties:
+            message: { type: string }
+            type:
+              type: [string, "null"]
+              description: |
+                `authentication_error`, `permission_error`, `invalid_request_error`, `rate_limit_error`, `budget_error`,
+                `billing_error`, `upstream_error` or `timeout_error`.
+            code:
+              type: [string, "null"]
+              description: |
+                Machine-readable reason; the values are listed with each status, and new ones may be added. Always set by
+                the gateway, but it can be missing or null in an error passed on from a provider.
+    StreamError:
+      type: object
+      description: Payload of the event that ends a failed stream. It has no `code`.
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [message, type]
+          properties:
+            message: { type: string }
+            type: { type: string, enum: [upstream_error, timeout_error] }
+
+    ChatCompletionRequest:
+      type: object
+      required: [model, messages]
+      additionalProperties: true
+      properties:
+        model: { type: string, description: Model alias. }
+        messages:
+          type: array
+          description: Checked by the provider, not by the gateway.
+          items: { $ref: "#/components/schemas/ChatMessage" }
+        stream: { type: boolean, default: false }
+        max_tokens:
+          type: integer
+          minimum: 0
+          maximum: 32768
+          description: |
+            Most output tokens of one completion. Rate limit and balance are reserved for this many; without it, or with
+            0, for 1024 (the answer may then still be longer, except from an Anthropic provider, which gets 1024 as its
+            limit).
+        max_completion_tokens:
+          type: integer
+          minimum: 0
+          maximum: 32768
+          description: Used instead of `max_tokens` when it is over 0.
+        n:
+          type: integer
+          minimum: 1
+          maximum: 128
+          default: 1
+          description: |
+            Number of completions. Rate limit and balance are reserved for all of them. Anthropic providers return one
+            whatever `n` says.
+        temperature:
+          type: number
+          description: Exactly 0 makes a non-streaming request cacheable. Capped at 1 for Anthropic providers.
+        stream_options:
+          type: object
+          description: Replaced by the gateway with `{"include_usage":true}` on a stream.
+        tools:
+          type: array
+          items: { type: object }
+          description: OpenAI tool definitions.
+    ChatMessage:
+      type: object
+      required: [role]
+      additionalProperties: true
+      properties:
+        role: { type: string, examples: [system, user, assistant, tool] }
+        content:
+          description: Text, or an array of content parts.
+          oneOf:
+            - { type: string }
+            - { type: array, items: { type: object } }
+            - { type: "null" }
+        tool_calls: { type: array, items: { type: object } }
+        tool_call_id: { type: string }
+    ChatCompletion:
+      type: object
+      required: [id, object, created, model, choices, usage]
+      properties:
+        id: { type: string }
+        object: { type: string, const: chat.completion }
+        created: { type: integer, description: Unix time in seconds. }
+        model: { type: string, description: "The provider's model name, not the alias." }
+        choices:
+          type: array
+          items:
+            type: object
+            required: [index, message, finish_reason]
+            properties:
+              index: { type: integer }
+              message: { $ref: "#/components/schemas/ChatMessage" }
+              finish_reason: { type: [string, "null"], examples: [stop, length, tool_calls] }
+        usage: { $ref: "#/components/schemas/Usage" }
+    ChatCompletionChunk:
+      type: object
+      required: [id, object, created, model, choices]
+      properties:
+        id: { type: string }
+        object: { type: string, const: chat.completion.chunk }
+        created: { type: integer }
+        model: { type: string }
+        choices:
+          type: array
+          items:
+            type: object
+            required: [index, delta]
+            properties:
+              index: { type: integer }
+              delta:
+                type: object
+                properties:
+                  role: { type: string }
+                  content: { type: [string, "null"] }
+                  tool_calls: { type: array, items: { type: object } }
+              finish_reason: { type: [string, "null"] }
+        usage:
+          oneOf:
+            - $ref: "#/components/schemas/Usage"
+            - type: "null"
+    Usage:
+      type: object
+      required: [prompt_tokens, total_tokens]
+      properties:
+        prompt_tokens: { type: integer }
+        completion_tokens: { type: integer }
+        total_tokens: { type: integer }
+
+    EmbeddingRequest:
+      type: object
+      required: [model, input]
+      additionalProperties: true
+      properties:
+        model: { type: string, description: Model alias. }
+        input:
+          description: Checked by the provider, not by the gateway.
+          oneOf:
+            - { type: string }
+            - { type: array, items: { type: string } }
+    EmbeddingList:
+      type: object
+      required: [object, model, data, usage]
+      properties:
+        object: { type: string, const: list }
+        model: { type: string }
+        data:
+          type: array
+          items:
+            type: object
+            required: [object, index, embedding]
+            properties:
+              object: { type: string, const: embedding }
+              index: { type: integer }
+              embedding: { type: array, items: { type: number } }
+        usage: { $ref: "#/components/schemas/Usage" }
+
+    RerankRequest:
+      type: object
+      required: [model, query, documents]
+      additionalProperties: true
+      properties:
+        model: { type: string, description: Model alias. }
+        query: { type: string }
+        documents: { type: array, items: { type: string } }
+        top_n: { type: integer, description: Return only the best N documents. }
+    RerankResult:
+      type: object
+      required: [model, results]
+      properties:
+        model: { type: string }
+        results:
+          type: array
+          items:
+            type: object
+            required: [index, relevance_score]
+            properties:
+              index: { type: integer, description: Position in `documents`. }
+              relevance_score: { type: number }
+        usage:
+          type: object
+          properties:
+            total_tokens: { type: integer }
+
+    ModelList:
+      type: object
+      required: [object, data]
+      properties:
+        object: { type: string, const: list }
+        data:
+          type: array
+          items:
+            type: object
+            required: [id, object, owned_by]
+            properties:
+              id: { type: string, description: "The alias to send as `model`." }
+              object: { type: string, const: model }
+              owned_by: { type: string, const: gateway }

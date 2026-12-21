@@ -1,0 +1,8 @@
+# Rules for linting openapi.yaml (make openapi, and the openapi job in CI).
+extends: [recommended]
+rules:
+  no-invalid-media-type-examples: error
+  no-invalid-schema-examples: error
+  no-server-example.com: off # the only server is the local Compose stack
+  operation-4xx-response: off # the health probes have none
+  no-unused-components: off # the payloads of stream events can only be named in a description
