@@ -171,7 +171,7 @@ The *reconciler* gives back money that a crashed request left on hold.
 
 - **Problem:** `gw_breaker_state` was only written when a request used the provider. Without traffic, health checks could switch a provider off and the metric still said "closed".
 - **Fix:** read the state at every scrape. An open breaker whose 30 seconds are over is shown as half-open, because the next request is the test.
-- **Cost:** a disabled provider disappears from the metric. The console can show half-open a moment before its log does, because the log waits for that request.
+- **Cost:** a disabled provider disappears from the metric. The console can show half-open before its log does, because the log waits for the next request.
 
 ## Weighted random permutation for routing
 
