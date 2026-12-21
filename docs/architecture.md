@@ -46,7 +46,7 @@ Every step that must be undone (limiter tokens, concurrency slot, balance reserv
 
 ## Core mechanisms
 
-**Rate limiting.** Two token buckets per API key (requests per minute, tokens per minute) live in Redis and are updated by one Lua script, so a check is atomic across instances and a rejected request consumes nothing from either bucket. The token bucket is reserved up front (estimated input plus `max_tokens`) and the unused part is refunded when the real usage is known. If Redis is unreachable the gateway falls back to a per-instance local limiter and keeps serving (fail-open); the degraded count is exposed as a metric.
+**Rate limiting.** Two token buckets per API key (requests per minute, tokens per minute) live in Redis and are updated by one Lua script, so a check is atomic across instances and a rejected request consumes nothing from either bucket. The token bucket is reserved up front (estimated input plus `max_tokens`) and the unused part is refunded when the real usage is known. A negative or non-integer `max_tokens` or `max_completion_tokens` gets `400`, and the limiter treats a negative cost as 0, so nothing can add tokens to a bucket except time and the refund of a reservation. If Redis is unreachable the gateway falls back to a per-instance local limiter and keeps serving (fail-open); the degraded count is exposed as a metric.
 
 **Concurrency limit.** Streams can last minutes, so requests per minute cannot bound how many are in flight. Each key has a Redis sorted set of active request ids scored by expiry time. A Lua script drops expired entries and admits a request only if the set is below the limit. A crashed instance's slots expire by themselves, after the stale-after time (below), which is longer than any request can run.
 

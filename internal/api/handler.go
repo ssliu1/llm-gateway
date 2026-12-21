@@ -387,19 +387,8 @@ func (c *call) parseRequest() bool {
 	}
 	c.isStream = c.ep.stream && body.Bool("stream")
 	st.stream = c.isStream
-	if c.ep.kind == "chat" {
-		c.maxTokens = body.Int("max_tokens")
-		if v := body.Int("max_completion_tokens"); v > 0 {
-			c.maxTokens = v
-		}
-		if c.maxTokens > h.Opt.MaxTokensLimit {
-			c.reject(http.StatusBadRequest, "invalid_request_error", "max_tokens_too_large",
-				fmt.Sprintf("max_tokens must not exceed %d", h.Opt.MaxTokensLimit))
-			return false
-		}
-		if c.maxTokens == 0 {
-			c.maxTokens = h.Opt.DefaultMaxTokens
-		}
+	if c.ep.kind == "chat" && !c.parseOutputLimit() {
+		return false
 	}
 	if !key.ModelAllowed(st.alias) {
 		c.reject(http.StatusForbidden, "permission_error", "model_not_allowed", "this API key may not use model "+st.alias)
@@ -412,6 +401,31 @@ func (c *call) parseRequest() bool {
 		return false
 	}
 	st.estInput = len(c.raw) / 4
+	return true
+}
+
+// parseOutputLimit works out how many output tokens to reserve for. max_completion_tokens wins over max_tokens.
+// A negative value must be refused here: it would make the reservations negative, and a negative token reservation
+// adds tokens to the key's bucket instead of taking them.
+func (c *call) parseOutputLimit() bool {
+	for _, field := range []string{"max_tokens", "max_completion_tokens"} {
+		v, _, err := c.body.OptionalInt(field)
+		if err != nil || v < 0 {
+			c.reject(http.StatusBadRequest, "invalid_request_error", "invalid_max_tokens", field+" must be a non-negative integer")
+			return false
+		}
+		if v > 0 {
+			c.maxTokens = v
+		}
+	}
+	if c.maxTokens > c.h.Opt.MaxTokensLimit {
+		c.reject(http.StatusBadRequest, "invalid_request_error", "max_tokens_too_large",
+			fmt.Sprintf("max_tokens must not exceed %d", c.h.Opt.MaxTokensLimit))
+		return false
+	}
+	if c.maxTokens == 0 {
+		c.maxTokens = c.h.Opt.DefaultMaxTokens
+	}
 	return true
 }
 
