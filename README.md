@@ -101,7 +101,7 @@ The four that taught me the most. Click a title for the full story.
 | **Cache** | Repeated requests with `temperature: 0` are free. Similar ones too, if you turn it on. |
 | **Operations** | Metrics, traces, logs, audit log and a Helm chart that scales by itself. |
 
-**Built with** Go, MySQL, Redis, React, Prometheus, OpenTelemetry, Docker and Kubernetes.
+**Built with** Go, MySQL, Redis, React, Prometheus, Grafana, OpenTelemetry, Docker and Kubernetes.
 
 ## Console
 
@@ -130,6 +130,7 @@ curl localhost:8080/v1/chat/completions \
 ```
 
 - **Console:** <http://localhost:3000> (login `admin` / `admin123`)
+- **Dashboard:** <http://localhost:3001> (Grafana)
 - **Traces:** <http://localhost:16686>
 - **From your app:** set `OPENAI_BASE_URL=http://localhost:8080/v1` and use the key above.
 - **Stop:** `make down` (this also deletes the data)
@@ -224,6 +225,7 @@ Details are in the [changelog](docs/CHANGELOG.md).
 
 - [Architecture](docs/architecture.md): how a request travels through the gateway
 - [Decisions](docs/decisions.md): what went wrong and why I built it this way
+- [API description](docs/openapi.yaml): every endpoint, in OpenAPI format
 - [Configuration](docs/configuration.md): every setting
 - [Load tests](loadtest/results.md): every number and how to repeat it
 - [Changelog](docs/CHANGELOG.md): what each version added
