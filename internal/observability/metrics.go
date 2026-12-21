@@ -18,7 +18,6 @@ type Metrics struct {
 	Tokens         *prometheus.CounterVec   // model, type(prompt|completion)
 	RateLimited    *prometheus.CounterVec   // reason(rpm|tpm|concurrency)
 	Failover       *prometheus.CounterVec   // from_provider
-	BreakerState   *prometheus.GaugeVec     // provider: 0 closed 1 open 2 half_open
 	UsageDropped   prometheus.Counter
 	UsageEstimated *prometheus.CounterVec // provider, status; requests charged by estimate
 	IdemReplays    prometheus.Counter
@@ -58,8 +57,6 @@ func NewMetrics() *Metrics {
 			Name: "gw_ratelimit_rejected_total", Help: "Requests rejected by rate limiting"}, []string{"reason"}),
 		Failover: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "gw_failover_total", Help: "Failover / retry attempts"}, []string{"from_provider"}),
-		BreakerState: prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "gw_breaker_state", Help: "Circuit breaker state: 0 closed, 1 open, 2 half_open"}, []string{"provider"}),
 		UsageDropped: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "gw_usage_events_dropped_total", Help: "Usage events dropped because the queue was full"}),
 		UsageEstimated: prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -91,9 +88,33 @@ func NewMetrics() *Metrics {
 	// Go runtime metrics (goroutines, memory, GC) are needed for the concurrent-stream load test.
 	m.Reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	m.Reg.MustRegister(m.Requests, m.Duration, m.TTFT, m.Tokens, m.RateLimited, m.Failover,
-		m.BreakerState, m.UsageDropped, m.IdemReplays, m.CacheHits, m.ProviderUp, m.ProbeLatency, m.ConfigVersion, m.Cost, m.LimiterDegrade,
+		m.UsageDropped, m.IdemReplays, m.CacheHits, m.ProviderUp, m.ProbeLatency, m.ConfigVersion, m.Cost, m.LimiterDegrade,
 		m.APIRequests, m.UsageEstimated, m.BalanceFallback, m.SemanticLookups, m.SemanticLookup)
 	return m
+}
+
+// breakerCollector exports gw_breaker_state. The values are read at scrape time, so they cannot be out of date.
+type breakerCollector struct {
+	desc   *prometheus.Desc
+	states func() map[string]float64
+}
+
+// Describe implements prometheus.Collector.
+func (c breakerCollector) Describe(ch chan<- *prometheus.Desc) { ch <- c.desc }
+
+// Collect implements prometheus.Collector.
+func (c breakerCollector) Collect(ch chan<- prometheus.Metric) {
+	for provider, state := range c.states() {
+		ch <- prometheus.MustNewConstMetric(c.desc, prometheus.GaugeValue, state, provider)
+	}
+}
+
+// ExportBreakerStates adds gw_breaker_state. states returns the state of each provider: 0 closed, 1 open, 2 half-open.
+func (m *Metrics) ExportBreakerStates(states func() map[string]float64) {
+	m.Reg.MustRegister(breakerCollector{
+		desc:   prometheus.NewDesc("gw_breaker_state", "Circuit breaker state: 0 closed, 1 open, 2 half_open", []string{"provider"}, nil),
+		states: states,
+	})
 }
 
 // Handler exposes /metrics.

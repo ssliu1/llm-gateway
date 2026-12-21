@@ -997,7 +997,7 @@
       "id": 13,
       "type": "state-timeline",
       "title": "Breaker state",
-      "description": "Circuit breaker of each provider, per gateway instance (breakers are not shared). The gauge is written when a request uses the provider, so it can lag behind a change caused by health probes or by time passing.",
+      "description": "Circuit breaker of each provider, per gateway instance (breakers are not shared). Read at every scrape, so changes caused by health probes or by time show up without traffic. Half open means that the next request is the trial.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

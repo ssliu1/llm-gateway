@@ -160,6 +160,19 @@ The *reconciler* gives back money that a crashed request left on hold.
 - **Fix:** check whether the client really left. If not, it counts as a failure. A test request older than 3 minutes is dropped, so the breaker can't get stuck.
 - **Cost:** a provider that needs more than 120 seconds for an answer that isn't streamed now counts as failing.
 
+## A request that was never sent doesn't count against the provider
+
+- **Problem:** Anthropic has no embeddings or rerank. The gateway noticed that before sending, but counted it as a failure of the provider. Each request was tried three times, so four of them switched the provider off for everybody. A broken `messages` field did the same.
+- **Fix:** this is now its own kind of error. The gateway skips that provider without a wait and tries the next route. If no route can take the request, the client gets `400`.
+- **Cost:** the gateway only finds out when it is that provider's turn. If its breaker is already open, the client gets `503` first, and the `400` later.
+- **Why not something else:** a list of what each provider can do would answer sooner, but it needs database, API and console changes.
+
+## The breaker metric is read when Prometheus asks
+
+- **Problem:** `gw_breaker_state` was only written when a request used the provider. Without traffic, health checks could switch a provider off and the metric still said "closed".
+- **Fix:** read the state at every scrape. An open breaker whose 30 seconds are over is shown as half-open, because the next request is the test.
+- **Cost:** a disabled provider disappears from the metric. The console can show half-open before its log does, because the log waits for the next request.
+
 ## Weighted random permutation for routing
 
 - **Problem:** picking one provider by weight doesn't say where a retry should go.

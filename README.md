@@ -11,24 +11,13 @@ Your app calls one endpoint. The gateway picks a provider, enforces limits, trac
 [![Go version](https://img.shields.io/github/go-mod/go-version/ssliu1/llm-gateway)](go.mod)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[Architecture](#architecture) · [Hard problems](#hard-problems) · [Console](#console) · [Quick start](#quick-start) · [Benchmarks](#benchmarks) · [Docs](#documentation)
+[Architecture](#architecture) · [Hard problems](#hard-problems) · [Console](#console) · [Quick start](#quick-start) · [Docs](#documentation)
 
 <img src="docs/screenshots/chaos-failover.gif" alt="A 503 outage on provider mock-a: its circuit breaker opens, traffic moves to mock-b, and returns after the reset" width="860">
 
-<sub>I break provider <code>mock-a</code> on purpose. Traffic moves to <code>mock-b</code>, then comes back. (Test traffic, from <code>make demo</code>.)</sub>
+<sub>Demo mode: one provider is broken on purpose. Traffic moves to the backup, then comes back.</sub>
 
 </div>
-
-<table>
-<tr>
-<td align="center" width="25%"><h3>+1.3 to 1.5 ms</h3>added to a typical<br>request (median)</td>
-<td align="center" width="25%"><h3>18,001 / 18,001</h3>requests worked while<br>a provider was down</td>
-<td align="center" width="25%"><h3>613 → 2,952 req/s</h3>for one customer, before<br>and after one redesign</td>
-<td align="center" width="25%"><h3>0 of 2,702</h3>streams cut while<br>updating the servers</td>
-</tr>
-</table>
-
-<div align="center"><sub>All measured on one laptop with a fake provider, so don't compare them with other gateways. <a href="loadtest/results.md">How I tested</a></sub></div>
 
 ## Architecture
 
@@ -50,15 +39,15 @@ The four that taught me the most. Click a title for the full story.
 
 #### [1. One database row slowed everything down](docs/decisions.md#reserve-in-a-redis-copy-of-the-balance-fenced-by-an-epoch)
 
-- **Problem:** every request updated the same balance row, so one customer got stuck at about 700 requests/s.
+- **Problem:** every request updated the same balance row, so a busy customer's requests had to wait in line.
 - **Fix:** take the money from a copy in Redis first, then write it down in MySQL.
-- **Result:** 613 → 2,952 requests/s in the same test, and the balance still can't be overspent.
+- **Result:** requests no longer wait for that row, and the balance still can't be overspent.
 
 #### [2. A provider that hangs looks healthy](docs/decisions.md#active-health-probes-can-open-the-breaker)
 
 - **Problem:** a provider took requests but never answered. Clients gave up first, so the gateway saw no error and kept sending.
 - **Fix:** check every provider in the background. Three failed checks in a row, and traffic moves away.
-- **Result:** failed requests in the same test dropped from 3,286 to 931, and to 318 with more frequent checks.
+- **Result:** traffic moves to the backup even when the provider never returns an error.
 
 #### [3. When is it safe to retry a stream?](docs/decisions.md#first-byte-defines-the-point-of-no-return)
 
@@ -83,9 +72,9 @@ The four that taught me the most. Click a title for the full story.
 
 #### [6. New servers got no traffic](docs/decisions.md#keep-alive-connections-get-a-maximum-age)
 
-- **Problem:** Kubernetes added servers, but clients kept their old connections. The new ones sat idle for about 3.5 minutes.
+- **Problem:** Kubernetes added servers, but clients kept their old connections. The new ones sat idle.
 - **Fix:** ask clients to reconnect every 30 seconds.
-- **Result:** new servers were sharing the load [after about a minute](loadtest/results.md#12-hpa-scale-out-under-load).
+- **Result:** new servers start sharing the load soon after they are added.
 
 </details>
 
@@ -174,27 +163,6 @@ The console is at <http://localhost:13000>. It starts with 3 gateways and grows 
 
 </details>
 
-## Benchmarks
-
-Everything ran on one laptop (Apple M4) with a fake provider. The Kubernetes tests used a one-node local cluster.
-
-| What I tried | What happened |
-| --- | --- |
-| **How fast is it?** | |
-| 500 requests/s | adds 1.3 to 1.5 ms (median) |
-| One customer sending 3,000 requests/s | handles 2,952, up from 613 |
-| Same question again (cache) | 0.65 ms instead of 204 ms (the fake provider takes 200 ms) |
-| **Does it count correctly?** | |
-| Limit of 300 per minute, 1,000 requests at once, 3 servers | lets 301 to 302 through |
-| Money for 25 requests, 200 arrive together | exactly 25 succeed |
-| **What if something breaks?** | |
-| Main provider returns errors | 18,001 of 18,001 requests still work |
-| Redis stops | 17,846 of 17,846 still work, but median time goes from 1.8 to 85–94 ms |
-| Servers updated with about 80 open streams | 0 cut, compared with 80 and 84 without a graceful shutdown |
-| One server killed by force | 42 of 6,602 requests fail, and the money still adds up |
-
-Commands, raw numbers and limits: [loadtest/results.md](loadtest/results.md)
-
 ## What's missing
 
 v0.8 was the last version with big new features. Known gaps:
@@ -227,7 +195,7 @@ Details are in the [changelog](docs/CHANGELOG.md).
 - [Decisions](docs/decisions.md): what went wrong and why I built it this way
 - [API description](docs/openapi.yaml): every endpoint, in OpenAPI format
 - [Configuration](docs/configuration.md): every setting
-- [Load tests](loadtest/results.md): every number and how to repeat it
+- [Load tests](loadtest/results.md): local tests with a fake provider, and how to repeat them
 - [Changelog](docs/CHANGELOG.md): what each version added
 
 ## Development
