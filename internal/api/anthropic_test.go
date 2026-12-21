@@ -67,7 +67,8 @@ func TestAnthropicDefaultMaxTokensFilledIn(t *testing.T) {
 }
 
 // Requests that cannot be put into the Anthropic format are the caller's mistake. They used to count as failures of
-// the provider: ten of them opened its breaker, and every other caller of the model got an error for 30 seconds.
+// the provider: each was tried three times, so four of them opened its breaker, and every other caller of the model got
+// an error for 30 seconds.
 func TestUnsendableRequestsDoNotBlockTheProvider(t *testing.T) {
 	const balance = 1_000_000
 	e, do := newEnv(t, setup{billing: true, balance: balance})

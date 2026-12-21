@@ -26,11 +26,17 @@
 - A client that stops reading is cut off and charged (#35).
 - If a provider goes silent, the gateway switches to another one, or ends the stream if the answer has already started (#25).
 
+**Providers**
+
+- A request that Anthropic can't take (embeddings, rerank, broken `messages`) gets `400`. Before, four of them switched the provider off for everybody.
+- `gw_breaker_state` is always up to date, also without traffic.
+
 **Security**
 
 - Containers no longer run as root.
 - Too many wrong admin passwords get `429` (#30).
 - Redis no longer saves to disk. An old copy could have allowed overspending (#29).
+- A disabled key gets `403` on `/v1/models` too. Before, it was `401`.
 
 **New**
 
