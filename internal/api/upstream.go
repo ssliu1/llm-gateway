@@ -44,8 +44,14 @@ type upstreamFail struct {
 	} // upstream returned 4xx: pass it through to the client unchanged
 }
 
-func (h *Handler) setBreakerGauge(p *config.Provider, br *resilience.Breaker) {
-	h.Metrics.BreakerState.WithLabelValues(p.Name).Set(float64(br.State()))
+// BreakerStates returns the breaker state of every enabled provider by name. It is read on every metrics scrape, because
+// a breaker also changes without a request: through health probes and by time.
+func (h *Handler) BreakerStates() map[string]float64 {
+	states := map[string]float64{}
+	for id, p := range h.Cfg.Load().Providers {
+		states[p.Name] = float64(h.Breakers.Get(id).State())
+	}
+	return states
 }
 
 // pick selects the first route whose breaker allows a request; routes that already failed for this request are skipped first and only retried when nothing else is left.
@@ -147,7 +153,6 @@ func (h *Handler) tryOnce(clientCtx, ctx context.Context, cancel context.CancelF
 			// because only ctx.Err() was checked, so it was never counted and a half-open trial slot leaked.
 			br.Record(false)
 		}
-		h.setBreakerGauge(prov, br)
 		return nil, &upstreamFail{msg: msg}, true
 	}
 
@@ -182,7 +187,6 @@ func (h *Handler) tryOnce(clientCtx, ctx context.Context, cancel context.CancelF
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		resp.Body.Close()
 		br.Record(true) // 4xx means the provider is alive; the request itself is at fault
-		h.setBreakerGauge(prov, br)
 		return nil, &upstreamFail{passthrough: &struct {
 			status int
 			body   []byte
@@ -224,6 +228,5 @@ func (h *Handler) tryOnce(clientCtx, ctx context.Context, cancel context.CancelF
 		ok.body = b
 	}
 	br.Record(true)
-	h.setBreakerGauge(prov, br)
 	return ok, nil, false
 }

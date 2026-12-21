@@ -82,6 +82,26 @@ func TestHalfOpenProbeFailureReopens(t *testing.T) {
 	}
 }
 
+// State must not say "open" when the next request would be let through: the metric and the console show it.
+func TestStateIsHalfOpenOnceTheOpenPeriodIsOver(t *testing.T) {
+	b, now := newTestBreaker()
+	for i := 0; i < 10; i++ {
+		b.Allow()
+		b.Record(false)
+	}
+	*now = now.Add(29 * time.Second)
+	if b.State() != Open {
+		t.Fatalf("within the open period: got %v, want open", b.State())
+	}
+	*now = now.Add(time.Second)
+	if b.State() != HalfOpen {
+		t.Fatalf("after the open period: got %v, want half_open", b.State())
+	}
+	if !b.Allow() || b.Allow() {
+		t.Fatal("looking at the state must not use up the trial slot, and there is only one")
+	}
+}
+
 func TestReleaseFreesProbe(t *testing.T) {
 	b, now := newTestBreaker()
 	for i := 0; i < 10; i++ {

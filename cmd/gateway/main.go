@@ -184,6 +184,7 @@ func run() error {
 		HTTP:     httpClient,
 		Opt:      opt,
 	}
+	metrics.ExportBreakerStates(h.BreakerStates)
 
 	// The admin API shares the process and port but has its own routes and its own (JWT) authentication.
 	root := http.NewServeMux()

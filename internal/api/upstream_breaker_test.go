@@ -31,10 +31,13 @@ func slowBodyServer(t *testing.T) *httptest.Server {
 	return srv
 }
 
+// testOpenFor is how long the breakers of these tests stay open. Long enough to look at an open one in between.
+const testOpenFor = 100 * time.Millisecond
+
 // breakerEnv is the smallest handler that can run callUpstream against one provider.
 func breakerEnv(t *testing.T, url string, nonStreamTimeout time.Duration) (*Handler, *config.Snapshot, []config.Route, *resilience.Breaker) {
 	t.Helper()
-	cfg := resilience.BreakerConfig{WindowSize: 2, MinCalls: 1, FailureRatio: 0.5, OpenFor: 20 * time.Millisecond}
+	cfg := resilience.BreakerConfig{WindowSize: 2, MinCalls: 1, FailureRatio: 0.5, OpenFor: testOpenFor}
 	reg := resilience.NewRegistry(cfg)
 	opt := DefaultOptions()
 	opt.MaxRetries, opt.NonStreamTimeout = 0, nonStreamTimeout
@@ -52,7 +55,7 @@ func tripToHalfOpen(t *testing.T, br *resilience.Breaker) {
 	if br.State() != resilience.Open {
 		t.Fatalf("setup: breaker should be open, is %v", br.State())
 	}
-	time.Sleep(30 * time.Millisecond)
+	time.Sleep(testOpenFor + 10*time.Millisecond)
 }
 
 var testBody = providers.ChatBody{"messages": []byte(`[{"role":"user","content":"hi"}]`)}
@@ -71,7 +74,7 @@ func TestHalfOpenTrialBodyTimeoutReopensBreaker(t *testing.T) {
 	if st := br.State(); st != resilience.Open {
 		t.Fatalf("a failed trial must reopen the breaker, state is %v", st)
 	}
-	time.Sleep(30 * time.Millisecond)
+	time.Sleep(testOpenFor + 10*time.Millisecond)
 	if !br.Allow() {
 		t.Fatal("after the open period a new trial must be allowed, the breaker is stuck")
 	}

@@ -175,6 +175,7 @@ func newEnv(t *testing.T, s setup) (*env, func(path, body string, hdr map[string
 			h.Semantic = cache.NewSemantic(rdb, time.Minute, s.semantic)
 		}
 	}
+	h.Metrics.ExportBreakerStates(h.BreakerStates)
 	e.h = h
 	e.rdb = rdb
 	if s.health {
