@@ -191,11 +191,19 @@ func newEnv(t *testing.T, s setup) (*env, func(path, body string, hdr map[string
 	e.gw = httptest.NewServer(h.Routes())
 	t.Cleanup(e.gw.Close)
 
-	usageCount = func(where string) int {
-		time.Sleep(100 * time.Millisecond) // wait for the async write
-		var n int
-		d.QueryRow("SELECT COUNT(*) FROM usage_events " + where).Scan(&n)
-		return n
+	usageCount = func(where string, want int) int {
+		t.Helper()
+		count := func() (n int) {
+			if err := d.QueryRow("SELECT COUNT(*) FROM usage_events " + where).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		for deadline := time.Now().Add(10 * time.Second); count() < want && time.Now().Before(deadline); {
+			time.Sleep(20 * time.Millisecond)
+		}
+		time.Sleep(200 * time.Millisecond) // a row too many would arrive late as well
+		return count()
 	}
 	do := func(path, body string, hdr map[string]string) *http.Response {
 		req, _ := http.NewRequest("POST", e.gw.URL+path, strings.NewReader(body))
@@ -213,7 +221,10 @@ func newEnv(t *testing.T, s setup) (*env, func(path, body string, hdr map[string
 	return e, do
 }
 
-var usageCount func(where string) int
+// usageCount returns the number of usage rows that match where. Rows are written in the background after the response
+// was sent, so it waits until there are want of them (up to 10 s), and then a little longer before the final count, so
+// that a test which expects no row, or no extra one, does not pass just because it looked too early.
+var usageCount func(where string, want int) int
 
 const chatBody = `{"model":"chat-default","messages":[{"role":"user","content":"hello"}],"max_tokens":5}`
 const streamBody = `{"model":"chat-default","stream":true,"messages":[{"role":"user","content":"hello"}],"max_tokens":5}`
@@ -235,7 +246,7 @@ func TestChatNonStreamAndUsageRecorded(t *testing.T) {
 	if resp.Header.Get("X-Request-Id") == "" || resp.Header.Get("X-Gateway-Provider") != "mock-0" {
 		t.Fatalf("unexpected response headers: %v", resp.Header)
 	}
-	if n := usageCount("WHERE status=200 AND completion_tokens=5 AND provider_id=1"); n != 1 {
+	if n := usageCount("WHERE status=200 AND completion_tokens=5 AND provider_id=1", 1); n != 1 {
 		t.Fatalf("expected 1 usage record, got %d", n)
 	}
 }
@@ -250,7 +261,7 @@ func TestChatStream(t *testing.T) {
 	if !strings.Contains(body, "data: [DONE]") || !strings.Contains(body, `"completion_tokens":5`) {
 		t.Fatalf("body=%s", body)
 	}
-	if n := usageCount("WHERE status=200 AND completion_tokens=5"); n != 1 {
+	if n := usageCount("WHERE status=200 AND completion_tokens=5", 1); n != 1 {
 		t.Fatalf("expected 1 streaming usage record, got %d", n)
 	}
 }
@@ -430,7 +441,7 @@ func TestClientDisconnectCancelsUpstream(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if n := usageCount("WHERE status=499"); n != 1 {
+	if n := usageCount("WHERE status=499", 1); n != 1 {
 		t.Fatalf("expected exactly one status=499 record after disconnect, got %d", n)
 	}
 }

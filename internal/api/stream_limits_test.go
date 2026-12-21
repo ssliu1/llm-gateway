@@ -114,15 +114,7 @@ func TestStreamIdleTimeoutEndsStream(t *testing.T) {
 	if !strings.Contains(body, "idle timeout") || !strings.Contains(body, `"type":"upstream_error"`) {
 		t.Fatalf("want an idle-timeout error event:\n%s", body)
 	}
-	// The usage row is written asynchronously after the stream ends; on a busy machine that can take longer than
-	// usageCount's fixed wait, so poll for it.
-	n := 0
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
-		if n = usageCount("WHERE status = 502"); n >= 1 {
-			break
-		}
-	}
-	if n != 1 {
+	if n := usageCount("WHERE status = 502", 1); n != 1 {
 		t.Fatalf("usage rows with status 502: %d", n)
 	}
 }

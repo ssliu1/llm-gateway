@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 )
 
 // replySSE is an upstream that streams these data payloads and then [DONE].
@@ -136,25 +135,28 @@ func TestCacheHitAndReplayWithoutUsageAreFree(t *testing.T) {
 	for name, c := range map[string]struct {
 		body, header, value string
 		hdr                 map[string]string
+		wantRows            int // a cache hit is recorded in the usage (at no cost), a replay is not
 	}{
-		"cache hit": {deterministic, "X-Cache", "HIT", nil},
-		"replay":    {chatBody, "Idempotent-Replayed", "true", map[string]string{"Idempotency-Key": "k"}},
+		"cache hit": {deterministic, "X-Cache", "HIT", nil, 2},
+		"replay":    {chatBody, "Idempotent-Replayed", "true", map[string]string{"Idempotency-Key": "k"}, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e, do := newEnv(t, setup{billing: true, balance: 10_000_000, idem: true})
 			e.useUpstream(t, replyJSON(`{"choices":[{"message":{"content":"an answer"}}]}`))
 			readAll(t, do("/v1/chat/completions", c.body, c.hdr))
+			// The wrap-up writes the cache and the idempotency record before the usage row, so they are there too now.
 			_, _, cost := lastUsage(t, e)
 			if cost == 0 {
 				t.Fatal("the first request should be charged by estimate")
 			}
-			time.Sleep(100 * time.Millisecond) // the cache and the idempotency record are written during wrap-up
 			resp := do("/v1/chat/completions", c.body, c.hdr)
 			readAll(t, resp)
 			if resp.Header.Get(c.header) != c.value {
 				t.Fatalf("second request was not a %s: %v", name, resp.Header)
 			}
-			time.Sleep(200 * time.Millisecond)
+			if n := usageCount("", c.wantRows); n != c.wantRows {
+				t.Fatalf("%d usage rows, want %d", n, c.wantRows)
+			}
 			if balance, frozen := account(t, e); balance != 10_000_000-cost || frozen != 0 {
 				t.Fatalf("balance=%d frozen=%d, want only the first charge of %d", balance, frozen, cost)
 			}
