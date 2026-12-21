@@ -135,8 +135,8 @@ paths:
       operationId: createEmbedding
       summary: Create embeddings
       description: |
-        Every successful answer is cached, so the same request again is answered with `X-Cache: HIT`. Not available for
-        an alias that is routed to an Anthropic provider (502).
+        Every successful answer is cached, so the same request again is answered with `X-Cache: HIT`. An alias that is
+        routed only to Anthropic providers answers 400 `endpoint_not_supported`.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/Traceparent"
@@ -184,8 +184,8 @@ paths:
       operationId: createRerank
       summary: Rank documents by relevance to a query
       description: |
-        Follows the Jina and Cohere rerank format; OpenAI has no such endpoint. Never cached. Not available for an alias
-        that is routed to an Anthropic provider (502).
+        Follows the Jina and Cohere rerank format; OpenAI has no such endpoint. Never cached. An alias that is
+        routed only to Anthropic providers answers 400 `endpoint_not_supported`.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/Traceparent"
@@ -362,6 +362,9 @@ components:
         - `max_tokens_too_large`: chat only, `max_tokens` or `max_completion_tokens` is over 32768.
         - `invalid_max_tokens`: chat only, `max_tokens` or `max_completion_tokens` is negative or not a whole number.
         - `invalid_n`: chat only, `n` is not a whole number from 1 to 128.
+        - `endpoint_not_supported`: no provider of this model offers this endpoint.
+        - `invalid_request_format`: chat only, `messages` or `tools` has the wrong shape and cannot be converted for the
+          provider (Anthropic). Other providers get the request as it is and answer for themselves.
       headers:
         X-Request-Id: { $ref: "#/components/headers/X-Request-Id" }
       content:

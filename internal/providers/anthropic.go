@@ -26,8 +26,18 @@ var unixNow = func() int64 { return time.Now().Unix() }
 
 const anthropicVersion = "2023-06-01"
 
+// RequestError means the client's request cannot be put into the provider's format. Nothing was sent, so it says
+// nothing about the health of the provider.
+type RequestError struct {
+	Code string // machine-readable code for the client
+	Msg  string
+}
+
+func (e *RequestError) Error() string { return e.Msg }
+
 // Do sends a request to the provider using the protocol of its kind and always returns an OpenAI-shaped response,
-// so everything above this function (retry, streaming, accounting) is protocol independent.
+// so everything above this function (retry, streaming, accounting) is protocol independent. A *RequestError means
+// the request was not sent because this provider cannot serve it; any other error is the provider's failure.
 func Do(ctx context.Context, client *http.Client, p *config.Provider, path, upstreamModel string, body ChatBody) (*http.Response, error) {
 	if p.Kind == "anthropic" {
 		return anthropicChat(ctx, client, p, path, upstreamModel, body)
@@ -37,11 +47,11 @@ func Do(ctx context.Context, client *http.Client, p *config.Provider, path, upst
 
 func anthropicChat(ctx context.Context, client *http.Client, p *config.Provider, path, upstreamModel string, body ChatBody) (*http.Response, error) {
 	if path != "/v1/chat/completions" {
-		return nil, fmt.Errorf("anthropic provider %q does not support %s", p.Name, path)
+		return nil, &RequestError{Code: "endpoint_not_supported", Msg: "this model does not support " + path}
 	}
 	payload, err := ToAnthropicRequest(body, upstreamModel)
 	if err != nil {
-		return nil, fmt.Errorf("convert request to anthropic format: %w", err)
+		return nil, &RequestError{Code: "invalid_request_format", Msg: "cannot convert the request for this model: " + err.Error()}
 	}
 	url := strings.TrimRight(p.BaseURL, "/") + "/v1/messages"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
@@ -175,7 +185,7 @@ func ToAnthropicRequest(body ChatBody, upstreamModel string) ([]byte, error) {
 	var msgs []oaMessage
 	if raw, ok := body["messages"]; ok {
 		if err := json.Unmarshal(raw, &msgs); err != nil {
-			return nil, fmt.Errorf("parse messages: %w", err)
+			return nil, errors.New("messages must be a list of chat messages")
 		}
 	}
 	req := aRequest{Model: upstreamModel, Stream: body.Bool("stream"), MaxTokens: body.Int("max_tokens")}
@@ -291,7 +301,7 @@ func applyTools(req *aRequest, body ChatBody) (toolsDisabled bool, err error) {
 	}
 	var tools []oaTool
 	if err := json.Unmarshal(raw, &tools); err != nil {
-		return false, fmt.Errorf("parse tools: %w", err)
+		return false, errors.New("tools must be a list of function tools")
 	}
 	for _, t := range tools {
 		schema := t.Function.Parameters

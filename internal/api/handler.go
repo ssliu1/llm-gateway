@@ -777,6 +777,8 @@ func (c *call) relayFailure(fail *upstreamFail) {
 		c.w.Header().Set("Content-Type", "application/json")
 		c.w.WriteHeader(fail.passthrough.status)
 		c.w.Write(fail.passthrough.body)
+	case fail.notSent:
+		c.reject(fail.status, "invalid_request_error", fail.code, fail.msg)
 	default:
 		c.reject(fail.status, "upstream_error", fail.code, fail.msg)
 	}
