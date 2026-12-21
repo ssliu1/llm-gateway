@@ -43,7 +43,7 @@ function Waterfall({ stages, totalMs }: { stages: LiveStage[]; totalMs: number }
                 style={{
                   left: `${(s.start_ms / end) * 100}%`,
                   width: `max(3px, ${(s.dur_ms / end) * 100}%)`,
-                  background: s.name === "upstream" ? palette.accent : palette.info,
+                  background: s.name === "upstream" ? palette.data : palette.textMuted,
                 }}
               />
             </Tooltip>

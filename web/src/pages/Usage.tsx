@@ -70,7 +70,7 @@ function Summary({ filters }: { filters: Filters }) {
                 <XAxis dataKey="label" tick={{ fontSize: 12 }} minTickGap={16} />
                 <YAxis allowDecimals={false} tick={{ fontSize: 12 }} width={44} />
                 <Tooltip />
-                <Bar dataKey="requests" name="Requests" fill="var(--accent)" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="requests" name="Requests" fill="var(--data)" radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>

@@ -1,53 +1,54 @@
 // Design tokens. This object is the single source of truth: it feeds Ant Design's theme, the CSS variables used by
-// styles.css, and the chart colours.
+// styles.css, and the chart colours. Contrast: every text colour has at least 4.5:1 on bg, marks (dots and chart
+// lines) at least 3:1. Blue is below 4.5:1 on hover and on the light surfaceRaised, so do not use it for text there.
 export type Mode = "dark" | "light";
 
 export interface Palette {
   bg: string;
   surface: string;
-  surfaceRaised: string;
+  surfaceRaised: string; // sidebar, table headers, popups
+  hover: string;
   border: string;
+  grid: string; // chart grid lines
   text: string;
   textMuted: string;
-  accent: string;
-  ok: string;
-  warn: string;
-  err: string;
-  info: string;
-  grid: string;
+  data: string; // the one colour for data and links
+  ok: string; // only for a small "healthy" dot
+  warn: string; // 4xx
+  err: string; // 5xx and "down"
 }
 
 export const palettes: Record<Mode, Palette> = {
-  dark: {
-    bg: "#0a0c10",
-    surface: "#11141b",
-    surfaceRaised: "#171b24",
-    border: "#242a37",
-    text: "#e7e9ee",
-    textMuted: "#8d95a8",
-    accent: "#7c83ff",
-    ok: "#34d399",
-    warn: "#fbbf24",
-    err: "#f87171",
-    info: "#38bdf8",
-    grid: "#1d222d",
-  },
   light: {
-    bg: "#f5f6fa",
+    bg: "#ffffff",
     surface: "#ffffff",
-    surfaceRaised: "#f7f8fc",
-    border: "#e4e7ef",
-    text: "#171a23",
-    textMuted: "#6b7285",
-    accent: "#4f46e5",
-    ok: "#059669",
-    warn: "#d97706",
-    err: "#dc2626",
-    info: "#0284c7",
-    grid: "#eceef5",
+    surfaceRaised: "#fafafa",
+    hover: "#f2f2f2",
+    border: "#e8e8e8",
+    grid: "#f0f0f0",
+    text: "#171717",
+    textMuted: "#666666",
+    data: "#0070f3",
+    ok: "#16a34a",
+    warn: "#a35200",
+    err: "#cf222e",
+  },
+  dark: {
+    bg: "#0a0a0a",
+    surface: "#0a0a0a",
+    surfaceRaised: "#141414",
+    hover: "#1f1f1f",
+    border: "#292929",
+    grid: "#1f1f1f",
+    text: "#ededed",
+    textMuted: "#a1a1a1",
+    data: "#3291ff",
+    ok: "#3fb950",
+    warn: "#f5a623",
+    err: "#ff6166",
   },
 };
 
-export const FONT_SANS = "Inter, -apple-system, 'Segoe UI', Roboto, sans-serif";
-export const FONT_MONO = "'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
-export const RADIUS = 10;
+export const FONT_SANS = "'Geist Variable', -apple-system, 'Segoe UI', Roboto, sans-serif";
+export const FONT_MONO = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+export const RADIUS = 6;

@@ -1,287 +1,300 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Col, Row, Segmented } from "antd";
-import {
-  Area,
-  AreaChart,
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Legend,
-  Line,
-  LineChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
+import { Segmented } from "antd";
 import dayjs from "dayjs";
-import { get, type Overview as OverviewData } from "../api";
-import { compact, money, ms, num, pct } from "../format";
+import { get, type Overview as OverviewData, type TopologyProvider } from "../api";
+import { axisMoney, compact, money, ms, num, pct, roundMoney } from "../format";
+import MetricTabs, { type Metric } from "../components/MetricTabs";
 import PageTitle from "../components/PageTitle";
-import StatCard, { Delta } from "../components/StatCard";
+import { providerState } from "../components/providerState";
 import { EmptyState, ErrorState, LoadingState } from "../components/States";
+import TimeChart, { type Series } from "../components/TimeChart";
+import { useTopology } from "../components/useTopology";
 import { useTheme } from "../useTheme";
 
-// "1 hour" is read per minute from the detail table; the other ranges come from the hourly rollup.
-const RANGES = [
-  { label: "1 hour", value: "1h" },
-  { label: "24 hours", value: "24h" },
-  { label: "7 days", value: "7d" },
-  { label: "30 days", value: "30d" },
-];
-const RANGE_HOURS: Record<string, number> = { "24h": 24, "7d": 168, "30d": 720 };
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
 
-function ChartCard({
-  title,
-  children,
-  empty,
-  index,
-}: {
-  title: string;
-  children: React.ReactNode;
-  empty: boolean;
-  index: number;
-}) {
+// "1 hour" is read per minute from the detail table; the other ranges come from the hourly rollup. The axis has a
+// label wherever tick() is true.
+const RANGES = [
+  {
+    label: "1 hour",
+    path: "/overview?minutes=60",
+    points: 60,
+    step: MINUTE,
+    tick: (t: number) => dayjs(t).minute() % 10 === 0,
+  },
+  {
+    label: "24 hours",
+    path: "/overview?hours=24",
+    points: 24,
+    step: HOUR,
+    tick: (t: number) => dayjs(t).hour() % 3 === 0,
+  },
+  { label: "7 days", path: "/overview?hours=168", points: 168, step: HOUR, tick: (t: number) => dayjs(t).hour() === 0 },
+  {
+    label: "30 days",
+    path: "/overview?hours=720",
+    points: 720,
+    step: HOUR,
+    tick: (t: number) => dayjs(t).hour() === 0,
+  },
+];
+
+type MetricKey = "requests" | "error_rate" | "latency" | "spend";
+
+interface Point {
+  time: number;
+  requests: number;
+  errors: number;
+  cost: number; // micro-units
+  latency: number | null; // null when there was no request to measure
+}
+
+// The API only returns buckets that had traffic. This fills the gaps, so the chart shows a continuous timeline that
+// ends at the bucket of the last fetch.
+function timeline(data: OverviewData, fetchedAt: number, count: number, step: number): Point[] {
+  const byTime = new Map(data.series.map((p) => [new Date(p.hour).getTime(), p]));
+  const end = Math.floor(fetchedAt / step) * step;
+  return Array.from({ length: count }, (_, i) => {
+    const time = end - (count - 1 - i) * step;
+    const p = byTime.get(time);
+    return {
+      time,
+      requests: p?.requests ?? 0,
+      errors: p?.errors ?? 0,
+      cost: p?.cost_micros ?? 0,
+      latency: p ? p.avg_latency_ms : null,
+    };
+  });
+}
+
+// Requests and spend per model. The pale bar behind a name is its share of all requests.
+function Models({ data }: { data: OverviewData }) {
   return (
-    <div
-      className="panel fade-in"
-      style={{ height: "100%", padding: "16px 20px", animationDelay: `${240 + index * 60}ms` }}
-    >
-      <div className="card-title">{title}</div>
-      {empty ? (
-        <EmptyState
-          title="No data in this range"
-          hint="Send some requests through the gateway and they will show up here."
-        />
-      ) : (
-        <div style={{ height: 210 }}>{children}</div>
-      )}
+    <div className="panel">
+      <table className="list">
+        <thead>
+          <tr>
+            <th>Models</th>
+            <th>Requests</th>
+            <th>Spend</th>
+          </tr>
+        </thead>
+        <tbody className="num">
+          {data.by_model.length === 0 && (
+            <tr>
+              <td colSpan={3} className="muted">
+                No requests yet
+              </td>
+            </tr>
+          )}
+          {data.by_model.map((m) => {
+            const share = (m.requests / data.totals.requests) * 100;
+            return (
+              <tr key={m.model} title={`${share.toFixed(1)}% of all requests`}>
+                <td className="share-cell">
+                  <span className="share-bar" style={{ width: `${share}%` }} />
+                  <span>{m.model || "—"}</span>
+                </td>
+                <td>{num(m.requests)}</td>
+                <td>{roundMoney(m.cost_micros)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// State of every provider right now, whatever range is selected above.
+function Providers() {
+  const { palette } = useTheme();
+  const { data, isError } = useTopology();
+  const probe = (p: TopologyProvider) => {
+    if (!p.probe_ok || p.probe_latency_ms === null) return "—";
+    return p.probe_latency_ms === 0 ? "< 1 ms" : ms(p.probe_latency_ms);
+  };
+  return (
+    <div className="panel">
+      <table className="list">
+        <thead>
+          <tr>
+            <th>Providers</th>
+            <th className="left">State</th>
+            <th>Probe</th>
+            <th>Requests/s</th>
+          </tr>
+        </thead>
+        <tbody className="num">
+          {!data?.providers.length && (
+            <tr>
+              <td colSpan={4} className="muted">
+                {isError ? "Could not load the providers" : data ? "No providers yet" : "Loading…"}
+              </td>
+            </tr>
+          )}
+          {data?.providers.map((p) => {
+            const state = providerState(p, palette);
+            return (
+              <tr key={p.id}>
+                <td>{p.name}</td>
+                <td className="left">
+                  <span className="dot" style={{ background: state.color }} />
+                  {state.label}
+                </td>
+                <td>{probe(p)}</td>
+                <td>{p.rps_5s.toFixed(1)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
     </div>
   );
 }
 
 export default function Overview() {
-  const [range, setRange] = useState("24h");
-  const perMinute = range === "1h";
-  const hours = RANGE_HOURS[range] ?? 1;
-  const buckets = perMinute ? 60 : hours;
-  const bucketMs = perMinute ? 60_000 : 3_600_000;
-  // Refreshed every 15 seconds so the dashboard behaves like a live view.
+  const [rangeLabel, setRangeLabel] = useState("24 hours");
+  const [metric, setMetric] = useState<MetricKey>("requests");
   const { palette } = useTheme();
-  const tooltipStyle = {
-    background: palette.surfaceRaised,
-    border: `1px solid ${palette.border}`,
-    borderRadius: 8,
-    color: palette.text,
-  };
-  const COLORS = { ok: palette.accent, error: palette.err, latency: palette.info, cost: palette.ok };
+  const range = RANGES.find((r) => r.label === rangeLabel)!;
+  const perMinute = range.step === MINUTE;
+  // Refreshed on its own so the dashboard behaves like a live view.
   const { data, isLoading, isError, error, refetch, dataUpdatedAt } = useQuery({
-    queryKey: ["overview", range],
-    queryFn: () => get<OverviewData>(perMinute ? "/overview?minutes=60" : `/overview?hours=${hours}`),
+    queryKey: ["overview", range.path],
+    queryFn: () => get<OverviewData>(range.path),
     refetchInterval: perMinute ? 5_000 : 15_000,
   });
 
-  // The API only returns hours that had traffic. Fill the gaps with zeros so charts show a continuous timeline.
-  const fmtHour = (ms: number) => dayjs(ms).format(buckets <= 60 || hours <= 24 ? "HH:mm" : "MM-DD HH:mm");
-  const byHour = new Map((data?.series ?? []).map((p) => [new Date(p.hour).getTime(), p]));
-  // The timeline ends at the hour of the last fetch (a render must not read the clock itself).
-  const thisBucket = Math.floor(dataUpdatedAt / bucketMs) * bucketMs;
-  const series = Array.from({ length: buckets }, (_, i) => {
-    const t0 = thisBucket - (buckets - 1 - i) * bucketMs;
-    const p = byHour.get(t0);
-    return {
-      hour: fmtHour(t0),
-      ok: p ? p.requests - p.errors : 0,
-      errors: p?.errors ?? 0,
-      latency: p ? Math.round(p.avg_latency_ms) : null, // null leaves a gap instead of a fake 0 ms
-      cost: (p?.cost_micros ?? 0) / 1_000_000,
-    };
-  });
-  const t = data?.totals;
-  const prev = data?.previous ?? { requests: 0, errors: 0, error_rate: 0, cost_micros: 0, avg_latency_ms: 0 };
-  const empty = (data?.series.length ?? 0) === 0;
+  const title = (
+    <PageTitle
+      title="Overview"
+      extra={<Segmented options={RANGES.map((r) => r.label)} value={rangeLabel} onChange={setRangeLabel} />}
+    />
+  );
+  if (isError || isLoading || !data) {
+    return (
+      <>
+        {title}
+        {isError ? <ErrorState error={error} onRetry={() => refetch()} /> : <LoadingState rows={8} />}
+      </>
+    );
+  }
+
+  const { totals, previous } = data;
+  const metrics: Metric<MetricKey>[] = [
+    {
+      key: "requests",
+      label: "Requests",
+      value: num(totals.requests),
+      current: totals.requests,
+      previous: previous.requests,
+      sub: `${compact(totals.tokens_in + totals.tokens_out)} tokens`,
+    },
+    {
+      key: "error_rate",
+      label: "Error rate",
+      value: pct(totals.error_rate),
+      current: totals.error_rate,
+      previous: previous.error_rate,
+      sub: `${num(totals.errors)} failed`,
+    },
+    {
+      key: "latency",
+      label: "Average latency",
+      value: ms(totals.avg_latency_ms),
+      current: totals.avg_latency_ms,
+      previous: previous.avg_latency_ms,
+      sub: `p99 ${ms(totals.p99_latency_ms)}`,
+    },
+    {
+      key: "spend",
+      label: "Spend",
+      value: money(totals.cost_micros),
+      current: totals.cost_micros,
+      previous: previous.cost_micros,
+      sub: `${pct(totals.cache_hit_rate)} from cache`,
+    },
+  ];
+
+  const charts: Record<
+    MetricKey,
+    { series: Series<Point>[]; formatValue: (v: number) => string; formatAxis: (v: number) => string }
+  > = {
+    requests: {
+      series: [
+        { name: "Successful", color: palette.data, value: (p) => p.requests - p.errors },
+        { name: "Errors", color: palette.err, value: (p) => p.errors },
+      ],
+      formatValue: num,
+      formatAxis: compact,
+    },
+    error_rate: {
+      series: [{ name: "Error rate", color: palette.err, value: (p) => (p.requests ? p.errors / p.requests : null) }],
+      formatValue: pct,
+      formatAxis: (v) => `${Number((v * 100).toFixed(2))}%`,
+    },
+    latency: {
+      series: [{ name: "Average latency", color: palette.data, value: (p) => p.latency }],
+      formatValue: ms,
+      formatAxis: ms,
+    },
+    spend: {
+      series: [{ name: "Spend", color: palette.data, value: (p) => p.cost }],
+      formatValue: money,
+      formatAxis: axisMoney,
+    },
+  };
+  const chart = charts[metric];
+  const points = timeline(data, dataUpdatedAt, range.points, range.step);
 
   return (
     <>
-      <PageTitle
-        title="Overview"
-        extra={<Segmented options={RANGES} value={range} onChange={(v) => setRange(String(v))} />}
-      />
-      {isError ? (
-        <ErrorState error={error} onRetry={() => refetch()} />
-      ) : isLoading || !t ? (
-        <LoadingState rows={8} />
-      ) : (
-        <>
-          <Row gutter={[16, 16]}>
-            <Col xs={12} lg={6}>
-              <StatCard
-                index={0}
-                title="Requests"
-                value={t.requests}
-                format={(n) => num(Math.round(n))}
-                color={COLORS.ok}
-                series={series.map((p) => p.ok + p.errors)}
-                delta={<Delta current={t.requests} previous={prev.requests} goodWhenUp />}
-                sub={`${compact(t.tokens_in + t.tokens_out)} tokens`}
-              />
-            </Col>
-            <Col xs={12} lg={6}>
-              <StatCard
-                index={1}
-                title="Error rate"
-                value={t.error_rate}
-                format={pct}
-                color={t.error_rate > 0.05 ? COLORS.error : COLORS.ok}
-                series={series.map((p) => (p.ok + p.errors > 0 ? p.errors / (p.ok + p.errors) : 0))}
-                delta={<Delta current={t.error_rate} previous={prev.error_rate} goodWhenUp={false} />}
-                sub={`${num(t.errors)} failed`}
-              />
-            </Col>
-            <Col xs={12} lg={6}>
-              <StatCard
-                index={2}
-                title="Latency P99"
-                value={t.p99_latency_ms}
-                format={ms}
-                color={COLORS.latency}
-                series={series.map((p) => p.latency ?? 0)}
-                delta={<Delta current={t.avg_latency_ms} previous={prev.avg_latency_ms} goodWhenUp={false} />}
-                sub={`P50 ${ms(t.p50_latency_ms)}`}
-              />
-            </Col>
-            <Col xs={12} lg={6}>
-              <StatCard
-                index={3}
-                title="Spend"
-                value={t.cost_micros}
-                format={money}
-                color={COLORS.cost}
-                series={series.map((p) => p.cost)}
-                delta={<Delta current={t.cost_micros} previous={prev.cost_micros} goodWhenUp />}
-                sub={`cache hit ${pct(t.cache_hit_rate)}`}
-              />
-            </Col>
-          </Row>
-
-          <Row gutter={[16, 16]} style={{ marginTop: 16 }}>
-            <Col xs={24} xl={12}>
-              <ChartCard title={perMinute ? "Requests per minute" : "Requests per hour"} empty={empty} index={0}>
-                <ResponsiveContainer>
-                  <BarChart data={series}>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={palette.grid} />
-                    <XAxis
-                      dataKey="hour"
-                      tick={{ fontSize: 12, fill: palette.textMuted }}
-                      stroke={palette.border}
-                      minTickGap={24}
-                    />
-                    <YAxis
-                      allowDecimals={false}
-                      tick={{ fontSize: 12, fill: palette.textMuted }}
-                      stroke={palette.border}
-                      width={40}
-                    />
-                    <Tooltip contentStyle={tooltipStyle} cursor={{ fill: palette.grid, opacity: 0.4 }} />
-                    <Legend />
-                    <Bar dataKey="ok" name="Successful" stackId="a" fill={COLORS.ok} maxBarSize={28} />
-                    <Bar
-                      dataKey="errors"
-                      name="Errors"
-                      stackId="a"
-                      fill={COLORS.error}
-                      maxBarSize={28}
-                      radius={[4, 4, 0, 0]}
-                    />
-                  </BarChart>
-                </ResponsiveContainer>
-              </ChartCard>
-            </Col>
-            <Col xs={24} xl={12}>
-              <ChartCard title="Average latency (ms)" empty={empty} index={1}>
-                <ResponsiveContainer>
-                  <LineChart data={series}>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={palette.grid} />
-                    <XAxis
-                      dataKey="hour"
-                      tick={{ fontSize: 12, fill: palette.textMuted }}
-                      stroke={palette.border}
-                      minTickGap={24}
-                    />
-                    <YAxis tick={{ fontSize: 12, fill: palette.textMuted }} stroke={palette.border} width={40} />
-                    <Tooltip contentStyle={tooltipStyle} cursor={{ fill: palette.grid, opacity: 0.4 }} />
-                    <Line
-                      type="monotone"
-                      dataKey="latency"
-                      name="Avg latency (ms)"
-                      stroke={COLORS.latency}
-                      strokeWidth={2}
-                      dot={{ r: 3 }}
-                      connectNulls
-                    />
-                  </LineChart>
-                </ResponsiveContainer>
-              </ChartCard>
-            </Col>
-            <Col xs={24} xl={12}>
-              <ChartCard title={perMinute ? "Spend per minute ($)" : "Spend per hour ($)"} empty={empty} index={2}>
-                <ResponsiveContainer>
-                  <AreaChart data={series}>
-                    <defs>
-                      <linearGradient id="costFill" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor={COLORS.cost} stopOpacity={0.35} />
-                        <stop offset="100%" stopColor={COLORS.cost} stopOpacity={0} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={palette.grid} />
-                    <XAxis
-                      dataKey="hour"
-                      tick={{ fontSize: 12, fill: palette.textMuted }}
-                      stroke={palette.border}
-                      minTickGap={24}
-                    />
-                    <YAxis tick={{ fontSize: 12, fill: palette.textMuted }} stroke={palette.border} width={56} />
-                    <Tooltip contentStyle={tooltipStyle} cursor={{ fill: palette.grid, opacity: 0.4 }} />
-                    <Area
-                      type="monotone"
-                      dataKey="cost"
-                      name="Spend ($)"
-                      stroke={COLORS.cost}
-                      strokeWidth={2}
-                      fill="url(#costFill)"
-                    />
-                  </AreaChart>
-                </ResponsiveContainer>
-              </ChartCard>
-            </Col>
-            <Col xs={24} xl={12}>
-              <ChartCard title="Requests by model" empty={(data?.by_model.length ?? 0) === 0} index={3}>
-                <ResponsiveContainer>
-                  <BarChart data={(data?.by_model ?? []).slice(0, 6)} layout="vertical" margin={{ left: 24 }}>
-                    <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke={palette.grid} />
-                    <XAxis
-                      type="number"
-                      allowDecimals={false}
-                      tick={{ fontSize: 12, fill: palette.textMuted }}
-                      stroke={palette.border}
-                    />
-                    <YAxis
-                      type="category"
-                      dataKey="model"
-                      tick={{ fontSize: 12, fill: palette.textMuted }}
-                      stroke={palette.border}
-                      width={110}
-                    />
-                    <Tooltip contentStyle={tooltipStyle} cursor={{ fill: palette.grid, opacity: 0.4 }} />
-                    <Bar dataKey="requests" name="Requests" fill={COLORS.ok} radius={[0, 4, 4, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              </ChartCard>
-            </Col>
-          </Row>
-        </>
-      )}
+      {title}
+      <div className="panel">
+        <MetricTabs metrics={metrics} selected={metric} onSelect={setMetric} panelId="overview-chart" />
+        <div id="overview-chart" role="tabpanel" aria-labelledby={`overview-chart-${metric}`}>
+          {data.series.length === 0 ? (
+            <EmptyState
+              title="No data in this range"
+              hint="Send some requests through the gateway and they will show up here."
+            />
+          ) : (
+            <>
+              <div className="chart-head">
+                <div className="chart-keys">
+                  {chart.series.map((s) => (
+                    <span key={s.name} className="chart-key">
+                      <i style={{ background: s.color }} />
+                      {s.name}
+                    </span>
+                  ))}
+                </div>
+                <div>
+                  Per {perMinute ? "minute" : "hour"}
+                  {previous.requests > 0 && `, change against the ${perMinute ? "hour" : range.label} before`}
+                </div>
+              </div>
+              <div style={{ height: 340 }}>
+                <TimeChart
+                  points={points}
+                  {...chart}
+                  ticks={points.map((p) => p.time).filter(range.tick)}
+                  formatTick={(t) => dayjs(t).format(range.points > 60 ? "MMM D" : "HH:mm")}
+                  formatTime={(t) => dayjs(t).format("MMM D, HH:mm")}
+                />
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+      <div className="overview-lists">
+        <Models data={data} />
+        <Providers />
+      </div>
     </>
   );
 }

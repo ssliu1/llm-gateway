@@ -127,7 +127,7 @@ export default function TopologyGraph({ data, compact = false }: { data: Topolog
       role="img"
       aria-label="Gateway topology"
     >
-      <Edge d={edgePath(clientX + NODE_W, cy, gwX, cy)} rps={data.gateway.rps_5s} color={palette.accent} />
+      <Edge d={edgePath(clientX + NODE_W, cy, gwX, cy)} rps={data.gateway.rps_5s} color={palette.data} />
       {right.map((n, i) =>
         n.kind === "provider" ? (
           <Edge
@@ -142,7 +142,7 @@ export default function TopologyGraph({ data, compact = false }: { data: Topolog
             key="cache"
             d={edgePath(gwX + NODE_W, cy, rightX, ys[i])}
             rps={data.cache.rps_5s}
-            color={palette.info}
+            color={palette.textMuted}
             dim={data.cache.rps_5s === 0}
           />
         ),
@@ -163,7 +163,7 @@ export default function TopologyGraph({ data, compact = false }: { data: Topolog
           `${upstreamErrPct}% upstream errors`,
           ...(data.gateway.client_errors_60s > 0 ? [`${data.gateway.client_errors_60s} client errors (4xx)`] : []),
         ]}
-        accent={palette.accent}
+        accent={palette.data}
       />
       {right.map((n, i) =>
         n.kind === "provider" ? (
@@ -175,7 +175,7 @@ export default function TopologyGraph({ data, compact = false }: { data: Topolog
             y={ys[i]}
             title="Response cache"
             lines={[`${data.cache.rps_5s.toFixed(1)} hits/s`, `${data.cache.requests_60s} hits / 60 s`]}
-            accent={palette.info}
+            accent={palette.textMuted}
           />
         ),
       )}

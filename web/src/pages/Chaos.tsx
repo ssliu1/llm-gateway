@@ -129,7 +129,7 @@ export default function Chaos() {
   const breakerLog = [...(data?.breaker_events ?? [])].reverse().slice(0, 12); // newest first
   const logColor = (to: string) => (to === "open" ? palette.err : to === "half_open" ? palette.warn : palette.ok);
   const names = data?.providers.map((p) => p.name) ?? [];
-  const colors = [palette.accent, palette.ok, palette.warn, palette.info, palette.err];
+  const colors = [palette.data, palette.ok, palette.warn, palette.textMuted, palette.err];
   return (
     <>
       <PageTitle title="Chaos" extra={<Tag color="warning">demo mode</Tag>} />

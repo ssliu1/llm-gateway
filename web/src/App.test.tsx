@@ -30,7 +30,7 @@ it("stores the session and opens the console after a login", async () => {
   stubFetch((url) => (url.endsWith("/login") ? json(200, { token: "tok", name: "admin" }) : json(500, {})));
   renderConsole(<App />, "/login");
   await signIn();
-  expect(await screen.findByText("Audit Log")).toBeTruthy(); // the sidebar
+  expect(await screen.findByText("Audit log")).toBeTruthy(); // the sidebar
   expect(session.token()).toBe("tok");
 });
 
