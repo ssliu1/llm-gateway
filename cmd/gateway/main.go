@@ -338,6 +338,7 @@ func seedIfRequested(ctx context.Context, sqlDB *sql.DB) error {
 	}
 	return seed.Run(ctx, sqlDB, seed.Options{
 		APIKey:            env("SEED_API_KEY", ""),
+		AgentKey:          env("SEED_AGENT_KEY", ""),
 		MockBaseURL:       env("MOCK_BASE_URL", "http://127.0.0.1:9000"),
 		MockBaseURLB:      env("MOCK_BASE_URL_B", ""),
 		MockBaseURLClaude: env("MOCK_BASE_URL_CLAUDE", ""),

@@ -23,6 +23,8 @@ services:
     environment:
       MOCK_BASE_URL_CLAUDE: http://mockprovider-claude:9000
       SEED_DEMO_HISTORY: "true"
+      SEED_AGENT_KEY: sk-gw-code-local-key
+      SEED_BALANCE_MICROS: "1000000000" # the agents spend more than single requests
       MOCK_BASE_URL_B: http://mockprovider-b:9000
       CHAOS_ENABLED: "true"
       HEALTH_INTERVAL_SEC: "2"
@@ -39,6 +41,7 @@ services:
     environment:
       TARGET_URL: http://gateway:8080
       API_KEY: ${SEED_API_KEY:-sk-gw-dev-local-key}
+      AGENT_KEY: sk-gw-code-local-key
       RATE: ${DEMO_RATE:-2}
     depends_on:
       gateway: { condition: service_started }
