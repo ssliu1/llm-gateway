@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ssliu1/llm-gateway/internal/api"
 	"github.com/ssliu1/llm-gateway/internal/observability"
@@ -81,6 +82,15 @@ func TestDefaultMaxTokensSetting(t *testing.T) {
 		}
 		if err != nil || opt.DefaultMaxTokens != want {
 			t.Errorf("DEFAULT_MAX_TOKENS=%q: got %d (%v), want %d", value, opt.DefaultMaxTokens, err, want)
+		}
+	}
+}
+
+func TestRunIdleSetting(t *testing.T) {
+	for value, want := range map[string]time.Duration{"": time.Hour, "60": time.Minute, "0": 0, "-5": 0} {
+		t.Setenv("RUN_IDLE_SEC", value)
+		if got, err := runIdleTime(); got != want || (err == nil) != (want > 0) {
+			t.Errorf("RUN_IDLE_SEC=%q: got %v (%v), want %v", value, got, err, want)
 		}
 	}
 }

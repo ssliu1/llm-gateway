@@ -79,8 +79,12 @@ func Backfill(ctx context.Context, db *sql.DB) error {
 //
 // It deletes whole hours only, so an hour can always be recomputed in full or not at all; events are kept up to an
 // hour longer for that. It goes from old to new, so a purge that is interrupted leaves at most one hour incomplete.
+// The marks of stopped tasks go too, as the calls of these tasks are gone.
 func PurgeEvents(ctx context.Context, db *sql.DB, olderThan time.Duration) (int64, error) {
 	cutoff := time.Now().UTC().Add(-olderThan).Truncate(time.Hour)
+	if _, err := db.ExecContext(ctx, "DELETE FROM run_stops WHERE stopped_at < ?", cutoff); err != nil {
+		return 0, fmt.Errorf("purge stopped tasks: %w", err)
+	}
 	var total int64
 	for {
 		res, err := db.ExecContext(ctx, "DELETE FROM usage_events WHERE created_at < ? ORDER BY created_at LIMIT 5000", cutoff)

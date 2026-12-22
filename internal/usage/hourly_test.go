@@ -68,6 +68,7 @@ func TestBackfillAndPurge(t *testing.T) {
 		d.Exec(`INSERT INTO usage_events (request_id, key_id, project_id, org_id, model_alias, status, created_at)
 			VALUES (?, 1, 1, 1, 'm', 200, ?)`, string(rune('a'+i)), at)
 	}
+	d.Exec("INSERT INTO run_stops (run_id, key_id, cap_micros, stopped_at) VALUES ('old', 1, 1, ?), ('recent', 1, 1, ?)", old, recent)
 	if err := Backfill(ctx, d); err != nil {
 		t.Fatal(err)
 	}
@@ -79,6 +80,10 @@ func TestBackfillAndPurge(t *testing.T) {
 	n, err := PurgeEvents(ctx, d, 90*24*time.Hour)
 	if err != nil || n != 2 {
 		t.Fatalf("purged=%d err=%v", n, err)
+	}
+	var stops string
+	if d.QueryRow("SELECT GROUP_CONCAT(run_id) FROM run_stops").Scan(&stops); stops != "recent" {
+		t.Fatalf("stopped tasks after the purge: %q", stops)
 	}
 	// history survives in the rollup after the details are gone
 	d.QueryRow("SELECT COALESCE(SUM(requests),0) FROM usage_hourly").Scan(&hourly)

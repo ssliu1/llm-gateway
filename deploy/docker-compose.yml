@@ -58,6 +58,8 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
       # Output limit for chat requests that set none.
       DEFAULT_MAX_TOKENS: ${DEFAULT_MAX_TOKENS:-4096}
+      # Pause after which the same first message is a new agent task.
+      RUN_IDLE_SEC: ${RUN_IDLE_SEC:-3600}
       UPSTREAM_HEADER_TIMEOUT_SEC: ${UPSTREAM_HEADER_TIMEOUT_SEC:-60}
       HEALTH_INTERVAL_SEC: ${HEALTH_INTERVAL_SEC:-10}
       # Semantic cache: off unless a threshold is set. The demo embeds with the mock lexical embedding.
