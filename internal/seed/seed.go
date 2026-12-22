@@ -16,6 +16,7 @@ import (
 // Options configures the development seed.
 type Options struct {
 	APIKey            string // plaintext key; if empty no key is created
+	AgentKey          string // optional second key with a cap per agent task (demo mode only)
 	MockBaseURL       string // mock provider address
 	MockBaseURLClaude string // optional: separate mock instance for mock-claude, so it fails independently of mock-a
 	DemoHistory       bool   // also create seven days of synthetic usage history (demo mode only)
@@ -31,7 +32,12 @@ func Run(ctx context.Context, db *sql.DB, o Options) error {
 		return err
 	}
 	if o.APIKey != "" {
-		if err := seedAPIKey(ctx, db, projectID, o); err != nil {
+		if err := seedAPIKey(ctx, db, projectID, o.APIKey, 0, o); err != nil {
+			return err
+		}
+	}
+	if o.AgentKey != "" {
+		if err := seedAPIKey(ctx, db, projectID, o.AgentKey, agentTaskCapMicros, o); err != nil {
 			return err
 		}
 	}
@@ -80,15 +86,18 @@ func seedTenant(ctx context.Context, db *sql.DB) (orgID, projectID int64, err er
 	return orgID, projectID, nil
 }
 
-// seedAPIKey stores the hash of the demo key; the plaintext is never written to the database.
-func seedAPIKey(ctx context.Context, db *sql.DB, projectID int64, o Options) error {
-	prefix := o.APIKey
+// agentTaskCapMicros is the cap per agent task of Options.AgentKey: 0.05 currency units.
+const agentTaskCapMicros = 50_000
+
+// seedAPIKey stores the hash of a demo key; the plaintext is never written to the database.
+func seedAPIKey(ctx context.Context, db *sql.DB, projectID int64, key string, taskCapMicros int64, o Options) error {
+	prefix := key
 	if len(prefix) > 10 {
 		prefix = prefix[:10]
 	}
 	_, err := db.ExecContext(ctx,
-		`INSERT IGNORE INTO api_keys (project_id, key_hash, prefix, rpm, tpm) VALUES (?, ?, ?, ?, ?)`,
-		projectID, auth.Hash(o.APIKey), prefix, o.RPM, o.TPM)
+		`INSERT IGNORE INTO api_keys (project_id, key_hash, prefix, rpm, tpm, run_budget_micros) VALUES (?, ?, ?, ?, ?, ?)`,
+		projectID, auth.Hash(key), prefix, o.RPM, o.TPM, taskCapMicros)
 	if err != nil {
 		return fmt.Errorf("seed api_keys: %w", err)
 	}

@@ -45,7 +45,8 @@ Seeding is meant for local development and tests. Do not enable it in production
 | --- | --- | --- | --- |
 | `SEED_DEV` | unset | no | Set to `true` to create a demo organization, project, API key, mock providers and model aliases at startup. |
 | `SEED_API_KEY` | none | with `SEED_DEV` | Plaintext value of the demo API key. The seed only adds keys: changing it later adds the new key and the earlier one stays valid (revoke it in the console). |
-| `SEED_RPM` / `SEED_TPM` | `600` / `600000` | no | Rate limits of the demo key. |
+| `SEED_AGENT_KEY` | none | no | A second demo key with a cap of 0.05 per agent task (used by `make demo`). |
+| `SEED_RPM` / `SEED_TPM` | `600` / `600000` | no | Rate limits of the demo keys. |
 | `SEED_BALANCE_MICROS` | `100000000` | no | Demo balance in micro-units (1 unit = 1,000,000 micro-units), so the default is 100. |
 | `MOCK_BASE_URL` | `http://127.0.0.1:9000` | no | Base URL of the mock provider the seed points the demo providers at. |
 | `MOCK_BASE_URL_CLAUDE` | none | no | If set, `mock-claude` is pointed at this address instead of `MOCK_BASE_URL`, so it can fail independently of `mock-a` (`make demo` uses a separate mock instance). |
@@ -62,6 +63,7 @@ Used by `make demo` (`deploy/docker-compose.demo.yml`). Its traffic is for displ
 | --- | --- | --- |
 | `TARGET_URL` | `http://gateway:8080` | Gateway to send requests to. |
 | `API_KEY` | `sk-gw-dev-local-key` | Key used for the successful requests. |
+| `AGENT_KEY` | none | A second key. Half of the simulated agents use it. |
 | `RATE` | `2` | Requests per second. In compose set it with `DEMO_RATE`. |
 
 ## Mock provider (`cmd/mockprovider`)
