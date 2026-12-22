@@ -4,7 +4,7 @@
 
 **When you upgrade**
 
-- Database migration `0005` runs at startup.
+- Database migrations `0005` and `0006` run at startup. Old rows keep their values.
 - Rebuild the images. The chart refuses the old ones, because they run as root.
 - `/metrics` moved to port 9091 (`METRICS_ADDR`). Change your own Prometheus if you have one.
 - Chat requests without a limit now stop at 4096 tokens. Change it with `DEFAULT_MAX_TOKENS`.
@@ -19,6 +19,9 @@
 - Prices can have a lower price for input the provider had cached. Old prices stay as they are.
 - Input that Anthropic read from its cache or saved there is now counted. Before, it was free.
 - If a provider reports no usage, it is estimated. Before, the request was almost free.
+- A key can have a cap per agent task. No change in the app is needed. The console shows the tasks under **Tasks**.
+- Daily and monthly budgets can no longer be passed by many requests at once. A request is now refused if its highest possible cost doesn't fit, so earlier than before.
+- Cached answers are served even when a budget is used up. They cost nothing.
 - The tokens-per-minute limit now also works for requests larger than the limit.
 - Old hourly totals no longer shrink after a cleanup and a restart. Totals that are already wrong can't be repaired.
 - The cleanup of open reservations reads the last 24 hours instead of the whole ledger every minute.
