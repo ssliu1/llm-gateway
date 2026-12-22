@@ -225,7 +225,8 @@ func (s *Snapshot) loadRoutes(ctx context.Context, db *sql.DB) error {
 // loadPrices reads the effective prices. Rows are read oldest first so a newer effective_from overrides an older
 // one; prices that take effect in the future are ignored.
 func (s *Snapshot) loadPrices(ctx context.Context, db *sql.DB) error {
-	rows, err := db.QueryContext(ctx, `SELECT provider_id, upstream_model, input_per_mtok_micros, output_per_mtok_micros
+	rows, err := db.QueryContext(ctx, `SELECT provider_id, upstream_model, input_per_mtok_micros,
+		COALESCE(cached_input_per_mtok_micros, input_per_mtok_micros), output_per_mtok_micros
 		FROM prices WHERE effective_from <= UTC_TIMESTAMP(3) ORDER BY effective_from, id`)
 	if err != nil {
 		return fmt.Errorf("read prices: %w", err)
@@ -234,7 +235,7 @@ func (s *Snapshot) loadPrices(ctx context.Context, db *sql.DB) error {
 	for rows.Next() {
 		var k PriceKey
 		var pr billing.Price
-		if err := rows.Scan(&k.ProviderID, &k.UpstreamModel, &pr.InputPerMtok, &pr.OutputPerMtok); err != nil {
+		if err := rows.Scan(&k.ProviderID, &k.UpstreamModel, &pr.InputPerMtok, &pr.CachedInputPerMtok, &pr.OutputPerMtok); err != nil {
 			return fmt.Errorf("scan prices: %w", err)
 		}
 		s.Prices[k] = pr

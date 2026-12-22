@@ -292,6 +292,7 @@ type summaryRow struct {
 	Requests       int64   `json:"requests"`
 	CachedRequests int64   `json:"cached_requests"`
 	TokensIn       int64   `json:"tokens_in"`
+	TokensInCached int64   `json:"tokens_in_cached"` // part of tokens_in, read from the provider's prompt cache
 	TokensOut      int64   `json:"tokens_out"`
 	CostMicros     int64   `json:"cost_micros"`
 	Errors         int64   `json:"errors"`
@@ -309,7 +310,8 @@ func summaryQuery(r *http.Request) (string, []any, error) {
 	}
 	from, to := timeRange(r)
 	q := `SELECT ` + g.key + ` AS g, ` + g.label + ` AS label,
-		SUM(h.requests), SUM(h.cached_requests), SUM(h.tokens_in), SUM(h.tokens_out), SUM(h.cost_micros), SUM(h.errors), SUM(h.latency_ms_sum)
+		SUM(h.requests), SUM(h.cached_requests), SUM(h.tokens_in), SUM(h.tokens_in_cached), SUM(h.tokens_out),
+		SUM(h.cost_micros), SUM(h.errors), SUM(h.latency_ms_sum)
 		FROM usage_hourly h
 		JOIN api_keys k ON k.id = h.key_id JOIN projects p ON p.id = k.project_id JOIN orgs o ON o.id = p.org_id
 		LEFT JOIN providers pr ON pr.id = h.provider_id
@@ -346,7 +348,8 @@ func (s *Server) loadSummary(r *http.Request) ([]summaryRow, int, error) {
 	for rows.Next() {
 		var x summaryRow
 		var lat int64
-		if err := rows.Scan(&x.Group, &x.Label, &x.Requests, &x.CachedRequests, &x.TokensIn, &x.TokensOut, &x.CostMicros, &x.Errors, &lat); err != nil {
+		if err := rows.Scan(&x.Group, &x.Label, &x.Requests, &x.CachedRequests, &x.TokensIn, &x.TokensInCached, &x.TokensOut,
+			&x.CostMicros, &x.Errors, &lat); err != nil {
 			return nil, http.StatusInternalServerError, err
 		}
 		if x.Requests > 0 {
@@ -386,10 +389,11 @@ func (s *Server) usageExport(w http.ResponseWriter, r *http.Request, _ Claims) {
 	w.Header().Set("Content-Disposition", `attachment; filename="usage.csv"`)
 	cw := csv.NewWriter(w)
 	// csv.Writer buffers and remembers the first write error; it is checked once after Flush below.
-	_ = cw.Write([]string{"group", "requests", "cached_requests", "errors", "tokens_in", "tokens_out", "cost_micros", "cost", "avg_latency_ms"})
+	_ = cw.Write([]string{"group", "requests", "cached_requests", "errors", "tokens_in", "tokens_out", "cost_micros", "cost", "avg_latency_ms", "tokens_in_cached"})
 	for _, x := range rows {
 		_ = cw.Write([]string{csvSafe(x.Label), i(x.Requests), i(x.CachedRequests), i(x.Errors), i(x.TokensIn), i(x.TokensOut),
-			i(x.CostMicros), strconv.FormatFloat(float64(x.CostMicros)/1e6, 'f', 6, 64), strconv.FormatFloat(x.AvgLatencyMs, 'f', 1, 64)})
+			i(x.CostMicros), strconv.FormatFloat(float64(x.CostMicros)/1e6, 'f', 6, 64), strconv.FormatFloat(x.AvgLatencyMs, 'f', 1, 64),
+			i(x.TokensInCached)})
 	}
 	cw.Flush()
 	if err := cw.Error(); err != nil {
@@ -442,7 +446,8 @@ func (s *Server) usageEvents(w http.ResponseWriter, r *http.Request, _ Claims) {
 	}
 	limit, offset := clamp(queryInt(r, "limit", 50), 1, 200), clamp(queryInt(r, "offset", 0), 0, 1<<31)
 	rows, err := s.DB.QueryContext(r.Context(), `SELECT e.request_id, e.created_at, COALESCE(k.prefix, ''), e.model_alias,
-		COALESCE(pr.name, ''), e.upstream_model, e.prompt_tokens, e.completion_tokens, e.cost_micros, e.cached, e.latency_ms, e.ttft_ms, e.status
+		COALESCE(pr.name, ''), e.upstream_model, e.prompt_tokens, e.cached_prompt_tokens, e.completion_tokens,
+		e.cost_micros, e.cached, e.latency_ms, e.ttft_ms, e.status
 		FROM usage_events e LEFT JOIN api_keys k ON k.id = e.key_id LEFT JOIN providers pr ON pr.id = e.provider_id`+
 		where+" ORDER BY e.created_at DESC, e.request_id LIMIT ? OFFSET ?", append(args, limit, offset)...)
 	if err != nil {
@@ -451,25 +456,26 @@ func (s *Server) usageEvents(w http.ResponseWriter, r *http.Request, _ Claims) {
 	}
 	defer rows.Close()
 	type event struct {
-		RequestID        string    `json:"request_id"`
-		CreatedAt        time.Time `json:"created_at"`
-		KeyPrefix        string    `json:"key_prefix"`
-		Model            string    `json:"model"`
-		Provider         string    `json:"provider"`
-		UpstreamModel    string    `json:"upstream_model"`
-		PromptTokens     int       `json:"prompt_tokens"`
-		CompletionTokens int       `json:"completion_tokens"`
-		CostMicros       int64     `json:"cost_micros"`
-		Cached           bool      `json:"cached"`
-		LatencyMs        int       `json:"latency_ms"`
-		TTFTMs           int       `json:"ttft_ms"`
-		Status           int       `json:"status"`
+		RequestID          string    `json:"request_id"`
+		CreatedAt          time.Time `json:"created_at"`
+		KeyPrefix          string    `json:"key_prefix"`
+		Model              string    `json:"model"`
+		Provider           string    `json:"provider"`
+		UpstreamModel      string    `json:"upstream_model"`
+		PromptTokens       int       `json:"prompt_tokens"`
+		CachedPromptTokens int       `json:"cached_prompt_tokens"`
+		CompletionTokens   int       `json:"completion_tokens"`
+		CostMicros         int64     `json:"cost_micros"`
+		Cached             bool      `json:"cached"`
+		LatencyMs          int       `json:"latency_ms"`
+		TTFTMs             int       `json:"ttft_ms"`
+		Status             int       `json:"status"`
 	}
 	items := []event{}
 	for rows.Next() {
 		var e event
 		if err := rows.Scan(&e.RequestID, &e.CreatedAt, &e.KeyPrefix, &e.Model, &e.Provider, &e.UpstreamModel,
-			&e.PromptTokens, &e.CompletionTokens, &e.CostMicros, &e.Cached, &e.LatencyMs, &e.TTFTMs, &e.Status); err != nil {
+			&e.PromptTokens, &e.CachedPromptTokens, &e.CompletionTokens, &e.CostMicros, &e.Cached, &e.LatencyMs, &e.TTFTMs, &e.Status); err != nil {
 			serverErr(w, err)
 			return
 		}

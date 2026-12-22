@@ -38,6 +38,7 @@ type Limits struct {
 // Stats is the result of one streaming forward.
 type Stats struct {
 	PromptTokens     int
+	CachedTokens     int // part of PromptTokens read from the provider's prompt cache
 	CompletionTokens int
 	UsageReported    bool          // whether upstream reported usage
 	OutputEstimate   int           // completion tokens estimated from the forwarded output, for when upstream reports none
@@ -72,10 +73,7 @@ type chunk struct {
 	Choices []struct {
 		Delta Output `json:"delta"`
 	} `json:"choices"`
-	Usage *struct {
-		PromptTokens     int `json:"prompt_tokens"`
-		CompletionTokens int `json:"completion_tokens"`
-	} `json:"usage"`
+	Usage *Usage `json:"usage"`
 }
 
 // Forward reads SSE from src and writes it to w line by line, flushing as it goes.
@@ -126,6 +124,7 @@ func Forward(w http.ResponseWriter, src *bufio.Reader, start time.Time, cp *Capt
 				_ = json.Unmarshal(payload, &c)
 				if c.Usage != nil {
 					st.PromptTokens = c.Usage.PromptTokens
+					st.CachedTokens = c.Usage.CachedPromptTokens()
 					st.CompletionTokens = c.Usage.CompletionTokens
 					st.UsageReported = true
 				}
