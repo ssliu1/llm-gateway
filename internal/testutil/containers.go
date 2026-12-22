@@ -61,6 +61,16 @@ func NewRedis(t testing.TB) *redis.Client {
 // NewMySQL returns a connection to a freshly migrated database; every call creates a new database so tests do not affect each other.
 func NewMySQL(t testing.TB) *sql.DB {
 	t.Helper()
+	d := NewEmptyMySQL(t)
+	if err := db.Migrate(context.Background(), d, migrations.FS); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	return d
+}
+
+// NewEmptyMySQL is NewMySQL without the migrations, for tests of the migrations themselves.
+func NewEmptyMySQL(t testing.TB) *sql.DB {
+	t.Helper()
 	mysqlOnce.Do(func() {
 		ctx := context.Background()
 		c, err := tcmysql.Run(ctx, "mysql:8.0",
@@ -98,8 +108,5 @@ func NewMySQL(t testing.TB) *sql.DB {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { d.Close() })
-	if err := db.Migrate(ctx, d, migrations.FS); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
 	return d
 }

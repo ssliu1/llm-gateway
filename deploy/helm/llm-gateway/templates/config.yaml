@@ -11,6 +11,7 @@ data:
   ADMIN_USERNAME: {{ .Values.gateway.adminUsername | quote }}
   {{- /* int: Helm reads numbers from values files as floats and would print 1000000 as 1e+06. */}}
   DEFAULT_MAX_TOKENS: {{ .Values.gateway.defaultMaxTokens | int | quote }}
+  RUN_IDLE_SEC: {{ .Values.gateway.runIdleSeconds | int | quote }}
   UPSTREAM_HEADER_TIMEOUT_SEC: {{ .Values.gateway.upstreamHeaderTimeoutSec | quote }}
   STREAM_MAX_DURATION_SEC: {{ .Values.gateway.stream.maxDurationSeconds | quote }}
   UPSTREAM_FIRST_BYTE_TIMEOUT_SEC: {{ .Values.gateway.stream.firstByteTimeoutSeconds | quote }}

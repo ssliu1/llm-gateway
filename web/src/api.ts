@@ -193,6 +193,7 @@ export interface ApiKey {
   rpm: number;
   tpm: number;
   max_concurrency: number;
+  run_budget_micros: number;
   daily_budget_micros: number;
   monthly_budget_micros: number;
   model_allowlist: string[];
@@ -297,6 +298,20 @@ export interface UsageEvent {
   latency_ms: number;
   ttft_ms: number;
   status: number;
+}
+export interface Task {
+  run_id: string;
+  key_id: number;
+  key_prefix: string;
+  started_at: string;
+  last_at: string;
+  requests: number;
+  tokens_in: number;
+  tokens_in_cached: number;
+  tokens_out: number;
+  cost_micros: number;
+  cap_micros: number; // 0: none
+  stopped: boolean;
 }
 export interface AuditEntry {
   id: number;

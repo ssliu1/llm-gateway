@@ -7,6 +7,7 @@ import Sidebar from "./components/Sidebar";
 
 // Pages are loaded on demand so the first screen (login) does not download the charting and table code.
 const Live = lazy(() => import("./pages/Live"));
+const Tasks = lazy(() => import("./pages/Tasks"));
 const Topology = lazy(() => import("./pages/Topology"));
 const Chaos = lazy(() => import("./pages/Chaos"));
 const Playground = lazy(() => import("./pages/Playground"));
@@ -55,6 +56,7 @@ export default function App() {
       <Route element={<RequireAuth />}>
         <Route path="/" element={<Overview />} />
         <Route path="/live" element={<Live />} />
+        <Route path="/tasks" element={<Tasks />} />
         <Route path="/topology" element={<Topology />} />
         <Route path="/chaos" element={<Chaos />} />
         <Route path="/playground" element={<Playground />} />

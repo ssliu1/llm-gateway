@@ -86,6 +86,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /admin/api/chaos", s.authed(s.chaosList))
 	mux.HandleFunc("POST /admin/api/chaos/faults", s.authed(s.chaosInject))
 	mux.HandleFunc("GET /admin/api/overview", s.authed(s.overview))
+	mux.HandleFunc("GET /admin/api/tasks", s.authed(s.listTasks))
 	mux.HandleFunc("GET /admin/api/usage/summary", s.authed(s.usageSummary))
 	mux.HandleFunc("GET /admin/api/usage/events", s.authed(s.usageEvents))
 	mux.HandleFunc("GET /admin/api/usage/export.csv", s.authed(s.usageExport))

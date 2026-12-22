@@ -839,7 +839,7 @@
       "id": 11,
       "type": "timeseries",
       "title": "Rejections by limit",
-      "description": "Requests refused by a limit of the API key or organization: rpm, tpm, concurrency, budget_daily, budget_monthly, balance.",
+      "description": "Requests refused by a limit of the API key or organization: rpm, tpm, concurrency, run_budget (cap per agent task), budget_daily, budget_monthly, balance. _busy: the rest of the budget is held by running requests.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

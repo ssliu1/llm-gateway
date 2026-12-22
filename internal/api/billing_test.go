@@ -122,12 +122,13 @@ func TestClientDisconnectStillSettles(t *testing.T) {
 }
 
 func TestBudgetRejectsAfterLimit(t *testing.T) {
-	// chatBody costs a handful of micros; a daily budget of 1 micro is exhausted by the first request.
-	_, do := newEnv(t, setup{billing: true, balance: 5_000_000, dailyBudget: 1})
+	// The worst case of chatBody (its input and 5 output tokens at 2 micros) fits once, but not a second time.
+	worst := int64(len(chatBody)/4 + 5*2)
+	e, do := newEnv(t, setup{billing: true, balance: 5_000_000, dailyBudget: worst})
 	if r := do("/v1/chat/completions", chatBody, nil); r.StatusCode != 200 {
-		t.Fatalf("first request should pass, got %d", r.StatusCode)
+		t.Fatalf("first request should pass, got %d: %s", r.StatusCode, readAll(t, r))
 	}
-	time.Sleep(100 * time.Millisecond)
+	assertNothingHeld(t, e)
 	r := do("/v1/chat/completions", chatBody, nil)
 	body := readAll(t, r)
 	if r.StatusCode != 429 || !strings.Contains(body, "budget_daily_exceeded") {

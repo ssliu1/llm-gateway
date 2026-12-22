@@ -419,6 +419,9 @@ func (s *Server) usageEvents(w http.ResponseWriter, r *http.Request, _ Claims) {
 	from, to := timeRange(r)
 	where := " WHERE e.created_at >= ? AND e.created_at < ?"
 	args := []any{from, to}
+	if v := r.URL.Query().Get("run_id"); v != "" { // all calls of one task, whenever they were
+		where, args = " WHERE e.run_id = ?", []any{v}
+	}
 	if v := queryInt(r, "key_id", 0); v > 0 {
 		where, args = where+" AND e.key_id = ?", append(args, v)
 	}

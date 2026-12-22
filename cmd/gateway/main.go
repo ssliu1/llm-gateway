@@ -148,6 +148,11 @@ func run() error {
 		"longest_request", opt.LongestRequest(),
 		"stale_after", staleAfter)
 
+	runIdle, err := runIdleTime()
+	if err != nil {
+		return err
+	}
+
 	// Background workers stop together when run returns.
 	bgCtx, stopBackground := context.WithCancel(context.Background())
 	defer stopBackground()
@@ -174,7 +179,7 @@ func run() error {
 		Sem:      ratelimit.NewSemaphore(rdb, staleAfter),
 		Idem:     idem,
 		Billing:  bill,
-		Budget:   budget.New(rdb),
+		Budget:   budget.New(rdb, sqlDB, runIdle, staleAfter),
 		Cache:    cache.New(rdb, cacheTTL),
 		Semantic: semantic,
 		Usage:    uw,
@@ -261,6 +266,16 @@ func requestOptions() (api.Options, error) {
 		return opt, fmt.Errorf("CLIENT_WRITE_TIMEOUT_SEC must be a positive number of seconds, got %q", os.Getenv("CLIENT_WRITE_TIMEOUT_SEC"))
 	}
 	return opt, nil
+}
+
+// runIdleTime returns how long an agent task may pause before the same first message counts as a new task. With 0 every
+// call would be a task of its own, so the cap per task would do nothing.
+func runIdleTime() (time.Duration, error) {
+	idle := time.Duration(envInt("RUN_IDLE_SEC", 3600)) * time.Second
+	if idle <= 0 {
+		return 0, fmt.Errorf("RUN_IDLE_SEC must be a positive number of seconds, got %q", os.Getenv("RUN_IDLE_SEC"))
+	}
+	return idle, nil
 }
 
 // shutdownOptions reads the graceful shutdown settings. Setting both durations to 0 switches graceful shutdown off.

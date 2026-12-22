@@ -91,6 +91,29 @@ What went wrong, what I did about it, and what it costs. Numbers are explained i
   - Guess before the call what is cached: a wrong guess reserves too little, and the rest would be free.
   - A discount in percent: providers publish prices, not percentages.
 
+## A cap per agent task holds the money first
+
+- **Problem:** an agent in a loop can spend a lot in minutes. A daily budget notices late, and it stops everything else under the key too. The old budgets also looked first and counted later, so requests at the same time all saw room.
+- **Fix:**
+  - One Lua script checks the cap and holds the highest possible cost. After the call, a second one puts the real cost in its place. Daily and monthly budgets now use the same scripts.
+  - A task is recognized by its first user message, which an agent sends again with every call. `X-Run-Id` beats it. Only a hash is stored.
+  - Totals are added up from `usage_events`, also after Redis lost its data.
+- **Result:** I sent 50 calls at once against a cap of 500. Each could cost up to 100 and really cost 60.
+  - Check, then add: 3,000 spent, 2,500 over the cap.
+  - Hold, then correct: 420 spent, 0 over.
+  - Run it yourself: `go test ./internal/budget -run TestParallelCallsAgainstTheCap -v`
+- **Cost:**
+  - A call is refused if its *highest possible* cost doesn't fit. So a task can stop a bit before the cap, here at 420 of 500. A small `max_tokens` helps.
+  - Daily and monthly budgets also refuse earlier than before.
+  - Chat calls of keys without any budget need two Redis scripts instead of one, because their tasks are counted too. A key with a cap reads MySQL once per new task. I have not measured the effect on speed.
+  - The same first message under one key within an hour counts as one task, whatever the app. Agents with different first messages are separate tasks unless the app sends `X-Run-Id`.
+  - If Redis is down, there is no cap. The balance is still the hard limit.
+- **Why not something else:**
+  - Include the system prompt: many apps write the current time into it, so every call would be a new task and the cap would do nothing.
+  - Require `X-Run-Id`: then the cap only works for apps that were changed.
+  - Keep a second total in MySQL: two numbers for the same thing can disagree.
+  - One kind of `429`: SDKs would retry a task that is over, or give up on one that only has to wait a second.
+
 ## The Redis that holds balance copies does not persist
 
 - **Problem:** Redis can save itself to disk and load that file after a crash. An old file could bring back a balance that is too high, and the epoch check wouldn't notice.

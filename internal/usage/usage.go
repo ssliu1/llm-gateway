@@ -16,6 +16,7 @@ import (
 // Event maps to one row of the usage_events table.
 type Event struct {
 	RequestID          string
+	RunID              string // the agent task the call belongs to, "" if none
 	KeyID              int64
 	ProjectID          int64
 	OrgID              int64
@@ -147,16 +148,16 @@ func isTransientLockError(err error) bool {
 func (w *Writer) insert(ctx context.Context, evs []Event) error {
 	var sb strings.Builder
 	sb.WriteString(`INSERT IGNORE INTO usage_events (request_id, key_id, project_id, org_id, model_alias, provider_id,
-		upstream_model, prompt_tokens, cached_prompt_tokens, completion_tokens, cost_micros, cached, latency_ms, ttft_ms, status, created_at) VALUES `)
-	args := make([]any, 0, len(evs)*16)
+		upstream_model, prompt_tokens, cached_prompt_tokens, completion_tokens, cost_micros, cached, latency_ms, ttft_ms, status, run_id, created_at) VALUES `)
+	args := make([]any, 0, len(evs)*17)
 	for i, e := range evs {
 		if i > 0 {
 			sb.WriteByte(',')
 		}
-		sb.WriteString("(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+		sb.WriteString("(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
 		args = append(args, e.RequestID, e.KeyID, e.ProjectID, e.OrgID, e.ModelAlias, e.ProviderID,
 			e.UpstreamModel, e.PromptTokens, e.CachedPromptTokens, e.CompletionTokens, e.CostMicros, e.Cached, e.LatencyMs,
-			e.TTFTMs, e.Status, e.CreatedAt.UTC())
+			e.TTFTMs, e.Status, e.RunID, e.CreatedAt.UTC())
 	}
 	_, err := w.db.ExecContext(ctx, sb.String(), args...)
 	return err

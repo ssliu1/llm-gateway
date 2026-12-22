@@ -51,6 +51,7 @@ paths:
         A non-streaming request with `temperature` explicitly 0 may be answered from the cache (see `X-Cache`).
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/RunId"
         - $ref: "#/components/parameters/Traceparent"
       requestBody:
         required: true
@@ -139,6 +140,7 @@ paths:
         routed only to Anthropic providers answers 400 `endpoint_not_supported`.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/RunId"
         - $ref: "#/components/parameters/Traceparent"
       requestBody:
         required: true
@@ -188,6 +190,7 @@ paths:
         routed only to Anthropic providers answers 400 `endpoint_not_supported`.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/RunId"
         - $ref: "#/components/parameters/Traceparent"
       requestBody:
         required: true
@@ -308,6 +311,16 @@ components:
         it was charged.
       schema: { type: string }
       example: order-1234-summary
+    RunId:
+      name: X-Run-Id
+      in: header
+      required: false
+      description: |
+        Groups the calls of one agent task, for the cap per task of the API key. Without it, chat calls with the same
+        first user message are one task, and other calls belong to none. After an hour without a call (`RUN_IDLE_SEC`)
+        the same value starts a new task. Only a hash of it is stored.
+      schema: { type: string }
+      example: paper-research-42
     Traceparent:
       name: traceparent
       in: header
@@ -354,8 +367,11 @@ components:
         1,000,000). Not sent for cached, replayed or free requests.
       schema: { type: integer, format: int64 }
     Retry-After:
-      description: Seconds to wait. Sent with `rate_limit_*` errors, not with `budget_*` errors.
+      description: Seconds to wait. Sent with `rate_limit_*` and `*_busy` errors, not with `*budget*_exceeded` errors.
       schema: { type: integer }
+    X-Should-Retry:
+      description: Sent with `*budget*_exceeded` errors. Tells the OpenAI SDKs not to retry this 429.
+      schema: { type: string, const: "false" }
 
   responses:
     BadRequest:
@@ -453,11 +469,15 @@ components:
       description: |
         - `rate_limit_rpm`, `rate_limit_tpm`: the key's requests or tokens per minute are used up.
         - `rate_limit_concurrency`: too many requests of this key are running.
-        - `budget_daily_exceeded`, `budget_monthly_exceeded` (type `budget_error`, no `Retry-After`): the key's spending
-          limit is used up.
+        - `run_budget_exceeded`, `budget_daily_exceeded`, `budget_monthly_exceeded` (type `budget_error`, with
+          `x-should-retry: false`): the highest possible cost of this request does not fit under the key's spending limit
+          per agent task, day or month. Raise the limit or set a smaller `max_tokens`.
+        - `run_budget_busy`, `budget_daily_busy`, `budget_monthly_busy` (type `budget_error`, with `Retry-After`): it does
+          not fit right now, because running requests hold a part of that limit.
       headers:
         X-Request-Id: { $ref: "#/components/headers/X-Request-Id" }
         Retry-After: { $ref: "#/components/headers/Retry-After" }
+        X-Should-Retry: { $ref: "#/components/headers/X-Should-Retry" }
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
