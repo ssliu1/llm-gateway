@@ -1,6 +1,6 @@
 # Console screenshots
 
-All images show the light theme at 1440×900. They were taken from `make demo` with `SEED_DEMO_HISTORY=false`, so they
+All images show the dark theme at 1440×900. They were taken from `make demo` with `SEED_DEMO_HISTORY=false`, so they
 only show traffic that really went through the gateway. The providers are mocks, so nothing here is a measurement. The
 only credentials are the development defaults from `deploy/docker-compose.yml`; the Playground hides its key.
 
@@ -18,11 +18,11 @@ only credentials are the development defaults from `deploy/docker-compose.yml`; 
 | `providers.png` | Providers & models: state and last probe of each provider |
 | `usage.png` | Usage by model, with CSV export |
 | `audit.png` | Audit log: a `chaos.inject` entry opened to show before and after |
-| `trace.png` | Jaeger: one `gateway.request` trace with its child spans |
+| `trace.png` | Jaeger: one `gateway.request` trace with its child spans. This Jaeger has no dark theme, so the browser darkened the page |
 
 To retake them:
 
 1. Set `SEED_DEMO_HISTORY` to `"false"` in `deploy/docker-compose.demo.yml` and run `make demo`.
 2. Wait at least an hour, so the "1 hour" view is full.
-3. Capture each page at 1440×900 in the light theme.
+3. Capture each page at 1440×900 in the dark theme.
 4. For Chaos and Topology, start a 503 outage on `mock-a` and wait about 25 seconds.
