@@ -72,6 +72,15 @@ function Detail({ e }: { e: LiveEvent }) {
             label: "Tokens",
             children: <span className="num">{`${num(e.prompt_tokens)} in / ${num(e.completion_tokens)} out`}</span>,
           },
+          ...(e.cached_prompt_tokens > 0
+            ? [
+                {
+                  key: "ci",
+                  label: "Cached input",
+                  children: <span className="num">{`${num(e.cached_prompt_tokens)} tokens`}</span>,
+                },
+              ]
+            : []),
           { key: "c", label: "Cost", children: <span className="num">{money(e.cost_micros)}</span> },
           ...(e.stream
             ? [{ key: "f", label: "First token", children: <span className="num">{ms(e.ttft_ms)}</span> }]

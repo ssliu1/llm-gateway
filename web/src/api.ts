@@ -128,6 +128,7 @@ export interface LiveEvent {
   latency_ms: number;
   ttft_ms: number;
   prompt_tokens: number;
+  cached_prompt_tokens: number;
   completion_tokens: number;
   cost_micros: number;
   stages: LiveStage[] | null;
@@ -232,6 +233,7 @@ export interface Price {
   provider_name: string;
   upstream_model: string;
   input_per_mtok_micros: number;
+  cached_input_per_mtok_micros: number | null; // null: same as input
   output_per_mtok_micros: number;
   effective_from: string;
 }
@@ -274,6 +276,7 @@ export interface SummaryRow {
   requests: number;
   cached_requests: number;
   tokens_in: number;
+  tokens_in_cached: number;
   tokens_out: number;
   cost_micros: number;
   errors: number;
@@ -287,6 +290,7 @@ export interface UsageEvent {
   provider: string;
   upstream_model: string;
   prompt_tokens: number;
+  cached_prompt_tokens: number;
   completion_tokens: number;
   cost_micros: number;
   cached: boolean;
