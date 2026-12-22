@@ -8,7 +8,7 @@ only credentials are the development defaults from `deploy/docker-compose.yml`; 
 | --- | --- |
 | `chaos-failover.gif` | Chaos: a 503 outage on `mock-a`, the breaker opens, traffic moves to `mock-b`, then Reset and recovery (55 seconds, played at double speed) |
 | `overview.png` | Overview (1 hour): four numbers with their change, one chart for the chosen number, models and providers |
-| `live.png` | Requests, paused: time, status, model, provider, key, latency, tokens and cost; a 404 stands out |
+| `live.png` | Requests: time, status, model, provider, key, latency, tokens and cost; a 404 stands out |
 | `drawer.png` | Request details: where the time went, tokens, cost and a link to the trace |
 | `topology.png` | Topology with `mock-a` down (red) and `mock-b` carrying the chat traffic |
 | `chaos.png` | Chaos during the same outage: the breaker log, `mock-a` down and `mock-b` taking over in the request chart |
