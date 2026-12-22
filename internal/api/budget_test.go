@@ -288,6 +288,18 @@ func TestBudgetWithRedisDown(t *testing.T) {
 	assertSettled(t, e)
 }
 
+// The same for the daily budget.
+func TestDailyBudgetSurvivesARedisRestart(t *testing.T) {
+	body := taskBody("hi", "")
+	e, do := newEnv(t, setup{billing: true, balance: 10_000_000, dailyBudget: worstCase(body) + 1})
+	readAll(t, do("/v1/chat/completions", body, nil))
+	runIDs(t, e, 1) // waits for the usage row
+	e.rdb.FlushAll(t.Context())
+	if code, _ := errorOf(t, do("/v1/chat/completions", body, nil)); code != "budget_daily_exceeded" {
+		t.Fatalf("the restart gave the key a fresh budget: %s", code)
+	}
+}
+
 // Redis keeps nothing on disk. After a restart the task goes on with the total from MySQL.
 func TestCapSurvivesARedisRestart(t *testing.T) {
 	body := taskBody("hi", "")

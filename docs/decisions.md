@@ -114,11 +114,21 @@ What went wrong, what I did about it, and what it costs. Numbers are explained i
   - Keep a second total in MySQL: two numbers for the same thing can disagree.
   - One kind of `429`: SDKs would retry a task that is over, or give up on one that only has to wait a second.
 
+## Budgets survive a Redis restart
+
+- **Problem:** Redis saves nothing. After a restart, every daily and monthly budget started again at 0.
+- **Fix:** if Redis doesn't know a total, read it from MySQL. Older hours come from the hourly totals, the last hours from the single calls. A call that ends never creates a total, because then it would contain only that call.
+- **Cost:**
+  - A key with a limit reads MySQL once per new day and month, and after a restart. Several calls at once can all do it.
+  - Usage rows are written about a second late. A call that ended just before the restart can be missing.
+  - If MySQL doesn't answer either, the budget isn't checked for that call. The balance needs MySQL too, so the call is refused there.
+- **Why not something else:** let Redis save to disk: an old file could bring back a balance that is too high, see the next entry.
+
 ## The Redis that holds balance copies does not persist
 
 - **Problem:** Redis can save itself to disk and load that file after a crash. An old file could bring back a balance that is too high, and the epoch check wouldn't notice.
 - **Fix:** this Redis never saves to disk. After a restart it is empty, and every balance is loaded from MySQL again.
-- **Cost:** a restart also empties limits, the cache and the memory of finished requests. The ledger still stops double charges.
+- **Cost:** a restart also empties rate limits, the cache and the memory of finished requests. The ledger still stops double charges.
 
 ## Folding claims the rows it adds
 

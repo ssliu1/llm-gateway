@@ -21,6 +21,7 @@
 - If a provider reports no usage, it is estimated. Before, the request was almost free.
 - A key can have a cap per agent task. No change in the app is needed. The console shows the tasks under **Tasks**.
 - Daily and monthly budgets can no longer be passed by many requests at once. A request is now refused if its highest possible cost doesn't fit, so earlier than before.
+- Daily and monthly budgets survive a Redis restart. Before, they started again at 0.
 - Cached answers are served even when a budget is used up. They cost nothing.
 - The tokens-per-minute limit now also works for requests larger than the limit.
 - Old hourly totals no longer shrink after a cleanup and a restart. Totals that are already wrong can't be repaired.
