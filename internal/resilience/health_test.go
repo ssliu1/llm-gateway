@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -94,8 +95,8 @@ func TestProbeTreats401AsUpAnd429AsDown(t *testing.T) {
 	status.Store(401)
 	c, _ := newChecker(t, &status, time.Second)
 	p := c.Holder.Load().Providers[1]
-	if st := c.probe(context.Background(), p); !st.OK {
-		t.Fatalf("401 means the provider is up: %+v", st)
+	if st := c.probe(context.Background(), p); !st.OK || !strings.Contains(st.Err, "401") {
+		t.Fatalf("401 means the provider is up but refuses the key: %+v", st)
 	}
 	status.Store(429)
 	if st := c.probe(context.Background(), p); st.OK {
