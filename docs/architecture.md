@@ -126,7 +126,7 @@ A key can have three spending limits: per agent task, per day and per month. `0`
   - `run_budget_exceeded` (`budget_daily_exceeded`, `budget_monthly_exceeded`): it can't fit. The header `x-should-retry: false` stops the OpenAI SDKs from retrying.
   - `run_budget_busy` (`budget_daily_busy`, `budget_monthly_busy`): running requests hold the rest. Try again in a second.
 - A hold left over from a crash ends after the stale-after time.
-- **Redis restarted:** it saves nothing, so totals it doesn't know are read from MySQL: older hours from `usage_hourly`, the last hours from `usage_events`. Calls that were running at that moment are missing until they end.
+- **Redis restarted:** it saves nothing, so totals it doesn't know are read from MySQL: older hours from `usage_hourly`, the last hours from `usage_events`. A call that was running at that moment does the same when it ends, and adds its own cost.
 - **Redis is down:** budgets are not checked, and these calls belong to no task. The balance in MySQL is still the hard limit.
 
 ### A cap per agent task
@@ -143,6 +143,7 @@ An agent makes many calls for one job. In the code and the database such a task 
 - Agents of one job that start with different messages count as separate tasks, unless the app sends `X-Run-Id`.
 - The same first message under one key within the pause counts together, whatever the app.
 - If an app drops or changes the first user message, a new task starts.
+- The OpenAI Python SDK retries `run_budget_busy` only twice, within about 2 seconds. An app that makes long calls in parallel needs a higher `max_retries`.
 - If the cap is below the highest possible cost of one call, every call is refused. Without `max_tokens`, that cost includes 4096 output tokens.
 
 ### Output limit

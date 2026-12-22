@@ -50,6 +50,7 @@ type Call struct {
 	ID     string // request id
 	KeyID  int64
 	Run    string // from RunHash; "" if the call belongs to no task
+	RunID  string // for Correct: Result.RunID of the hold
 	Amount int64  // worst-case cost
 	Limits Limits
 	At     time.Time // decides which day and month the call belongs to
@@ -103,6 +104,12 @@ local function held(key)
   return tonumber(redis.call('GET', key .. ':held') or '0')
 end
 `
+
+// How long the counters of a day and a month live in Redis, in seconds.
+const (
+	dayLifetime   = 48 * 3600
+	monthLifetime = 40 * 24 * 3600
+)
 
 const (
 	statusUnknown  = -1
@@ -180,15 +187,30 @@ return {0, 0, id, 0, 0}
 `)
 
 // correctScript replaces the hold by the real cost. KEYS: task, day, month. ARGV: 1 member, 2 cost, 3 hold ttl ms,
-// 4 idle ms.
-// The cost is added even if the hold is gone. But a total that is not in Redis is left alone: the next call that needs
-// it reads it from MySQL, where this cost is about to be written. Adding here would start it at this cost alone.
+// 4 idle ms, 5-7 the totals of the task, the day and the month without this call if they are not in Redis, 8 task id,
+// 9 and 10 lifetimes of the day and month counters in seconds.
+// A total can be missing because Redis restarted while the call was running. ” then returns the number of the total and
+// changes nothing, so the caller can read it; 'skip' leaves it alone. The cost is added even if the hold is gone.
+// Returns 0 when done.
 var correctScript = redis.NewScript(helpers + `
+local missing = {}
+for i, key in ipairs(KEYS) do
+  missing[i] = key ~= '' and redis.call('EXISTS', key) == 0
+  if missing[i] and ARGV[4 + i] == '' then return i end
+end
 for i, key in ipairs(KEYS) do
   if key ~= '' then
     drop(key, ARGV[1])
-    if redis.call('EXISTS', key) == 0 then
-      -- unknown total, see above
+    local skip = missing[i] and ARGV[4 + i] == 'skip'
+    if missing[i] and not skip then
+      if i == 1 then
+        redis.call('HSET', key, 'id', ARGV[8], 'spent', ARGV[5])
+      else
+        redis.call('SET', key, ARGV[4 + i], 'EX', ARGV[7 + i])
+      end
+    end
+    if skip then
+      -- nobody needs this total now
     elseif i == 1 then
       redis.call('HINCRBY', key, 'spent', ARGV[2])
       redis.call('HSET', key, 'last', now)
@@ -198,7 +220,7 @@ for i, key in ipairs(KEYS) do
     end
   end
 end
-return 1
+return 0
 `)
 
 // keys returns the names of the task, day and month counters. Days and months are UTC, so they start again by
@@ -211,6 +233,16 @@ func (c Call) keys() []string {
 	return []string{task,
 		fmt.Sprintf("budget:%d:d:%s", c.KeyID, at.Format("20060102")),
 		fmt.Sprintf("budget:%d:m:%s", c.KeyID, at.Format("200601"))}
+}
+
+func (c Call) dayStart() time.Time {
+	at := c.At.UTC()
+	return time.Date(at.Year(), at.Month(), at.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+func (c Call) monthStart() time.Time {
+	at := c.At.UTC()
+	return time.Date(at.Year(), at.Month(), 1, 0, 0, 0, 0, time.UTC)
 }
 
 func (c Call) member() string { return c.ID + ":" + strconv.FormatInt(c.Amount, 10) }
@@ -239,7 +271,7 @@ func (s *Store) Hold(ctx context.Context, c Call) (Result, error) {
 	for {
 		v, err := holdScript.Run(ctx, s.rdb, names, c.member(), c.Amount, s.holdTTL.Milliseconds(), s.idle.Milliseconds(),
 			c.Limits.Run, c.Limits.Daily, c.Limits.Monthly, past.id, unknown, past.spent, past.age.Milliseconds(),
-			day, month, int64((48 * time.Hour).Seconds()), int64((40 * 24 * time.Hour).Seconds())).Slice()
+			day, month, dayLifetime, monthLifetime).Slice()
 		if err != nil {
 			return Result{}, fmt.Errorf("hold budget: %w", err)
 		}
@@ -249,7 +281,6 @@ func (s *Store) Hold(ctx context.Context, c Call) (Result, error) {
 		case statusUnknown:
 			// Usually a new task or a new day. But after a Redis restart it can also be one that has already spent money,
 			// and it must not get a fresh limit. If MySQL does not answer, nothing is written, so the next call asks again.
-			at := c.At.UTC()
 			switch scopes[n(1)-1] {
 			case ScopeRun:
 				found, err := s.findRun(ctx, c.Run)
@@ -261,9 +292,9 @@ func (s *Store) Hold(ctx context.Context, c Call) (Result, error) {
 				}
 				unknown = "start"
 			case ScopeDaily:
-				day, err = s.spentSince(ctx, c.KeyID, time.Date(at.Year(), at.Month(), at.Day(), 0, 0, 0, 0, time.UTC))
+				day, err = s.spentSince(ctx, c.KeyID, c.dayStart())
 			case ScopeMonthly:
-				month, err = s.spentSince(ctx, c.KeyID, time.Date(at.Year(), at.Month(), 1, 0, 0, 0, 0, time.UTC))
+				month, err = s.spentSince(ctx, c.KeyID, c.monthStart())
 			}
 			if err != nil {
 				return Result{}, err
@@ -277,12 +308,56 @@ func (s *Store) Hold(ctx context.Context, c Call) (Result, error) {
 }
 
 // Correct ends a call: its hold is removed and the real cost is counted. cost is 0 if nothing was charged.
+//
+// It must be called before the usage event of the call is recorded. If Redis restarted while the call was running, the
+// total is read from MySQL here and this cost is added to it. The next call cannot do that: an agent sends it at once,
+// but usage events are written about a second late, so this cost would be missing for good.
 func (s *Store) Correct(ctx context.Context, c Call, cost int64) error {
-	err := correctScript.Run(ctx, s.rdb, c.keys(), c.member(), cost, s.holdTTL.Milliseconds(), s.idle.Milliseconds()).Err()
-	if err != nil {
-		return fmt.Errorf("record budget spend: %w", err)
+	const skip = "skip"
+	totals := []string{"", "", ""} // task, day, month; "" means: ask if it is missing
+	if c.Limits.Run <= 0 || c.RunID == "" {
+		totals[0] = skip
 	}
-	return nil
+	if c.Limits.Daily <= 0 {
+		totals[1] = skip
+	}
+	if c.Limits.Monthly <= 0 {
+		totals[2] = skip
+	}
+	var readErr error
+	for {
+		missing, err := correctScript.Run(ctx, s.rdb, c.keys(), c.member(), cost, s.holdTTL.Milliseconds(), s.idle.Milliseconds(),
+			totals[0], totals[1], totals[2], c.RunID, dayLifetime, monthLifetime).Int()
+		if err != nil {
+			return fmt.Errorf("record budget spend: %w", err)
+		}
+		if missing == 0 {
+			return readErr
+		}
+		var total string
+		switch scopes[missing-1] {
+		case ScopeRun:
+			total, err = s.spentByRun(ctx, c.RunID)
+		case ScopeDaily:
+			total, err = s.spentSince(ctx, c.KeyID, c.dayStart())
+		case ScopeMonthly:
+			total, err = s.spentSince(ctx, c.KeyID, c.monthStart())
+		}
+		if err != nil {
+			total, readErr = skip, err // still count the cost under the other limits
+		}
+		totals[missing-1] = total
+	}
+}
+
+// spentByRun adds up what a task has spent.
+func (s *Store) spentByRun(ctx context.Context, runID string) (string, error) {
+	var spent int64
+	err := s.db.QueryRowContext(ctx, "SELECT COALESCE(SUM(cost_micros), 0) FROM usage_events WHERE run_id = ?", runID).Scan(&spent)
+	if err != nil {
+		return "", fmt.Errorf("read spending of the task from usage events: %w", err)
+	}
+	return strconv.FormatInt(spent, 10), nil
 }
 
 // spentSince adds up what a key has spent since the start of a day or month. The hourly totals keep this cheap for a
