@@ -14,6 +14,7 @@ import (
 
 	"github.com/ssliu1/llm-gateway/internal/budget"
 	"github.com/ssliu1/llm-gateway/internal/mockprovider"
+	"github.com/ssliu1/llm-gateway/internal/usage"
 )
 
 // taskBody is the first call of an agent task: 10 output tokens at most, 2 micros each, plus its own size as input.
@@ -286,6 +287,26 @@ func TestBudgetWithRedisDown(t *testing.T) {
 		t.Errorf("task %q, want none", ids[0])
 	}
 	assertSettled(t, e)
+}
+
+// Redis restarts while a call runs. The agent sends the next call at once, before the usage row of the first is written.
+func TestCallRunningDuringARedisRestartCounts(t *testing.T) {
+	body := taskBody("hi", "")
+	e, do := newEnv(t, setup{billing: true, balance: 10_000_000, runBudget: worstCase(body) + 25})
+	e.h.Usage = usage.NewWriter(e.db, 1000, 1000, time.Hour, nil) // not running, so no row is ever written
+	e.useUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		e.rdb.FlushAll(r.Context())
+		replyJSON(`{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":10}}`)(w, r) // costs 30
+	})
+	if resp := do("/v1/chat/completions", body, nil); resp.StatusCode != 200 {
+		t.Fatalf("status %d: %s", resp.StatusCode, readAll(t, resp))
+	} else {
+		readAll(t, resp)
+	}
+	assertNothingHeld(t, e)
+	if code, msg := errorOf(t, do("/v1/chat/completions", body, nil)); code != "run_budget_exceeded" {
+		t.Fatalf("the cost of the running call was lost: %s %s", code, msg)
+	}
 }
 
 // The same for the daily budget.

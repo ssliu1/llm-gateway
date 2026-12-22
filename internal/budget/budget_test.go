@@ -245,6 +245,29 @@ func TestTaskSurvivesARedisRestart(t *testing.T) {
 	}
 }
 
+// Redis restarts while a call of a task runs. The agent sends its next call at once, before the usage event of the first
+// one is written, so MySQL alone would not know its cost.
+func TestCallRunningDuringARedisRestartCounts(t *testing.T) {
+	s, rdb, d := newStore(t, time.Hour, time.Minute)
+	first := callOf(1, 100, 500)
+	id := hold(t, s, first).RunID
+	first.RunID = id
+	correct(t, s, first, 100)
+	if _, err := d.Exec(`INSERT INTO usage_events (request_id, key_id, project_id, org_id, model_alias, cost_micros, status, run_id, created_at)
+		VALUES ('req-1', 1, 1, 1, 'm', 100, 200, ?, ?)`, id, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	// Two calls run during the restart. Both must count, and the first one's cost only once.
+	second, third := callOf(2, 150, 500), callOf(3, 150, 500)
+	second.RunID, third.RunID = hold(t, s, second).RunID, hold(t, s, third).RunID
+	rdb.FlushAll(t.Context())
+	correct(t, s, second, 150)
+	correct(t, s, third, 150)
+	if r := hold(t, s, callOf(4, 101, 500)); r.Refused != ScopeRun || r.Busy || r.Spent != 400 || r.RunID != id {
+		t.Fatalf("want 400 spent by task %s, got %+v", id, r)
+	}
+}
+
 func TestDailyAndMonthlyBudget(t *testing.T) {
 	s, _, _ := newStore(t, time.Hour, time.Minute)
 	day1 := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
@@ -335,11 +358,11 @@ func TestBudgetsSurviveARedisRestart(t *testing.T) {
 	// Redis restarts while that call runs. When it ends, the counter must not start again at its cost alone.
 	rdb.FlushAll(t.Context())
 	correct(t, s, running, 10)
-	event("running", 1, 10, time.Now())
-	month += 10
+	month += 10 // its usage event is not written yet
 	if r := refused(3, Limits{Monthly: month}); r.Refused != ScopeMonthly || r.Spent != month {
 		t.Fatalf("after the restart: %+v, want %d spent", r, month)
 	}
+	event("running", 1, 10, time.Now())
 	if now.Hour() >= 3 { // so that the hourly row of the month is not a part of today, unless today is the first
 		today := int64(50)
 		if now.Day() == 1 {
@@ -361,7 +384,10 @@ func TestUnknownTotalIsNotGuessed(t *testing.T) {
 		if _, err := s.Hold(t.Context(), c); err == nil {
 			t.Errorf("%+v: want an error", l)
 		}
-		correct(t, s, c, 100)
+		c.RunID = c.Run + "-1"
+		if err := s.Correct(t.Context(), c, 100); err == nil {
+			t.Errorf("%+v: want an error for the correction too", l)
+		}
 	}
 	if keys, _ := rdb.Keys(t.Context(), "*").Result(); len(keys) != 0 {
 		t.Errorf("written: %v", keys)

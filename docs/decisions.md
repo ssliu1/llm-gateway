@@ -117,7 +117,7 @@ What went wrong, what I did about it, and what it costs. Numbers are explained i
 ## Budgets survive a Redis restart
 
 - **Problem:** Redis saves nothing. After a restart, every daily and monthly budget started again at 0.
-- **Fix:** if Redis doesn't know a total, read it from MySQL. Older hours come from the hourly totals, the last hours from the single calls. A call that ends never creates a total, because then it would contain only that call.
+- **Fix:** if Redis doesn't know a total, read it from MySQL. Older hours come from the hourly totals, the last hours from the single calls. A call that was running during the restart does the same when it ends, and adds its own cost. Leaving that to the next call failed in a live test: an agent sends it at once, before the usage row is written.
 - **Cost:**
   - A key with a limit reads MySQL once per new day and month, and after a restart. Several calls at once can all do it.
   - Usage rows are written about a second late. A call that ended just before the restart can be missing.

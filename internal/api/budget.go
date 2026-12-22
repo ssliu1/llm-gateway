@@ -24,7 +24,7 @@ func (c *call) holdBudget() bool {
 	t0 := time.Now()
 	res, err := h.Budget.Hold(c.ctx, st.budgetCall)
 	st.mark("budget", t0)
-	st.runID = res.RunID
+	st.runID, st.budgetCall.RunID = res.RunID, res.RunID
 	if err != nil {
 		st.budgetHeld = true // perhaps: the answer may have been lost on its way back
 		st.log.Warn("budget check failed, continuing", "err", err)
