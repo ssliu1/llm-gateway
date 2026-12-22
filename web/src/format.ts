@@ -17,9 +17,11 @@ export const ms = (v: number) => (v >= 1000 ? `${(v / 1000).toFixed(2)} s` : `${
 export const compact = (n: number) =>
   Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(n);
 
-// Two decimals in every row, so the amounts of a list line up.
+// Two decimals, for totals and for lists where the amounts should line up.
 export const roundMoney = (micros: number) =>
-  micros > 0 && micros < 10_000 ? "< $0.01" : `$${(micros / 1_000_000).toFixed(2)}`;
+  micros > 0 && micros < 10_000
+    ? "< $0.01"
+    : `$${(micros / 1_000_000).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 // Short form for chart axes: $0.05, $1.5, $20.
 export const axisMoney = (micros: number) =>

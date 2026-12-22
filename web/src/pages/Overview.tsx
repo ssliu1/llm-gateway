@@ -208,7 +208,7 @@ export default function Overview() {
     {
       key: "spend",
       label: "Spend",
-      value: money(totals.cost_micros),
+      value: roundMoney(totals.cost_micros),
       current: totals.cost_micros,
       previous: previous.cost_micros,
       sub: `${pct(totals.cache_hit_rate)} from cache`,

@@ -86,7 +86,9 @@ export default function Live() {
           onChange={(e) => !e.target.value && setText("")}
         />
         <span className="toolbar-end muted">
-          {connected ? (
+          {paused ? (
+            <State label="Paused" color={palette.textMuted} />
+          ) : connected ? (
             <State label="Live" color={palette.ok} />
           ) : (
             <State label="Connecting…" color={palette.textMuted} />

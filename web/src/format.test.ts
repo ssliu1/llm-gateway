@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compact, money, ms, num, pct } from "./format";
+import { compact, money, ms, num, pct, roundMoney } from "./format";
 import { toMicros } from "./components/hooks";
 
 // Built with the same locale as the code under test, so the tests pass on machines with another number format.
@@ -19,6 +19,15 @@ describe("money", () => {
 
   it("shows zero without extra decimals", () => {
     expect(money(0)).toBe(`$${local(0, 2)}`);
+  });
+});
+
+describe("roundMoney", () => {
+  it("always has two decimals and does not round a tiny amount to zero", () => {
+    expect(roundMoney(670_500)).toBe(`$${local(0.67, 2)}`);
+    expect(roundMoney(1_234_567_890)).toBe(`$${local(1234.57, 2)}`);
+    expect(roundMoney(42)).toBe("< $0.01");
+    expect(roundMoney(0)).toBe(`$${local(0, 2)}`);
   });
 });
 

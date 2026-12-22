@@ -3,7 +3,6 @@ import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import Overview from "./Overview";
 import type { Overview as OverviewData, Topology } from "../api";
-import { money } from "../format";
 import { json, renderConsole, stubFetch } from "../test/helpers";
 
 const noTraffic: OverviewData = {
@@ -66,7 +65,7 @@ it("shows the error and loads the data on a retry", async () => {
   healthy = true;
   await userEvent.click(screen.getByRole("button", { name: /Try again/ }));
 
-  expect(await screen.findByText(money(42))).toBeTruthy();
+  expect(await screen.findByText("< $0.01")).toBeTruthy();
   expect(screen.queryByText("database is down")).toBeNull();
 });
 
