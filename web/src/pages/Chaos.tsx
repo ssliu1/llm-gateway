@@ -1,9 +1,12 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Alert, Button, Col, Row, Space, Tag } from "antd";
-import { Area, AreaChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Button } from "antd";
+import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import dayjs from "dayjs";
-import { get, post, type ChaosTarget, type Faults, type Meta } from "../api";
+import { get, post, type ChaosTarget, type Faults, type Meta, type Topology } from "../api";
+import ChartTip from "../components/ChartTip";
 import PageTitle from "../components/PageTitle";
+import { providerState } from "../components/providerState";
+import State from "../components/State";
 import { EmptyState, ErrorState, LoadingState } from "../components/States";
 import TopologyGraph from "../components/TopologyGraph";
 import { useAction } from "../components/hooks";
@@ -11,9 +14,9 @@ import { useTopology } from "../components/useTopology";
 import { useTheme } from "../useTheme";
 
 const NONE: Partial<Faults> = {};
-const SCENARIOS: { label: string; hint: string; faults: Partial<Faults>; danger?: boolean }[] = [
-  { label: "503 outage", hint: "Every request fails immediately", faults: { down: true }, danger: true },
-  { label: "Hang", hint: "Accepts the request and never answers", faults: { hang: true }, danger: true },
+const SCENARIOS: { label: string; hint: string; faults: Partial<Faults> }[] = [
+  { label: "503 outage", hint: "Every request fails immediately", faults: { down: true } },
+  { label: "Hang", hint: "Accepts the request and never answers", faults: { hang: true } },
   { label: "Slow", hint: "3 s before the first token", faults: { first_token_delay_ms: 3000 } },
   { label: "50% errors", hint: "Half of the requests fail with 500", faults: { error_rate: 0.5, error_status: 500 } },
 ];
@@ -29,38 +32,27 @@ function describe(f: Faults | null): string {
   return parts.length ? parts.join(", ") : "healthy";
 }
 
-const isHealthy = (f: Faults | null) => describe(f) === "healthy";
-
-function TargetCard({
-  t,
-  onInject,
-  busy,
-}: {
-  t: ChaosTarget;
-  onInject: (faults: Partial<Faults>) => void;
-  busy: boolean;
-}) {
-  const healthy = isHealthy(t.faults);
+// One mock provider with the buttons that break it.
+function Target({ t, onInject, busy }: { t: ChaosTarget; onInject: (faults: Partial<Faults>) => void; busy: boolean }) {
+  const { palette } = useTheme();
+  const fault = describe(t.faults);
+  const healthy = fault === "healthy";
   return (
-    <div className="panel" style={{ padding: 16, marginBottom: 12 }}>
-      <Space style={{ justifyContent: "space-between", width: "100%" }}>
-        <strong>{t.providers.join(", ")}</strong>
-        {!t.reachable ? (
-          <Tag color="default">unreachable</Tag>
-        ) : healthy ? (
-          <Tag color="success">healthy</Tag>
+    <div className="chaos-target">
+      <div className="chaos-target-head">
+        <b>{t.providers.join(", ")}</b>
+        {t.reachable ? (
+          <State label={healthy ? "No fault" : fault} color={healthy ? palette.ok : palette.err} />
         ) : (
-          <Tag color="error">{describe(t.faults)}</Tag>
+          <State label="Unreachable" color={palette.textMuted} />
         )}
-      </Space>
-      <div className="mono muted" style={{ margin: "4px 0 12px" }}>
-        {t.base_url}
       </div>
-      <Space wrap>
+      <div className="mono muted">{t.base_url}</div>
+      <div className="chaos-buttons">
         {SCENARIOS.map((s) => (
           <Button
             key={s.label}
-            danger={s.danger}
+            size="small"
             disabled={!t.reachable || busy}
             title={s.hint}
             onClick={() => onInject(s.faults)}
@@ -68,18 +60,92 @@ function TargetCard({
             {s.label}
           </Button>
         ))}
-        <Button type="primary" disabled={!t.reachable || busy || healthy} onClick={() => onInject(NONE)}>
+        <Button
+          size="small"
+          type={healthy ? "default" : "primary"}
+          disabled={!t.reachable || busy || healthy}
+          onClick={() => onInject(NONE)}
+        >
           Reset
         </Button>
-      </Space>
+      </div>
     </div>
   );
 }
 
-interface Sample {
-  t: number;
-  [provider: string]: number;
+// Request rate of each provider over the last 90 seconds, counted by the gateway, so the chart is full on arrival. All
+// rows share one scale: when a provider goes down, its row empties and the row of the backup fills.
+function ProviderRates({ data }: { data: Topology }) {
+  const { palette } = useTheme();
+  const { bucket_sec: step, end, counts } = data.timeline;
+  const buckets = 30;
+  const rate = (provider: string, i: number) => (counts[provider]?.[i] ?? 0) / step;
+  const highest = Math.max(1, ...data.providers.flatMap((p) => (counts[p.name] ?? []).map((n) => n / step)));
+  return (
+    <>
+      {data.providers.map((p, row) => {
+        const points = Array.from({ length: buckets }, (_, i) => ({
+          time: new Date(end).getTime() - (buckets - 1 - i) * step * 1000,
+          rate: rate(p.name, i),
+        }));
+        const isLast = row === data.providers.length - 1;
+        return (
+          <div key={p.id} className="rate-row">
+            <div>
+              <div>{p.name}</div>
+              <State {...providerState(p, palette)} />
+            </div>
+            <div style={{ height: isLast ? 84 : 60 }}>
+              <ResponsiveContainer>
+                <AreaChart data={points} margin={{ top: 4, right: 0, bottom: 0, left: 0 }}>
+                  <CartesianGrid vertical={false} stroke={palette.grid} />
+                  <XAxis
+                    dataKey="time"
+                    hide={!isLast}
+                    height={24}
+                    tickFormatter={(t) => dayjs(t).format("HH:mm:ss")}
+                    tick={{ fontSize: 12, fill: palette.textMuted }}
+                    tickLine={false}
+                    axisLine={{ stroke: palette.border }}
+                    minTickGap={60}
+                  />
+                  <YAxis hide domain={[0, highest]} />
+                  <Tooltip
+                    isAnimationActive={false}
+                    cursor={{ stroke: palette.textMuted, strokeWidth: 1 }}
+                    content={({ active, payload }) => {
+                      const point = payload?.[0]?.payload as (typeof points)[number] | undefined;
+                      if (!active || !point) return null;
+                      const value = `${point.rate.toFixed(1)}/s`;
+                      return (
+                        <ChartTip
+                          title={dayjs(point.time).format("HH:mm:ss")}
+                          rows={[{ name: p.name, color: palette.data, value }]}
+                        />
+                      );
+                    }}
+                  />
+                  <Area
+                    type="step"
+                    dataKey="rate"
+                    stroke={palette.data}
+                    strokeWidth={1.5}
+                    fill={palette.data}
+                    fillOpacity={0.1}
+                    dot={false}
+                    isAnimationActive={false}
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+        );
+      })}
+    </>
+  );
 }
+
+const BREAKER_WORDS: Record<string, string> = { closed: "closed", half_open: "half-open", open: "open" };
 
 export default function Chaos() {
   const qc = useQueryClient();
@@ -99,17 +165,6 @@ export default function Chaos() {
   });
 
   const data = topo.data;
-  // Request rate per provider over the last 90 seconds, computed by the gateway so the chart is full on arrival.
-  const samples: Sample[] = [];
-  if (data) {
-    const { bucket_sec: step, end, counts } = data.timeline;
-    const endMs = new Date(end).getTime();
-    for (let i = 0; i < 30; i++) {
-      const s: Sample = { t: endMs - (29 - i) * step * 1000 };
-      data.providers.forEach((p) => (s[p.name] = (counts[p.name]?.[i] ?? 0) / step));
-      samples.push(s);
-    }
-  }
 
   if (meta.isLoading) return <LoadingState />;
   if (!enabled) {
@@ -127,20 +182,16 @@ export default function Chaos() {
   }
 
   const breakerLog = [...(data?.breaker_events ?? [])].reverse().slice(0, 12); // newest first
-  const logColor = (to: string) => (to === "open" ? palette.err : to === "half_open" ? palette.warn : palette.ok);
-  const names = data?.providers.map((p) => p.name) ?? [];
-  const colors = [palette.data, palette.ok, palette.warn, palette.textMuted, palette.err];
+  const breakerColor = (to: string) => (to === "open" ? palette.err : to === "half_open" ? palette.warn : palette.ok);
   return (
     <>
-      <PageTitle title="Chaos" extra={<Tag color="warning">demo mode</Tag>} />
-      <Alert
-        type="info"
-        showIcon
-        style={{ marginBottom: 16 }}
-        message="Break a mock provider and watch the gateway react: the circuit breaker opens, traffic moves to the backup, and moves back after you reset."
-      />
-      <Row gutter={[16, 16]}>
-        <Col xs={24} xl={9}>
+      <PageTitle title="Chaos" />
+      <p className="page-intro muted">
+        Demo only. Break a mock provider and watch the gateway react: its circuit breaker opens, traffic moves to the
+        backup, and comes back after you reset.
+      </p>
+      <div className="chaos-grid">
+        <div className="chaos-controls">
           {targets.isError ? (
             <ErrorState error={targets.error} onRetry={() => targets.refetch()} />
           ) : targets.isLoading || !targets.data ? (
@@ -150,80 +201,52 @@ export default function Chaos() {
               <EmptyState title="No mock providers" hint="Fault injection works on providers of type Mock (testing)." />
             </div>
           ) : (
-            targets.data.map((t) => (
-              <TargetCard
-                key={t.base_url}
-                t={t}
-                busy={inject.isPending}
-                onInject={(faults) =>
-                  inject.mutate(
-                    { base_url: t.base_url, faults },
-                    { onSuccess: () => qc.invalidateQueries({ queryKey: ["topology"] }) },
-                  )
-                }
-              />
-            ))
+            <div className="panel">
+              {targets.data.map((t) => (
+                <Target
+                  key={t.base_url}
+                  t={t}
+                  busy={inject.isPending}
+                  onInject={(faults) =>
+                    inject.mutate(
+                      { base_url: t.base_url, faults },
+                      { onSuccess: () => qc.invalidateQueries({ queryKey: ["topology"] }) },
+                    )
+                  }
+                />
+              ))}
+            </div>
           )}
-          <div className="panel" style={{ padding: 16 }}>
-            <div className="card-title">Breaker log</div>
-            {breakerLog.length === 0 ? (
-              <div className="muted">No state changes yet.</div>
-            ) : (
-              breakerLog.map((e, i) => (
-                <div key={i} className="num" style={{ fontSize: 12.5, padding: "3px 0", color: logColor(e.to) }}>
-                  {dayjs(e.time).format("HH:mm:ss")} {e.provider}: breaker {e.from.replace("_", "-")} →{" "}
-                  {e.to.replace("_", "-")}
+          <div className="panel">
+            <div className="panel-title">Breaker log</div>
+            <div className="breaker-log num">
+              {breakerLog.length === 0 && <span className="muted">No state changes yet.</span>}
+              {breakerLog.map((e, i) => (
+                <div key={i}>
+                  <span className="muted">{dayjs(e.time).format("HH:mm:ss")}</span>
+                  <span>{e.provider}</span>
+                  <State label={`${BREAKER_WORDS[e.from]} → ${BREAKER_WORDS[e.to]}`} color={breakerColor(e.to)} />
                 </div>
-              ))
-            )}
-          </div>
-        </Col>
-        <Col xs={24} xl={15}>
-          <div className="panel" style={{ padding: 16, marginBottom: 16 }}>
-            {data ? <TopologyGraph data={data} compact /> : <LoadingState rows={4} />}
-          </div>
-          <div className="panel" style={{ padding: 16 }}>
-            <div className="card-title">Requests per second by provider (last 90 s)</div>
-            <div style={{ height: 200 }}>
-              <ResponsiveContainer>
-                <AreaChart data={samples}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={palette.grid} />
-                  <XAxis
-                    dataKey="t"
-                    tickFormatter={(v) => dayjs(v).format("HH:mm:ss")}
-                    tick={{ fontSize: 12, fill: palette.textMuted }}
-                    stroke={palette.border}
-                    minTickGap={40}
-                  />
-                  <YAxis tick={{ fontSize: 12, fill: palette.textMuted }} stroke={palette.border} width={36} />
-                  <Tooltip
-                    labelFormatter={(v) => dayjs(v as number).format("HH:mm:ss")}
-                    contentStyle={{
-                      background: palette.surfaceRaised,
-                      border: `1px solid ${palette.border}`,
-                      borderRadius: 8,
-                      color: palette.text,
-                    }}
-                  />
-                  <Legend />
-                  {names.map((n, i) => (
-                    <Area
-                      key={n}
-                      type="monotone"
-                      dataKey={n}
-                      stackId="1"
-                      stroke={colors[i % colors.length]}
-                      fill={colors[i % colors.length]}
-                      fillOpacity={0.25}
-                      isAnimationActive={false}
-                    />
-                  ))}
-                </AreaChart>
-              </ResponsiveContainer>
+              ))}
             </div>
           </div>
-        </Col>
-      </Row>
+        </div>
+        {data ? (
+          <div>
+            <div className="panel topology-wrap">
+              <TopologyGraph data={data} />
+            </div>
+            <div className="panel">
+              <div className="panel-title">
+                Requests per second <span className="muted">last 90 seconds</span>
+              </div>
+              <ProviderRates data={data} />
+            </div>
+          </div>
+        ) : (
+          <LoadingState rows={8} />
+        )}
+      </div>
     </>
   );
 }

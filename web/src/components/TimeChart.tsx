@@ -1,5 +1,6 @@
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { useTheme } from "../useTheme";
+import ChartTip from "./ChartTip";
 
 export interface Series<P> {
   name: string;
@@ -53,22 +54,13 @@ export default function TimeChart<P extends { time: number }>({
             const point = payload?.[0]?.payload as P | undefined;
             if (!active || !point) return null;
             return (
-              <div className="chart-tip">
-                <div className="muted">
-                  {formatTime(point.time)}
-                  {point === last && " (so far)"}
-                </div>
-                {series.map((s) => {
+              <ChartTip
+                title={formatTime(point.time) + (point === last ? " (so far)" : "")}
+                rows={series.map((s) => {
                   const value = s.value(point);
-                  return (
-                    <div key={s.name} className="chart-key">
-                      <i style={{ background: s.color }} />
-                      <span className="muted">{s.name}</span>
-                      <b className="num">{value === null ? "—" : formatValue(value)}</b>
-                    </div>
-                  );
+                  return { name: s.name, color: s.color, value: value === null ? "—" : formatValue(value) };
                 })}
-              </div>
+              />
             );
           }}
         />

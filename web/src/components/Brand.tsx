@@ -1,4 +1,5 @@
-// The mark is one request that can go to two providers. Same drawing as public/favicon.svg and docs/assets/logo.svg.
+// The mark is one request that can go to two providers. Same drawing as public/favicon.svg and docs/assets/logo.svg
+// (which has a thin border, because GitHub also shows it on a dark page).
 export default function Brand() {
   return (
     <div className="brand">

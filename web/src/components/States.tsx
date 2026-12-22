@@ -1,51 +1,36 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
-import { Button, Empty, Result, Skeleton } from "antd";
-import { ReloadOutlined } from "@ant-design/icons";
+import { Button, Skeleton } from "antd";
 
-// Loading placeholder shaped like a page of cards, so the layout does not jump when data arrives.
+// Loading placeholder shaped like a panel, so the layout does not jump when data arrives.
 export function LoadingState({ rows = 6 }: { rows?: number }) {
   return (
-    <div className="panel fade-in" style={{ padding: 24 }}>
+    <div className="panel" style={{ padding: 20 }}>
       <Skeleton active paragraph={{ rows }} />
     </div>
   );
 }
 
-// Shown when a request failed; the server message is displayed in plain words with a retry button.
-export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
-  const message = error instanceof Error ? error.message : "Something went wrong";
+// Nothing to show yet: what is missing and what to do about it.
+export function EmptyState({ title, hint, action }: { title: string; hint?: string; action?: ReactNode }) {
   return (
-    <div className="panel fade-in">
-      <Result
-        status="warning"
-        title="Could not load this data"
-        subTitle={message}
-        extra={
-          onRetry && (
-            <Button icon={<ReloadOutlined />} onClick={onRetry}>
-              Try again
-            </Button>
-          )
-        }
-      />
+    <div className="empty">
+      <b>{title}</b>
+      {hint && <div className="muted">{hint}</div>}
+      {action}
     </div>
   );
 }
 
-export function EmptyState({ title, hint, action }: { title: string; hint?: string; action?: ReactNode }) {
+// Shown when a request failed: the server's message in plain words and a retry button.
+export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
   return (
-    <Empty
-      image={Empty.PRESENTED_IMAGE_SIMPLE}
-      description={
-        <div>
-          <div style={{ fontWeight: 600 }}>{title}</div>
-          {hint && <div className="muted">{hint}</div>}
-        </div>
-      }
-      style={{ padding: "36px 0" }}
-    >
-      {action}
-    </Empty>
+    <div className="panel">
+      <EmptyState
+        title="Could not load this data"
+        hint={error instanceof Error ? error.message : "Something went wrong"}
+        action={onRetry && <Button onClick={onRetry}>Try again</Button>}
+      />
+    </div>
   );
 }
 

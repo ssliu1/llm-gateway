@@ -2,11 +2,12 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Segmented } from "antd";
 import dayjs from "dayjs";
-import { get, type Overview as OverviewData, type TopologyProvider } from "../api";
+import { get, type Overview as OverviewData } from "../api";
 import { axisMoney, compact, money, ms, num, pct, roundMoney } from "../format";
 import MetricTabs, { type Metric } from "../components/MetricTabs";
 import PageTitle from "../components/PageTitle";
-import { providerState } from "../components/providerState";
+import State from "../components/State";
+import { probeText, providerState } from "../components/providerState";
 import { EmptyState, ErrorState, LoadingState } from "../components/States";
 import TimeChart, { type Series } from "../components/TimeChart";
 import { useTopology } from "../components/useTopology";
@@ -113,10 +114,6 @@ function Models({ data }: { data: OverviewData }) {
 function Providers() {
   const { palette } = useTheme();
   const { data, isError } = useTopology();
-  const probe = (p: TopologyProvider) => {
-    if (!p.probe_ok || p.probe_latency_ms === null) return "—";
-    return p.probe_latency_ms === 0 ? "< 1 ms" : ms(p.probe_latency_ms);
-  };
   return (
     <div className="panel">
       <table className="list">
@@ -137,15 +134,13 @@ function Providers() {
             </tr>
           )}
           {data?.providers.map((p) => {
-            const state = providerState(p, palette);
             return (
               <tr key={p.id}>
                 <td>{p.name}</td>
                 <td className="left">
-                  <span className="dot" style={{ background: state.color }} />
-                  {state.label}
+                  <State {...providerState(p, palette)} />
                 </td>
-                <td>{probe(p)}</td>
+                <td>{probeText(p)}</td>
                 <td>{p.rps_5s.toFixed(1)}</td>
               </tr>
             );

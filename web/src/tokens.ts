@@ -10,6 +10,7 @@ export interface Palette {
   hover: string;
   border: string;
   grid: string; // chart grid lines
+  edge: string; // lines between topology nodes, quiet markers
   text: string;
   textMuted: string;
   data: string; // the one colour for data and links
@@ -26,6 +27,7 @@ export const palettes: Record<Mode, Palette> = {
     hover: "#f2f2f2",
     border: "#e8e8e8",
     grid: "#f0f0f0",
+    edge: "#c4c4c4",
     text: "#171717",
     textMuted: "#666666",
     data: "#0070f3",
@@ -40,6 +42,7 @@ export const palettes: Record<Mode, Palette> = {
     hover: "#1f1f1f",
     border: "#292929",
     grid: "#1f1f1f",
+    edge: "#4d4d4d",
     text: "#ededed",
     textMuted: "#a1a1a1",
     data: "#3291ff",

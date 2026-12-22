@@ -13,7 +13,6 @@ import {
   Switch,
   Table,
   Tabs,
-  Tag,
   Typography,
   App,
 } from "antd";
@@ -57,7 +56,7 @@ function Orgs() {
 
   return (
     <>
-      <div style={{ marginBottom: 12, textAlign: "right" }}>
+      <div className="toolbar toolbar-right">
         <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreating(true)}>
           New organization
         </Button>
@@ -132,7 +131,7 @@ function Orgs() {
 
       <Drawer
         title={`Balance ledger · ${txnsOf?.name ?? ""}`}
-        width={640}
+        size={640}
         open={!!txnsOf}
         onClose={() => setTxnsOf(null)}
       >
@@ -148,9 +147,6 @@ function Orgs() {
               title: "Type",
               dataIndex: "type",
               width: 90,
-              render: (v: string) => (
-                <Tag color={{ topup: "green", settle: "blue", freeze: "gold", release: "default" }[v]}>{v}</Tag>
-              ),
             },
             { title: "Amount", dataIndex: "amount_micros", align: "right", render: (v: number) => money(v) },
             {
@@ -180,7 +176,7 @@ function Projects() {
 
   return (
     <>
-      <div style={{ marginBottom: 12, textAlign: "right" }}>
+      <div className="toolbar toolbar-right">
         <Button type="primary" icon={<PlusOutlined />} onClick={() => setOpen(true)}>
           New project
         </Button>
@@ -288,7 +284,7 @@ function Keys() {
 
   return (
     <>
-      <div style={{ marginBottom: 12, textAlign: "right" }}>
+      <div className="toolbar toolbar-right">
         <Button type="primary" icon={<PlusOutlined />} onClick={() => openEditor("new")}>
           New API key
         </Button>
@@ -297,7 +293,8 @@ function Keys() {
         rowKey="id"
         loading={isLoading}
         dataSource={data}
-        scroll={{ x: 1100 }}
+        className="nowrap"
+        scroll={{ x: "max-content" }}
         pagination={{ pageSize: 15, hideOnSinglePage: true }}
         columns={[
           { title: "Key", dataIndex: "prefix", render: (v: string) => <span className="mono">{v}…</span> },
@@ -309,24 +306,25 @@ function Keys() {
               </>
             ),
           },
-          { title: "RPM", dataIndex: "rpm", render: (v: number) => limitText(v) },
-          { title: "TPM", dataIndex: "tpm", render: (v: number) => limitText(v) },
-          { title: "Concurrency", dataIndex: "max_concurrency", render: (v: number) => limitText(v) },
+          { title: "RPM", dataIndex: "rpm", align: "right", render: (v: number) => limitText(v) },
+          { title: "TPM", dataIndex: "tpm", align: "right", render: (v: number) => limitText(v) },
+          { title: "Concurrency", dataIndex: "max_concurrency", align: "right", render: (v: number) => limitText(v) },
           {
             title: "Daily budget",
             dataIndex: "daily_budget_micros",
+            align: "right",
             render: (v: number) => (v === 0 ? <span className="muted">none</span> : money(v)),
           },
           {
             title: "Monthly budget",
             dataIndex: "monthly_budget_micros",
+            align: "right",
             render: (v: number) => (v === 0 ? <span className="muted">none</span> : money(v)),
           },
           {
             title: "Models",
             dataIndex: "model_allowlist",
-            render: (v: string[]) =>
-              v.length === 0 ? <span className="muted">all</span> : v.map((m) => <Tag key={m}>{m}</Tag>),
+            render: (v: string[]) => (v.length === 0 ? <span className="muted">all</span> : v.join(", ")),
           },
           { title: "Created", dataIndex: "created_at", render: when },
           {
@@ -412,7 +410,12 @@ function Keys() {
         <Typography.Paragraph
           copyable={{ icon: <CopyOutlined />, text: secret }}
           className="mono"
-          style={{ background: "var(--surfaceRaised)", padding: 12, borderRadius: 8, wordBreak: "break-all" }}
+          style={{
+            background: "var(--surfaceRaised)",
+            padding: 12,
+            borderRadius: "var(--radius)",
+            wordBreak: "break-all",
+          }}
         >
           {secret}
         </Typography.Paragraph>
@@ -424,7 +427,7 @@ function Keys() {
 export default function Tenants() {
   return (
     <>
-      <PageTitle title="Organizations & Keys" />
+      <PageTitle title="Organizations & keys" />
       <Tabs
         items={[
           { key: "keys", label: "API keys", children: <Keys /> },

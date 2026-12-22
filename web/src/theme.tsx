@@ -3,7 +3,8 @@ import { ConfigProvider, theme as antTheme } from "antd";
 import { FONT_MONO, FONT_SANS, RADIUS, palettes, type Mode } from "./tokens";
 import { ThemeContext } from "./useTheme";
 
-const STORAGE_KEY = "llmgw.theme";
+// Not "llmgw.theme": older versions saved "dark" there on the first visit, whether the user wanted it or not.
+const STORAGE_KEY = "llmgw.console.theme";
 
 function initialMode(): Mode {
   return localStorage.getItem(STORAGE_KEY) === "dark" ? "dark" : "light"; // light is the default
@@ -41,6 +42,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   return (
     <ThemeContext.Provider value={value}>
       <ConfigProvider
+        renderEmpty={() => <span className="muted">No data</span>}
         theme={{
           algorithm: mode === "dark" ? antTheme.darkAlgorithm : antTheme.defaultAlgorithm,
           token: {
@@ -52,6 +54,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
             colorBorderSecondary: palette.border,
             colorText: palette.text,
             colorTextSecondary: palette.textMuted,
+            colorTextPlaceholder: palette.textMuted,
             colorSuccess: palette.ok,
             colorWarning: palette.warn,
             colorError: palette.err,
@@ -87,10 +90,13 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
               itemColor: palette.textMuted,
             },
             Table: {
-              headerBg: palette.surfaceRaised,
+              headerBg: palette.surface,
+              headerColor: palette.textMuted,
+              headerSplitColor: "transparent",
+              rowExpandedBg: palette.surfaceRaised,
               rowHoverBg: palette.surfaceRaised,
-              cellPaddingBlock: 7,
-              cellPaddingInline: 12,
+              cellPaddingBlock: 6,
+              cellPaddingInline: 10,
             },
           },
         }}
