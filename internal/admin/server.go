@@ -38,7 +38,7 @@ type Server struct {
 	TokenTTL  time.Duration
 	Breakers  *resilience.Registry // optional: shows breaker state on the providers page
 	Health    HealthSource         // optional: shows probe results on the providers page
-	Live      *livefeed.Feed       // optional: in-memory feed behind the Live Traffic page
+	Live      *livefeed.Feed       // optional: in-memory feed behind the Requests page
 	JaegerURL string               // optional: base URL of the Jaeger UI, used for trace links in the console
 	// LoginLimit bounds failed logins (nil: no limit).
 	LoginLimit *LoginLimit

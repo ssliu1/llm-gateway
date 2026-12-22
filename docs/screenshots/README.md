@@ -1,24 +1,27 @@
 # Console screenshots
 
-All images are dark theme, 1440×900, taken from `make demo` while its traffic generator was running, with the demo
-data (a month of synthetic history plus live mock traffic). Nothing here is a measurement. The only credentials
-involved are the development defaults from `deploy/docker-compose.yml`; the Playground key field is masked.
+All images show the light theme at 1440×900. They were taken from `make demo` with `SEED_DEMO_HISTORY=false`, so they
+only show traffic that really went through the gateway. The providers are mocks, so nothing here is a measurement. The
+only credentials are the development defaults from `deploy/docker-compose.yml`; the Playground hides its key.
 
 | File | Page |
 | --- | --- |
-| `chaos-failover.gif` | Chaos: a 503 outage on `mock-a`, the breaker opens, traffic moves to `mock-b`, then Reset and recovery (about 22 s) |
-| `overview.png` | Overview (24 hours): metric cards with change against the previous period, requests, latency, spend, requests by model |
-| `live.png` | Live Traffic, paused so no row is mid-animation: time, key, model, provider, status, latency, tokens, cost, cache hits and a deliberate failure |
-| `drawer.png` | Request details drawer: per-stage timing waterfall, token and cost numbers, link to the Jaeger trace |
-| `topology.png` | Topology with `mock-a` down: its breaker is open (red), `mock-b` carries the chat traffic, cache hits on their own branch |
-| `chaos.png` | Chaos right after the injection: breaker log entry, `mock-a` red, `mock-b` rising in the per-provider rate chart |
-| `playground.png` | Playground: streamed reply with serving provider, first token time, tokens and cost |
-| `keys.png` | Organizations & Keys: API keys with limits and the enable switch |
-| `providers.png` | Providers & Models: probe latency and circuit breaker state |
-| `usage.png` | Usage: summary grouped by day, with CSV export |
-| `audit.png` | Audit Log: a `chaos.inject` entry expanded to its before and after state |
+| `chaos-failover.gif` | Chaos: a 503 outage on `mock-a`, the breaker opens, traffic moves to `mock-b`, then Reset and recovery (55 seconds, played at double speed) |
+| `overview.png` | Overview (1 hour): four numbers with their change, one chart for the chosen number, models and providers |
+| `live.png` | Requests, paused: time, status, model, provider, key, latency, tokens and cost; a 404 stands out |
+| `drawer.png` | Request details: where the time went, tokens, cost and a link to the trace |
+| `topology.png` | Topology with `mock-a` down (red) and `mock-b` carrying the chat traffic |
+| `chaos.png` | Chaos during the same outage: the breaker log, `mock-a` down and `mock-b` taking over in the request chart |
+| `playground.png` | Playground: a streamed reply with its provider, first token time, tokens and cost |
+| `keys.png` | Organizations & keys: API keys with their limits |
+| `providers.png` | Providers & models: state and last probe of each provider |
+| `usage.png` | Usage by model, with CSV export |
+| `audit.png` | Audit log: a `chaos.inject` entry opened to show before and after |
 | `trace.png` | Jaeger: one `gateway.request` trace with its child spans |
 
-To retake them: run `make demo`, wait a minute for traffic, then capture each page at 1440×900 in the dark theme. For
-the Chaos and Topology shots, inject a 503 into `mock-a` and wait about 25 seconds so the breaker has opened and the
-rate chart shows the switch.
+To retake them:
+
+1. Set `SEED_DEMO_HISTORY` to `"false"` in `deploy/docker-compose.demo.yml` and run `make demo`.
+2. Wait at least an hour, so the "1 hour" view is full.
+3. Capture each page at 1440×900 in the light theme.
+4. For Chaos and Topology, start a 503 outage on `mock-a` and wait about 25 seconds.

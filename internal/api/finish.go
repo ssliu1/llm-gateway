@@ -191,7 +191,7 @@ func providerLabel(st *reqState) string {
 	return "none"
 }
 
-// publishLive adds the finished request to the in-memory feed behind the console's Live Traffic page.
+// publishLive adds the finished request to the in-memory feed behind the console's Requests page.
 func (h *Handler) publishLive(st *reqState, prompt, completed int) {
 	if h.Live == nil {
 		return
