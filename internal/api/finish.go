@@ -128,6 +128,12 @@ func (h *Handler) settleBalance(ctx context.Context, st *reqState, prompt, compl
 	}
 	span.End()
 	if err == nil {
+		if st.cost < cost {
+			// The provider wrote more than max_tokens allows. The charge stops at the reservation, so the balance cannot
+			// go below zero; the operator pays the rest and should be able to see that.
+			st.log.Warn("answer cost more than was reserved", "provider", st.provider.Name, "completion_tokens", completed,
+				"cost_micros", cost, "charged_micros", st.cost)
+		}
 		return
 	}
 	st.log.Error("balance settlement failed", "err", err)
