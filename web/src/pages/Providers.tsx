@@ -172,6 +172,7 @@ interface RouteForm {
 function Models() {
   const { data, isLoading } = useQuery({ queryKey: ["models"], queryFn: () => get<Model[]>("/models") });
   const providers = useQuery({ queryKey: ["providers"], queryFn: () => get<Provider[]>("/providers") });
+  const prices = useQuery({ queryKey: ["prices"], queryFn: () => get<Price[]>("/prices") });
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<Model | null>(null);
   const [createForm] = Form.useForm();
@@ -223,6 +224,15 @@ function Models() {
                     <span className="muted">
                       priority {r.priority}, weight {r.weight}
                     </span>
+                    {r.enabled &&
+                      prices.data &&
+                      !prices.data.some(
+                        (p) => p.provider_id === r.provider_id && p.upstream_model === r.upstream_model,
+                      ) && (
+                        <div style={{ color: "var(--warn)" }}>
+                          No price: calls count as $0, so budgets and caps never stop them
+                        </div>
+                      )}
                   </div>
                 ))
               ),

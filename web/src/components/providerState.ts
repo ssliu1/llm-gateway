@@ -9,6 +9,7 @@ export function providerState(p: Provider, palette: Palette): { label: string; c
   if (p.breaker === "open") return { label: "Down", color: palette.err };
   if (p.breaker === "half_open") return { label: "Half-open", color: palette.warn };
   if (p.probe_ok === false) return { label: "Probe failing", color: palette.err };
+  if (p.probe_error) return { label: "Key refused", color: palette.warn }; // it answers, but not to us
   return { label: "Healthy", color: palette.ok };
 }
 
