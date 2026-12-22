@@ -68,7 +68,7 @@ func TestGoldenRequestConversion(t *testing.T) {
 }
 
 func TestGoldenResponseConversion(t *testing.T) {
-	for _, name := range []string{"resp_text", "resp_tools", "resp_only_tool"} {
+	for _, name := range []string{"resp_text", "resp_tools", "resp_only_tool", "resp_cached"} {
 		t.Run(name, func(t *testing.T) {
 			out, err := FromAnthropicResponse(readFile(t, name+".in.json"), "claude-test", 1700000000)
 			if err != nil {
@@ -80,7 +80,7 @@ func TestGoldenResponseConversion(t *testing.T) {
 }
 
 func TestGoldenStreamConversion(t *testing.T) {
-	for _, name := range []string{"stream_text", "stream_tools"} {
+	for _, name := range []string{"stream_text", "stream_tools", "stream_cached"} {
 		t.Run(name, func(t *testing.T) {
 			src := io.NopCloser(bytes.NewReader(readFile(t, name+".in.sse")))
 			rc := NewAnthropicStream(src, "claude-test", func() int64 { return 1700000000 })

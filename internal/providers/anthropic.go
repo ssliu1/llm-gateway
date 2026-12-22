@@ -382,16 +382,39 @@ type aResponse struct {
 		Name  string          `json:"name"`
 		Input json.RawMessage `json:"input"`
 	} `json:"content"`
-	Usage struct {
-		InputTokens  int `json:"input_tokens"`
-		OutputTokens int `json:"output_tokens"`
-	} `json:"usage"`
+	Usage aUsage `json:"usage"`
+}
+
+// aUsage is Anthropic's usage object. Its three input counts do not overlap: input_tokens is only what was neither
+// read from the prompt cache nor written to it, so the size of the prompt is their sum.
+type aUsage struct {
+	InputTokens         int `json:"input_tokens"`
+	CacheReadTokens     int `json:"cache_read_input_tokens"`
+	CacheCreationTokens int `json:"cache_creation_input_tokens"`
+	OutputTokens        int `json:"output_tokens"`
 }
 
 type oaUsage struct {
-	PromptTokens     int `json:"prompt_tokens"`
-	CompletionTokens int `json:"completion_tokens"`
-	TotalTokens      int `json:"total_tokens"`
+	PromptTokens     int              `json:"prompt_tokens"`
+	CompletionTokens int              `json:"completion_tokens"`
+	TotalTokens      int              `json:"total_tokens"`
+	PromptDetails    *oaPromptDetails `json:"prompt_tokens_details,omitempty"`
+}
+
+type oaPromptDetails struct {
+	CachedTokens int `json:"cached_tokens"`
+}
+
+// toOpenAI converts the counts. In OpenAI's format prompt_tokens is the whole prompt and cached_tokens a part of it.
+// Tokens written to the cache count as normal input, because OpenAI's format has no common field for them.
+func (u aUsage) toOpenAI() oaUsage {
+	read := max(u.CacheReadTokens, 0)
+	prompt := u.InputTokens + read + max(u.CacheCreationTokens, 0)
+	out := oaUsage{PromptTokens: prompt, CompletionTokens: u.OutputTokens, TotalTokens: prompt + u.OutputTokens}
+	if read > 0 {
+		out.PromptDetails = &oaPromptDetails{CachedTokens: read}
+	}
+	return out
 }
 
 type oaRespToolCall struct {
@@ -462,7 +485,7 @@ func FromAnthropicResponse(raw []byte, model string, created int64) ([]byte, err
 		msg.Content = &s
 	}
 	out := oaResponse{ID: "chatcmpl-" + in.ID, Object: "chat.completion", Created: created, Model: model,
-		Usage: oaUsage{PromptTokens: in.Usage.InputTokens, CompletionTokens: in.Usage.OutputTokens, TotalTokens: in.Usage.InputTokens + in.Usage.OutputTokens}}
+		Usage: in.Usage.toOpenAI()}
 	out.Choices = append(out.Choices, struct {
 		Index        int           `json:"index"`
 		Message      oaRespMessage `json:"message"`
@@ -522,10 +545,10 @@ type oaChunk struct {
 
 // anthropicStream is an io.ReadCloser that reads Anthropic's event stream and yields OpenAI-style SSE.
 //
-//	message_start        -> first chunk with the assistant role (and remembers input tokens)
+//	message_start        -> first chunk with the assistant role (and remembers the usage so far)
 //	content_block_start  -> for tool_use blocks, a tool_calls delta carrying id and name
 //	content_block_delta  -> text_delta becomes a content delta, input_json_delta a tool_calls arguments delta
-//	message_delta        -> chunk with finish_reason (and remembers output tokens)
+//	message_delta        -> chunk with finish_reason (and updates the usage)
 //	message_stop         -> final usage chunk, then data: [DONE]
 //
 // It is a pull-based reader (no goroutine): Read converts one upstream event at a time, so backpressure from a slow
@@ -537,12 +560,11 @@ type anthropicStream struct {
 	model   string
 	created int64
 
-	id           string
-	inputTokens  int
-	outputTokens int
-	finish       string
-	nextTool     int
-	blockToTool  map[int]int
+	id          string
+	usage       aUsage
+	finish      string
+	nextTool    int
+	blockToTool map[int]int
 
 	buf  bytes.Buffer
 	done bool
@@ -601,9 +623,7 @@ func (s *anthropicStream) handle(payload string) error {
 		Index   int    `json:"index"`
 		Message struct {
 			ID    string `json:"id"`
-			Usage struct {
-				InputTokens int `json:"input_tokens"`
-			} `json:"usage"`
+			Usage aUsage `json:"usage"`
 		} `json:"message"`
 		ContentBlock struct {
 			Type string `json:"type"`
@@ -616,9 +636,7 @@ func (s *anthropicStream) handle(payload string) error {
 			PartialJSON string `json:"partial_json"`
 			StopReason  string `json:"stop_reason"`
 		} `json:"delta"`
-		Usage struct {
-			OutputTokens int `json:"output_tokens"`
-		} `json:"usage"`
+		Usage json.RawMessage `json:"usage"`
 		Error struct {
 			Type    string `json:"type"`
 			Message string `json:"message"`
@@ -630,7 +648,7 @@ func (s *anthropicStream) handle(payload string) error {
 	switch ev.Type {
 	case "message_start":
 		s.id = ev.Message.ID
-		s.inputTokens = ev.Message.Usage.InputTokens
+		s.usage = ev.Message.Usage
 		empty := ""
 		s.emit(oaChunk{Choices: []oaChoice{{Delta: oaDelta{Role: "assistant", Content: &empty}}}})
 	case "content_block_start":
@@ -654,13 +672,16 @@ func (s *anthropicStream) handle(payload string) error {
 		}
 		// other delta types (e.g. thinking) have no OpenAI equivalent and are dropped
 	case "message_delta":
-		s.outputTokens = ev.Usage.OutputTokens
+		// The counts are running totals. Decoding over the earlier ones replaces those that are sent again and keeps the
+		// rest: usually only output_tokens comes here, but the input counts may be repeated. The error is ignored on
+		// purpose: a missing usage or a field of an unexpected type changes nothing.
+		_ = json.Unmarshal(ev.Usage, &s.usage)
 		fr := finishReason(ev.Delta.StopReason)
 		s.finish = fr
 		s.emit(oaChunk{Choices: []oaChoice{{Delta: oaDelta{}, FinishReason: &fr}}})
 	case "message_stop":
-		s.emit(oaChunk{Choices: []oaChoice{}, Usage: &oaUsage{
-			PromptTokens: s.inputTokens, CompletionTokens: s.outputTokens, TotalTokens: s.inputTokens + s.outputTokens}})
+		u := s.usage.toOpenAI()
+		s.emit(oaChunk{Choices: []oaChoice{}, Usage: &u})
 		s.buf.WriteString("data: [DONE]\n\n")
 		s.done = true
 	case "error":

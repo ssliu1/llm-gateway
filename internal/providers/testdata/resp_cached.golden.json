@@ -1,0 +1,24 @@
+{
+  "id": "chatcmpl-msg_01ABC",
+  "object": "chat.completion",
+  "created": 1700000000,
+  "model": "claude-test",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "Hello!"
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 442,
+    "completion_tokens": 9,
+    "total_tokens": 451,
+    "prompt_tokens_details": {
+      "cached_tokens": 400
+    }
+  }
+}
