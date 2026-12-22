@@ -65,6 +65,7 @@ type setup struct {
 	balanceMode string
 	balance     int64 // initial org balance in micro-units
 	dailyBudget int64
+	runBudget   int64 // spending cap per agent task
 	// semantic > 0 turns the semantic cache on with this threshold (needs billing, which turns the cache on).
 	// Questions are embedded by the alias embed-lexical, routed to provider semanticProvider (1-based, default 1).
 	semantic         float64
@@ -91,8 +92,9 @@ func newEnv(t *testing.T, s setup) (*env, func(path, body string, hdr map[string
 	if s.allowlist != "" {
 		allow = s.allowlist
 	}
-	if _, err := d.Exec(`INSERT INTO api_keys (project_id, key_hash, prefix, rpm, max_concurrency, daily_budget_micros, model_allowlist) VALUES (1, ?, 'sk-gw-inte', ?, ?, ?, ?)`,
-		auth.Hash(testKey), s.rpm, s.maxConc, s.dailyBudget, allow); err != nil {
+	if _, err := d.Exec(`INSERT INTO api_keys (project_id, key_hash, prefix, rpm, max_concurrency, run_budget_micros, daily_budget_micros, model_allowlist)
+		VALUES (1, ?, 'sk-gw-inte', ?, ?, ?, ?, ?)`,
+		auth.Hash(testKey), s.rpm, s.maxConc, s.runBudget, s.dailyBudget, allow); err != nil {
 		t.Fatal(err)
 	}
 	d.Exec("INSERT INTO models (alias) VALUES ('chat-default')")
@@ -170,7 +172,7 @@ func newEnv(t *testing.T, s setup) (*env, func(path, body string, hdr map[string
 		h.Idem = idempotency.New(dead)
 	}
 	if s.billing {
-		h.Billing, h.Budget, h.Cache = e.bill, budget.New(rdb), cache.New(rdb, time.Minute)
+		h.Billing, h.Budget, h.Cache = e.bill, budget.New(rdb, d, time.Hour, opt.StaleAfter()), cache.New(rdb, time.Minute)
 		if s.semantic > 0 {
 			h.Semantic = cache.NewSemantic(rdb, time.Minute, s.semantic)
 		}

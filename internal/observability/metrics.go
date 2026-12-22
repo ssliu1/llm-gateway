@@ -16,7 +16,7 @@ type Metrics struct {
 	Duration       *prometheus.HistogramVec // model
 	TTFT           *prometheus.HistogramVec // model
 	Tokens         *prometheus.CounterVec   // model, type(prompt|completion)
-	RateLimited    *prometheus.CounterVec   // reason(rpm|tpm|concurrency)
+	RateLimited    *prometheus.CounterVec   // reason(rpm|tpm|concurrency|run_budget|budget_daily|budget_monthly|balance), budgets also with _busy
 	Failover       *prometheus.CounterVec   // from_provider
 	UsageDropped   prometheus.Counter
 	UsageEstimated *prometheus.CounterVec // provider, status; requests charged by estimate

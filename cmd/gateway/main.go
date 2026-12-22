@@ -148,6 +148,11 @@ func run() error {
 		"longest_request", opt.LongestRequest(),
 		"stale_after", staleAfter)
 
+	runIdle := time.Duration(envInt("RUN_IDLE_SEC", 3600)) * time.Second
+	if runIdle <= 0 {
+		return fmt.Errorf("RUN_IDLE_SEC must be a positive number of seconds, got %q", os.Getenv("RUN_IDLE_SEC"))
+	}
+
 	// Background workers stop together when run returns.
 	bgCtx, stopBackground := context.WithCancel(context.Background())
 	defer stopBackground()
@@ -174,7 +179,7 @@ func run() error {
 		Sem:      ratelimit.NewSemaphore(rdb, staleAfter),
 		Idem:     idem,
 		Billing:  bill,
-		Budget:   budget.New(rdb),
+		Budget:   budget.New(rdb, sqlDB, runIdle, staleAfter),
 		Cache:    cache.New(rdb, cacheTTL),
 		Semantic: semantic,
 		Usage:    uw,

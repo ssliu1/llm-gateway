@@ -2,42 +2,311 @@ package budget
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
+	"math/rand/v2"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 
 	"github.com/ssliu1/llm-gateway/internal/testutil"
 )
 
-func TestDailyAndMonthlyBudget(t *testing.T) {
-	s := New(testutil.NewRedis(t))
-	ctx := context.Background()
-	day1 := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+const runA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
-	if r, err := s.Exceeded(ctx, 1, 100, 250, day1); err != nil || r != "" {
-		t.Fatalf("fresh key: %q %v", r, err)
+func newStore(t *testing.T, idle, holdTTL time.Duration) (*Store, *redis.Client, *sql.DB) {
+	rdb, d := testutil.NewRedis(t), testutil.NewMySQL(t)
+	return New(rdb, d, idle, holdTTL), rdb, d
+}
+
+// hold makes a call that must not fail for technical reasons.
+func hold(t *testing.T, s *Store, c Call) Result {
+	t.Helper()
+	r, err := s.Hold(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
 	}
-	s.Add(ctx, 1, 60, day1)
-	if r, _ := s.Exceeded(ctx, 1, 100, 250, day1); r != "" {
-		t.Fatalf("60 < 100 should be fine, got %q", r)
+	return r
+}
+
+func correct(t *testing.T, s *Store, c Call, cost int64) {
+	t.Helper()
+	if err := s.Correct(t.Context(), c, cost); err != nil {
+		t.Fatal(err)
 	}
-	s.Add(ctx, 1, 60, day1)
-	if r, _ := s.Exceeded(ctx, 1, 100, 250, day1); r != "daily" {
-		t.Fatalf("120 >= 100 should hit daily, got %q", r)
+}
+
+// callOf returns the n-th call of task runA of key 1.
+func callOf(n int, amount, cap int64) Call {
+	return Call{ID: fmt.Sprintf("req-%d", n), KeyID: 1, Run: runA, Amount: amount, Limits: Limits{Run: cap}, At: time.Now()}
+}
+
+// The reason for holding money first. 50 calls of one task start together. Each may cost up to 100, really costs 60 and
+// takes a moment, like a call to a model. The cap is 500.
+//
+// Check-then-add, the way the daily and monthly budgets used to work, reads the total before the call and adds the cost
+// after it. All calls read the same old total, so all of them pass.
+func TestParallelCallsAgainstTheCap(t *testing.T) {
+	const calls, worstCase, cost, limit = 50, 100, 60, 500
+	s, rdb, _ := newStore(t, time.Hour, time.Minute)
+	callModel := func() { time.Sleep(time.Duration(50+rand.IntN(20)) * time.Millisecond) }
+
+	run := func(call func(n int)) {
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for n := range calls {
+			wg.Go(func() { <-start; call(n) })
+		}
+		close(start)
+		wg.Wait()
 	}
-	// next day: the daily counter starts from zero, the monthly one keeps accumulating
+
+	t.Run("check-then-add", func(t *testing.T) {
+		run(func(int) {
+			if spent, _ := rdb.Get(t.Context(), "old").Int64(); spent >= limit {
+				return
+			}
+			callModel()
+			rdb.IncrBy(t.Context(), "old", cost)
+		})
+		spent, _ := rdb.Get(t.Context(), "old").Int64()
+		t.Logf("spent %d with a cap of %d: %d over", spent, limit, spent-limit)
+		if spent <= limit {
+			t.Errorf("expected check-then-add to go over the cap, spent %d of %d", spent, limit)
+		}
+	})
+
+	t.Run("hold-then-correct", func(t *testing.T) {
+		run(func(n int) {
+			c := callOf(n, worstCase, limit)
+			for {
+				r, err := s.Hold(t.Context(), c)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if r.Refused != "" && r.Busy {
+					time.Sleep(5 * time.Millisecond) // what a client does after "Retry-After"
+					continue
+				}
+				if r.Refused != "" {
+					return
+				}
+				break
+			}
+			callModel()
+			if err := s.Correct(t.Context(), c, cost); err != nil {
+				t.Error(err)
+			}
+		})
+		spent, _ := rdb.HGet(t.Context(), "run:1:"+runA, "spent").Int64()
+		t.Logf("spent %d with a cap of %d: %d over", spent, limit, max(spent-limit, 0))
+		if spent > limit {
+			t.Errorf("went over the cap: spent %d of %d", spent, limit)
+		}
+		if spent <= limit-worstCase {
+			t.Errorf("spent only %d of %d: a call that still fits was refused for good", spent, limit)
+		}
+	})
+}
+
+// A refusal is only final if more waiting cannot help.
+func TestBusyOrExceeded(t *testing.T) {
+	s, _, _ := newStore(t, time.Hour, time.Minute)
+	first := callOf(1, 300, 500)
+	if r := hold(t, s, first); r.Refused != "" {
+		t.Fatalf("first call: %+v", r)
+	}
+	// 300 are held, not spent. If the first call turns out cheaper, the second one fits.
+	second := callOf(2, 300, 500)
+	if r := hold(t, s, second); r.Refused != ScopeRun || !r.Busy || r.FirstStop {
+		t.Fatalf("want busy, got %+v", r)
+	}
+	// More than the whole cap never fits, whatever is running.
+	if r := hold(t, s, callOf(3, 501, 500)); r.Refused != ScopeRun || r.Busy || !r.FirstStop {
+		t.Fatalf("a call above the whole cap: %+v", r)
+	}
+	correct(t, s, first, 200)
+	if r := hold(t, s, second); r.Refused != "" { // 200 + 300 = 500
+		t.Fatalf("second call after the correction: %+v", r)
+	}
+	correct(t, s, second, 300)
+	if r := hold(t, s, callOf(4, 1, 500)); r.Refused != ScopeRun || r.Busy || r.Spent != 500 || r.FirstStop {
+		t.Fatalf("cap used up: %+v", r)
+	}
+	// A higher cap helps at once, and hitting that one is news again.
+	if r := hold(t, s, callOf(5, 1, 600)); r.Refused != "" {
+		t.Fatalf("after raising the cap: %+v", r)
+	}
+	if r := hold(t, s, callOf(6, 101, 600)); r.Refused != ScopeRun || !r.FirstStop {
+		t.Fatalf("the higher cap: %+v", r)
+	}
+	// Another key with the same hash is another task.
+	other := callOf(7, 500, 500)
+	other.KeyID = 2
+	if r := hold(t, s, other); r.Refused != "" {
+		t.Fatalf("other key: %+v", r)
+	}
+}
+
+// If a gateway crashes between hold and correction, the money is blocked until the hold expires and then free again.
+func TestHoldOfACrashedCallExpires(t *testing.T) {
+	const ttl = 500 * time.Millisecond
+	s, _, _ := newStore(t, time.Hour, ttl)
+	c := callOf(1, 400, 500)
+	c.Limits.Daily = 500
+	start := time.Now()
+	hold(t, s, c)
+	next := callOf(2, 400, 500)
+	next.Limits.Daily = 500
+	for {
+		r := hold(t, s, next)
+		if r.Refused == "" {
+			break
+		}
+		if !r.Busy {
+			t.Fatalf("the hold must not count as spent: %+v", r)
+		}
+		if time.Since(start) > 10*time.Second {
+			t.Fatal("the hold never expired")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if d := time.Since(start); d < ttl {
+		t.Fatalf("the hold was gone after %v, before its %v", d, ttl)
+	}
+	correct(t, s, next, 100)
+	// The crashed call was only slow after all: its cost counts, and its hold is not given back a second time.
+	correct(t, s, c, 100)
+	last := callOf(3, 300, 500)
+	last.Limits.Daily = 500
+	if r := hold(t, s, last); r.Refused != "" { // 200 + 300 = 500
+		t.Fatalf("300 must still fit: %+v", r)
+	}
+	if r := hold(t, s, callOf(4, 1, 500)); r.Refused == "" {
+		t.Fatal("no room is left, but a call went through")
+	}
+}
+
+// After the idle time the same start is a new task. A task with a running call is never idle, and refused calls are
+// activity too: an agent that keeps trying must not get a fresh cap.
+func TestIdleTimeStartsANewTask(t *testing.T) {
+	const idle = 400 * time.Millisecond
+	s, _, _ := newStore(t, idle, time.Minute)
+	c := callOf(1, 500, 500)
+	first := hold(t, s, c)
+	time.Sleep(idle + 100*time.Millisecond)
+	if r := hold(t, s, callOf(2, 1, 500)); r.Refused == "" || r.RunID != first.RunID {
+		t.Fatalf("the first call still runs, got %+v", r)
+	}
+	correct(t, s, c, 500)
+	for range 8 { // twice the idle time in total
+		time.Sleep(idle / 4)
+		if r := hold(t, s, callOf(3, 1, 500)); r.Refused != ScopeRun || r.Busy {
+			t.Fatalf("a task that keeps trying must stay refused: %+v", r)
+		}
+	}
+	time.Sleep(idle + 100*time.Millisecond)
+	if r := hold(t, s, callOf(4, 500, 500)); r.Refused != "" || r.RunID == first.RunID {
+		t.Fatalf("after the idle time: %+v (first task %s)", r, first.RunID)
+	}
+}
+
+// Redis does not save to disk. After a restart the total of a task comes from MySQL, unless the task is over.
+func TestTaskSurvivesARedisRestart(t *testing.T) {
+	s, rdb, d := newStore(t, time.Hour, time.Minute)
+	c := callOf(1, 400, 500)
+	id := hold(t, s, c).RunID
+	correct(t, s, c, 400)
+	event := func(requestID, runID string, cost int64, at time.Time) {
+		t.Helper()
+		if _, err := d.Exec(`INSERT INTO usage_events (request_id, key_id, project_id, org_id, model_alias, cost_micros, status, run_id, created_at)
+			VALUES (?, 1, 1, 1, 'm', ?, 200, ?, ?)`, requestID, cost, runID, at.UTC()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	event("old", runA+"-1000000000000", 9999, time.Now().Add(-3*time.Hour)) // an earlier task with the same start
+	event("req-1", id, 400, time.Now())
+
+	rdb.FlushAll(t.Context())
+	if r := hold(t, s, callOf(2, 200, 500)); r.Refused != ScopeRun || r.Busy || r.Spent != 400 || r.RunID != id {
+		t.Fatalf("the restart gave the task a fresh cap: %+v", r)
+	}
+	if r := hold(t, s, callOf(3, 100, 500)); r.Refused != "" || r.RunID != id {
+		t.Fatalf("100 are left: %+v", r)
+	}
+
+	rdb.FlushAll(t.Context())
+	d.Exec("UPDATE usage_events SET created_at = ?", time.Now().UTC().Add(-2*time.Hour))
+	if r := hold(t, s, callOf(4, 500, 500)); r.Refused != "" || r.RunID == id {
+		t.Fatalf("that task is over, this is a new one: %+v", r)
+	}
+}
+
+func TestDailyAndMonthlyBudget(t *testing.T) {
+	s, _, _ := newStore(t, time.Hour, time.Minute)
+	day1 := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	n := 0
+	// spend makes a call that costs its worst case, and returns the limit that refused it.
+	spend := func(keyID, amount int64, l Limits, at time.Time) Scope {
+		t.Helper()
+		n++
+		c := Call{ID: fmt.Sprint(n), KeyID: keyID, Amount: amount, Limits: l, At: at}
+		r := hold(t, s, c)
+		if r.Refused == "" {
+			correct(t, s, c, amount)
+		}
+		return r.Refused
+	}
+	both := Limits{Daily: 100, Monthly: 250}
+	if got := spend(1, 60, both, day1); got != "" {
+		t.Fatalf("fresh key: %q", got)
+	}
+	if got := spend(1, 60, both, day1); got != ScopeDaily { // 120 > 100
+		t.Fatalf("want daily, got %q", got)
+	}
+	if got := spend(1, 40, both, day1); got != "" { // exactly 100
+		t.Fatalf("40 still fit: %q", got)
+	}
+	if got := spend(1, 0, both, day1); got != ScopeDaily { // a free call is refused too once the budget is used up
+		t.Fatalf("used up: %q", got)
+	}
+	// The next day starts at zero, the month goes on.
 	day2 := day1.Add(24 * time.Hour)
-	if r, _ := s.Exceeded(ctx, 1, 100, 250, day2); r != "" {
-		t.Fatalf("new day should reset daily budget, got %q", r)
+	if got := spend(1, 100, both, day2); got != "" {
+		t.Fatalf("new day: %q", got)
 	}
-	s.Add(ctx, 1, 130, day2)
-	if r, _ := s.Exceeded(ctx, 1, 1000, 250, day2); r != "monthly" {
-		t.Fatalf("250 >= 250 should hit monthly, got %q", r)
+	if got := spend(1, 60, Limits{Daily: 1000, Monthly: 250}, day2); got != ScopeMonthly { // 200 + 60
+		t.Fatalf("want monthly, got %q", got)
 	}
-	// other keys and zero limits are unaffected
-	if r, _ := s.Exceeded(ctx, 2, 100, 250, day1); r != "" {
-		t.Fatalf("other key should be unaffected, got %q", r)
+	// Other keys are unaffected. Without a limit nothing is refused, but it is counted, for a limit set later.
+	if got := spend(2, 90, Limits{}, day1); got != "" {
+		t.Fatalf("no limits: %q", got)
 	}
-	if r, _ := s.Exceeded(ctx, 1, 0, 0, day1); r != "" {
-		t.Fatalf("limit 0 means unlimited, got %q", r)
+	if got := spend(2, 60, both, day1); got != ScopeDaily {
+		t.Fatalf("spending from before the limit must count: %q", got)
+	}
+}
+
+// A refusal under one limit must not leave a hold under another.
+func TestRefusedCallHoldsNothing(t *testing.T) {
+	s, rdb, _ := newStore(t, time.Hour, time.Minute)
+	c := callOf(1, 300, 1000)
+	c.Limits.Daily, c.Limits.Monthly = 1000, 200
+	if r := hold(t, s, c); r.Refused != ScopeMonthly {
+		t.Fatalf("want monthly, got %+v", r)
+	}
+	if keys, _ := rdb.Keys(t.Context(), "*:holds").Result(); len(keys) != 0 {
+		t.Fatalf("left behind: %v", keys)
+	}
+}
+
+func TestRedisDownIsAnError(t *testing.T) {
+	dead := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1, DialTimeout: 100 * time.Millisecond})
+	defer dead.Close()
+	if _, err := New(dead, nil, time.Hour, time.Minute).Hold(context.Background(), callOf(1, 1, 500)); err == nil {
+		t.Fatal("want an error, so the caller can decide")
 	}
 }

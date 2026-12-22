@@ -228,6 +228,10 @@ type reqState struct {
 	completed    int
 	ttft         time.Duration
 
+	runID      string      // the agent task this call belongs to, "" if none
+	budgetCall budget.Call // what is held under the key's budgets; valid if budgetHeld
+	budgetHeld bool
+
 	estInput  int   // estimated input tokens
 	estOutput int   // output tokens estimated from the answer, used when the provider reports no usage
 	estimated bool  // prompt and/or completed are estimates (see fillMissingUsage)
@@ -280,7 +284,7 @@ type call struct {
 }
 
 // serve runs the pipeline. Reading it top to bottom is the life of a request:
-// authenticate -> parse -> idempotency -> rate limit -> concurrency -> budget -> cache -> reserve balance -> upstream.
+// authenticate -> parse -> idempotency -> rate limit -> concurrency -> cache -> budgets -> reserve balance -> upstream.
 // The deferred finish call releases or settles everything the stages acquired, whatever the exit path.
 func (h *Handler) serve(ep endpoint, w http.ResponseWriter, r *http.Request) {
 	h.Metrics.APIRequests.Inc() // counted before anything can reject the request: it is load either way
@@ -315,10 +319,11 @@ func (h *Handler) serve(ep endpoint, w http.ResponseWriter, r *http.Request) {
 			st.log.Warn("setting the client write deadline failed", "err", err)
 		}
 	}
-	if !c.checkIdempotency() || !c.checkRateLimit() || !c.acquireConcurrencySlot() || !c.checkBudget() {
+	if !c.checkIdempotency() || !c.checkRateLimit() || !c.acquireConcurrencySlot() {
 		return
 	}
-	if c.serveFromCache() || !c.reserveBalance() {
+	// A cached answer is free, so neither the budgets nor the balance are asked for it.
+	if c.serveFromCache() || !c.holdBudget() || !c.reserveBalance() {
 		return
 	}
 	c.forward()
@@ -550,26 +555,6 @@ func (c *call) acquireConcurrencySlot() bool {
 	return true
 }
 
-// checkBudget enforces the key's daily and monthly spend limits. It is a soft limit and fails open on Redis errors.
-func (c *call) checkBudget() bool {
-	key, h := c.key, c.h
-	if h.Budget == nil {
-		return true
-	}
-	which, err := h.Budget.Exceeded(c.ctx, key.ID, key.DailyBudgetMicros, key.MonthlyBudgetMicros, time.Now())
-	if err != nil {
-		c.st.log.Warn("budget check failed, continuing", "err", err)
-		return true
-	}
-	if which != "" {
-		h.Metrics.RateLimited.WithLabelValues("budget_" + which).Inc()
-		c.reject(http.StatusTooManyRequests, "budget_error", "budget_"+which+"_exceeded",
-			"the "+which+" budget of this API key is used up")
-		return false
-	}
-	return true
-}
-
 // serveFromCache answers a cacheable request from Redis and reports whether it did.
 // The cache is checked before the balance is reserved: a hit costs nothing, so looking first saves two MySQL
 // writes (reserve and settle) on every hit.
@@ -680,17 +665,21 @@ func (h *Handler) embed(ctx context.Context, snap *config.Snapshot, text string)
 	return out.Data[0].Embedding, nil
 }
 
-// reserveBalance freezes the worst-case cost over all candidate routes (which one will serve is not known yet).
+// worstCaseCost is the most this request can cost, over all candidate routes: which one will serve it is not known yet.
+// The charge is capped at it.
+func (c *call) worstCaseCost() (maxCost int64) {
+	for _, rt := range c.routes {
+		price := c.snap.Prices[config.PriceKey{ProviderID: rt.ProviderID, UpstreamModel: rt.UpstreamModel}]
+		maxCost = max(maxCost, price.Cost(c.st.estInput, 0, c.maxTokens))
+	}
+	return maxCost
+}
+
+// reserveBalance freezes the worst-case cost.
 // Billing fails closed: a request that cannot be reserved is not served.
 func (c *call) reserveBalance() bool {
 	h, st := c.h, c.st
-	var maxCost int64
-	for _, rt := range c.routes {
-		price := c.snap.Prices[config.PriceKey{ProviderID: rt.ProviderID, UpstreamModel: rt.UpstreamModel}]
-		if cost := price.Cost(st.estInput, 0, c.maxTokens); cost > maxCost {
-			maxCost = cost
-		}
-	}
+	maxCost := c.worstCaseCost()
 	if h.Billing == nil || maxCost == 0 {
 		return true
 	}

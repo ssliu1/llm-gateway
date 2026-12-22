@@ -33,7 +33,8 @@ func (h *Handler) finish(ctx context.Context, st *reqState) {
 	st.slot.Release(bg) // nil-safe
 	h.settleRateLimit(bg, st, prompt+completed)
 	h.settleBalance(bg, st, prompt, completed)
-	h.recordSpend(bg, st)
+	h.recordSpend(st)
+	h.correctBudget(bg, st)
 	h.storeCache(bg, st)
 	h.completeIdempotency(bg, st)
 	if st.reachedUp {
@@ -111,16 +112,21 @@ func (h *Handler) settleBalance(ctx context.Context, st *reqState, prompt, compl
 	}
 }
 
-// recordSpend adds the charged amount to the cost metric and the key's budget counters.
-func (h *Handler) recordSpend(ctx context.Context, st *reqState) {
+// recordSpend adds the charged amount to the cost metric.
+func (h *Handler) recordSpend(st *reqState) {
 	if st.cost <= 0 {
 		return
 	}
 	h.Metrics.Cost.WithLabelValues(st.alias).Add(float64(st.cost))
-	if h.Budget == nil {
+}
+
+// correctBudget replaces the money held under the key's budgets by the cost that was charged, 0 if nothing was.
+func (h *Handler) correctBudget(ctx context.Context, st *reqState) {
+	if !st.budgetHeld {
 		return
 	}
-	if err := h.Budget.Add(ctx, st.key.ID, st.cost, time.Now()); err != nil {
+	if err := h.Budget.Correct(ctx, st.budgetCall, st.cost); err != nil {
+		// The hold expires by itself. This cost is then missing from the budgets, not from the balance.
 		st.log.Warn("recording budget spend failed", "err", err)
 	}
 }
@@ -174,7 +180,7 @@ func (h *Handler) recordUsage(st *reqState, prompt, completed int) {
 	h.Metrics.Tokens.WithLabelValues(st.alias, "prompt").Add(float64(prompt))
 	h.Metrics.Tokens.WithLabelValues(st.alias, "completion").Add(float64(completed))
 	h.Usage.Record(usage.Event{
-		RequestID: st.id, KeyID: st.key.ID, ProjectID: st.key.ProjectID, OrgID: st.key.OrgID,
+		RequestID: st.id, RunID: st.runID, KeyID: st.key.ID, ProjectID: st.key.ProjectID, OrgID: st.key.OrgID,
 		ModelAlias: st.alias, ProviderID: provID, UpstreamModel: st.upModel,
 		PromptTokens: prompt, CachedPromptTokens: st.cachedPrompt, CompletionTokens: completed,
 		CostMicros: st.cost, Cached: st.cached,

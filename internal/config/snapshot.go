@@ -25,6 +25,7 @@ type APIKey struct {
 	RPM                 int
 	TPM                 int
 	MaxConcurrency      int
+	RunBudgetMicros     int64 // spending cap per agent task, 0 = none
 	DailyBudgetMicros   int64
 	MonthlyBudgetMicros int64
 	Allowlist           map[string]bool // nil means no model restriction
@@ -126,7 +127,7 @@ func LoadWith(ctx context.Context, db *sql.DB, dec Decrypter) (*Snapshot, error)
 func (s *Snapshot) loadKeys(ctx context.Context, db *sql.DB) error {
 	rows, err := db.QueryContext(ctx, `
 		SELECT k.id, k.project_id, p.org_id, k.key_hash, k.prefix, k.rpm, k.tpm, k.max_concurrency,
-		       k.daily_budget_micros, k.monthly_budget_micros, k.model_allowlist, k.disabled
+		       k.run_budget_micros, k.daily_budget_micros, k.monthly_budget_micros, k.model_allowlist, k.disabled
 		FROM api_keys k JOIN projects p ON p.id = k.project_id`)
 	if err != nil {
 		return fmt.Errorf("read api_keys: %w", err)
@@ -137,7 +138,7 @@ func (s *Snapshot) loadKeys(ctx context.Context, db *sql.DB) error {
 		var hash string
 		var allow sql.NullString
 		if err := rows.Scan(&k.ID, &k.ProjectID, &k.OrgID, &hash, &k.Prefix, &k.RPM, &k.TPM, &k.MaxConcurrency,
-			&k.DailyBudgetMicros, &k.MonthlyBudgetMicros, &allow, &k.Disabled); err != nil {
+			&k.RunBudgetMicros, &k.DailyBudgetMicros, &k.MonthlyBudgetMicros, &allow, &k.Disabled); err != nil {
 			return fmt.Errorf("scan api_keys: %w", err)
 		}
 		if k.Allowlist, err = parseAllowlist(allow); err != nil {
