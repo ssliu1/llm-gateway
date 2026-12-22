@@ -23,6 +23,6 @@ only credentials are the development defaults from `deploy/docker-compose.yml`; 
 To retake them:
 
 1. Set `SEED_DEMO_HISTORY` to `"false"` in `deploy/docker-compose.demo.yml` and run `make demo`.
-2. Wait at least an hour, so the "1 hour" view is full.
+2. Wait two hours, so the "1 hour" view is full and has a full hour before it to compare with.
 3. Capture each page at 1440×900 in the dark theme.
 4. For Chaos and Topology, start a 503 outage on `mock-a` and wait about 25 seconds.
