@@ -1,0 +1,46 @@
+task,result,ended,calls,failed_calls,input_tokens,cached,output_tokens,gateway_usd,litellm_usd,gateway_tasks
+django__django-14672,resolved,Submitted,13,0,80151,0.898,1639,0.00487,0.004863,1
+sphinx-doc__sphinx-10449,resolved,Submitted,123,0,5591713,0.988,23928,0.081301,0.08124,1
+django__django-11299,resolved,Submitted,28,0,400899,0.957,4149,0.012443,0.012428,1
+django__django-14493,resolved,Submitted,8,0,25710,0.856,985,0.002427,0.002422,1
+django__django-11551,resolved,Submitted,44,0,514469,0.973,8937,0.017947,0.017924,1
+django__django-12143,resolved,Submitted,26,0,217537,0.954,4094,0.009151,0.009136,1
+pydata__xarray-6938,not resolved,Submitted,98,0,2591349,0.984,12541,0.042493,0.042448,1
+django__django-15916,not resolved,Submitted,39,0,541956,0.969,7558,0.017232,0.017215,1
+django__django-12193,not resolved,Submitted,25,0,227904,0.948,3993,0.009652,0.00964,1
+pytest-dev__pytest-5262,resolved,Submitted,50,0,878565,0.974,8773,0.022551,0.022527,1
+sphinx-doc__sphinx-8459,resolved,Submitted,89,0,3519470,0.986,26393,0.066901,0.066857,1
+sphinx-doc__sphinx-9281,resolved,Submitted,56,0,1204882,0.978,13761,0.031715,0.031688,1
+django__django-13012,resolved,Submitted,99,6,3453885,0.987,21277,0.059004,0.058956,1
+django__django-16082,resolved,Submitted,17,0,152367,0.921,3071,0.008159,0.008151,1
+sympy__sympy-20916,not resolved,Submitted,101,0,2464515,0.985,14891,0.043244,0.043194,1
+django__django-11749,resolved,Submitted,64,0,1397998,0.979,15157,0.035411,0.035377,1
+scikit-learn__scikit-learn-14629,resolved,Submitted,97,3,3473656,0.986,22934,0.062596,0.062548,1
+django__django-14631,resolved,Submitted,84,0,1967118,0.982,11533,0.036186,0.036146,1
+django__django-15930,resolved,Submitted,99,0,3482528,0.987,22441,0.061508,0.061457,1
+django__django-7530,resolved,Submitted,105,0,2977816,0.986,19606,0.053868,0.05382,1
+sympy__sympy-14248,not resolved,LimitsExceeded,250,0,15287614,0.986,54641,0.219791,0.219669,1
+pylint-dev__pylint-4551,not resolved,Submitted,185,0,10875253,0.993,42657,0.140272,0.140182,1
+pallets__flask-5014,resolved,Submitted,18,0,151495,0.921,2223,0.007104,0.007097,1
+sphinx-doc__sphinx-7440,resolved,Submitted,129,0,6767508,0.988,20300,0.088818,0.088754,1
+astropy__astropy-14096,resolved,Submitted,106,0,2649750,0.987,24133,0.055341,0.055289,1
+sympy__sympy-17655,resolved,Submitted,109,0,3736310,0.987,19531,0.059938,0.059889,1
+django__django-17084,resolved,Submitted,124,0,5378115,0.989,27623,0.083329,0.083274,1
+django__django-16485,resolved,Submitted,41,0,622014,0.968,9100,0.020485,0.020466,1
+django__django-16901,resolved,Submitted,78,0,2030631,0.983,15888,0.041423,0.041384,1
+django__django-15957,resolved,Submitted,178,0,10114096,0.98,60137,0.192037,0.191945,1
+django__django-13809,resolved,Submitted,26,0,366662,0.948,4659,0.013357,0.013343,1
+django__django-14608,resolved,Submitted,68,0,1514341,0.977,8566,0.029436,0.029405,1
+django__django-16263,not resolved,LimitsExceeded,250,0,14965497,0.985,57865,0.225508,0.225386,1
+django__django-11239,resolved,Submitted,24,0,263244,0.945,4862,0.011701,0.011689,1
+matplotlib__matplotlib-25332,resolved,Submitted,71,0,1946195,0.981,12774,0.037754,0.037718,1
+astropy__astropy-8872,resolved,Submitted,69,0,1298170,0.978,10913,0.029152,0.029124,1
+sympy__sympy-13551,resolved,Submitted,243,0,13722362,0.983,44459,0.201814,0.202631,1
+django__django-11999,resolved,Submitted,86,0,2650713,0.986,22073,0.053223,0.053181,1
+django__django-16454,resolved,Submitted,125,0,3751744,0.989,22932,0.062223,0.062165,1
+django__django-14351,resolved,Submitted,109,0,4041407,0.987,19108,0.063208,0.063153,1
+scikit-learn__scikit-learn-14710,resolved,Submitted,29,0,529718,0.959,6983,0.018021,0.018009,1
+django__django-16116,resolved,Submitted,27,0,282994,0.949,3671,0.010366,0.010351,1
+django__django-14404,resolved,Submitted,64,0,1582717,0.98,14117,0.035611,0.03558,1
+django__django-15103,resolved,Submitted,11,0,55300,0.889,2404,0.005029,0.005024,1
+sphinx-doc__sphinx-7985,not resolved,Submitted,138,0,6895170,0.99,40352,0.109229,0.109156,1

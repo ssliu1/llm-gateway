@@ -519,4 +519,5 @@ Derived: the median rose by 6.14 and 6.51 ms with JSON entries and by 0.38 and 0
 - Kubernetes numbers come from a single-node kind cluster where k6 and all components share 10 CPUs (sections 11–13).
 - A stream longer than `gateway.shutdown.timeoutSeconds` (60 s) is still cut during a rolling update; not measured.
 - The semantic cache was only measured with the mock lexical embedding, which cannot match synonyms and ignores word order (section 15). Not measured: a real embedding model, the latency of a real embedding call.
-- Not measured: real provider behaviour, multi-node clusters, long soak runs, MySQL failure, behaviour with large request bodies.
+- A real provider was tested separately, for correctness and not for speed: [real model test](real-model/README.md).
+- Not measured: multi-node clusters, long soak runs, MySQL failure, behaviour with large request bodies.

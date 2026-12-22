@@ -337,5 +337,5 @@ migrations/                     SQL migrations, applied at startup
 web/                            React console
 deploy/                         docker compose, Prometheus, Grafana and collector config
 deploy/helm, deploy/kind         Helm chart, Prometheus Adapter values, kind cluster config
-loadtest/                       k6 scripts and results
+loadtest/                       k6 scripts and results, and the test with a real model
 ```
