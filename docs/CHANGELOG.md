@@ -56,7 +56,7 @@
 - The Playground offers your own models, not only the two of the demo.
 - Grafana with a ready dashboard on `http://localhost:3001`.
 - New look for the console: light by default, quieter colors, denser lists. Dark is one click away.
-- In demo mode the mock providers answer about as slowly as real models.
+- In demo mode the mock providers answer about as slowly as real models, and small agents work on tasks. One of their keys has a cap per task.
 - A description of the API in [openapi.yaml](openapi.yaml).
 - Tests for the console.
 - Clearer docs: README, architecture and decisions in short, plain words (#36, #37).

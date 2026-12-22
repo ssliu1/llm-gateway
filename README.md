@@ -7,6 +7,8 @@
 **A multi-tenant API gateway for LLM providers, written in Go.**<br>
 Your app calls one endpoint. The gateway picks a provider, enforces limits, tracks the money,<br>and switches over when a provider goes down.
 
+An agent stuck in a loop is stopped before it spends more than you allow.<br>Your app needs no change.
+
 [![CI](https://github.com/ssliu1/llm-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/ssliu1/llm-gateway/actions/workflows/ci.yml)
 [![Go version](https://img.shields.io/github/go-mod/go-version/ssliu1/llm-gateway)](go.mod)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -37,40 +39,46 @@ More detail: [docs/architecture.md](docs/architecture.md)
 
 The four that taught me the most. Click a title for the full story.
 
-#### [1. One database row slowed everything down](docs/decisions.md#reserve-in-a-redis-copy-of-the-balance-fenced-by-an-epoch)
+#### [1. An agent in a loop can spend a lot in minutes](docs/decisions.md#a-cap-per-agent-task-holds-the-money-first)
+
+- **Problem:** an agent makes many calls for one task. If it gets stuck, a daily budget notices late, and then stops everything else too.
+- **Fix:** a cap per task. Calls that start with the same user message are one task. Before each call, the gateway holds the most it could cost.
+- **Result:** a call that might not fit is refused, so a task may stop a bit early. Other tasks go on, and the app needs no change.
+
+#### [2. One database row slowed everything down](docs/decisions.md#reserve-in-a-redis-copy-of-the-balance-fenced-by-an-epoch)
 
 - **Problem:** every request updated the same balance row, so a busy customer's requests had to wait in line.
 - **Fix:** take the money from a copy in Redis first, then write it down in MySQL.
 - **Result:** requests no longer wait for that row, and the balance still can't be overspent.
 
-#### [2. A provider that hangs looks healthy](docs/decisions.md#active-health-probes-can-open-the-breaker)
+#### [3. A provider that hangs looks healthy](docs/decisions.md#active-health-probes-can-open-the-breaker)
 
 - **Problem:** a provider took requests but never answered. Clients gave up first, so the gateway saw no error and kept sending.
 - **Fix:** check every provider in the background. Three failed checks in a row, and traffic moves away.
 - **Result:** traffic moves to the backup even when the provider never returns an error.
 
-#### [3. When is it safe to retry a stream?](docs/decisions.md#first-byte-defines-the-point-of-no-return)
+#### [4. When is it safe to retry a stream?](docs/decisions.md#first-byte-defines-the-point-of-no-return)
 
 - **Problem:** if the user has already seen half an answer, a retry would start it again.
 - **Fix:** retry only before the first byte reaches the user. After that, end the stream with an error.
 - **Result:** if a provider fails early, the user just gets the answer from another one.
 
-#### [4. Very slow requests were free](docs/decisions.md#every-request-has-a-maximum-lifetime-and-cleanup-waits-longer-than-it)
+<details>
+<summary><b>Three more: free requests, double charges and idle servers</b></summary>
+
+#### [5. Very slow requests were free](docs/decisions.md#every-request-has-a-maximum-lifetime-and-cleanup-waits-longer-than-it)
 
 - **Problem:** a cleanup job returns money held by crashed requests. A very long stream looked crashed, so it got its money back too.
 - **Fix:** every request has a time limit, and the cleanup job always waits longer than that.
 - **Result:** long streams, and clients that stop reading, are now charged.
 
-<details>
-<summary><b>Two more: double charges and idle servers</b></summary>
-
-#### [5. A retry could be charged twice](docs/decisions.md#idempotency-survives-a-redis-outage-through-the-balance-ledger)
+#### [6. A retry could be charged twice](docs/decisions.md#idempotency-survives-a-redis-outage-through-the-balance-ledger)
 
 - **Problem:** finished requests are remembered in Redis. With Redis down, a retry was billed again.
 - **Fix:** store the request's `Idempotency-Key` in MySQL too, where duplicates are refused.
 - **Result:** the duplicate is stopped before it reaches the provider.
 
-#### [6. New servers got no traffic](docs/decisions.md#keep-alive-connections-get-a-maximum-age)
+#### [7. New servers got no traffic](docs/decisions.md#keep-alive-connections-get-a-maximum-age)
 
 - **Problem:** Kubernetes added servers, but clients kept their old connections. The new ones sat idle.
 - **Fix:** ask clients to reconnect every 30 seconds.
@@ -84,7 +92,7 @@ The four that taught me the most. Click a title for the full story.
 | --- | --- |
 | **One API** | Chat, streaming, embeddings and rerank in the OpenAI format. Also talks to Anthropic. |
 | **Teams and keys** | Organizations, projects and API keys. Changes apply without a restart. |
-| **Limits** | Requests, tokens, parallel requests and budgets, counted across all servers. |
+| **Limits** | Requests, tokens, parallel requests and budgets (per agent task, day or month), counted across all servers. |
 | **Billing** | Prepaid balances. Money is held before a request and settled after it. |
 | **Failover** | Health checks, retries and backup providers. |
 | **Cache** | Repeated requests with `temperature: 0` are free. Similar ones too, if you turn it on. |
@@ -95,6 +103,9 @@ The four that taught me the most. Click a title for the full story.
 ## Console
 
 <table>
+<tr>
+<td colspan="2" valign="top"><a href="docs/screenshots/tasks.png"><img src="docs/screenshots/tasks.png" alt="Tasks with their calls, cost and cap. The cap has stopped some of them"></a><br><b>Tasks</b><br><sub>What each agent task has cost, and which ones the cap has stopped</sub></td>
+</tr>
 <tr>
 <td width="50%" valign="top"><a href="docs/screenshots/overview.png"><img src="docs/screenshots/overview.png" alt="Overview with four numbers, one chart, models and providers"></a><br><b>Overview</b><br><sub>Traffic, errors, speed and cost at a glance</sub></td>
 <td width="50%" valign="top"><a href="docs/screenshots/drawer.png"><img src="docs/screenshots/drawer.png" alt="Requests with the request details drawer"></a><br><b>Requests</b><br><sub>Click a request to see where its time went</sub></td>
@@ -126,7 +137,7 @@ curl localhost:8080/v1/chat/completions \
 
 **Want to use it with your own key?** Run `make real` and follow [docs/real-provider.md](docs/real-provider.md).
 
-**Want to see it in action?** Run `make demo` instead. You get test traffic, a month of sample history and a page where you can break providers.
+**Want to see it in action?** Run `make demo` instead. You get test traffic, a few small agents (one key has a cap per task), a month of sample history and a page where you can break providers.
 
 <details>
 <summary><b>Streaming</b></summary>
