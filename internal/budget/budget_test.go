@@ -281,12 +281,90 @@ func TestDailyAndMonthlyBudget(t *testing.T) {
 	if got := spend(1, 60, Limits{Daily: 1000, Monthly: 250}, day2); got != ScopeMonthly { // 200 + 60
 		t.Fatalf("want monthly, got %q", got)
 	}
-	// Other keys are unaffected. Without a limit nothing is refused, but it is counted, for a limit set later.
-	if got := spend(2, 90, Limits{}, day1); got != "" {
+	// Other keys are unaffected, and without a limit nothing is refused.
+	if got := spend(2, 100, both, day1); got != "" {
+		t.Fatalf("other key: %q", got)
+	}
+	if got := spend(3, 9999, Limits{}, day1); got != "" {
 		t.Fatalf("no limits: %q", got)
 	}
-	if got := spend(2, 60, both, day1); got != ScopeDaily {
-		t.Fatalf("spending from before the limit must count: %q", got)
+}
+
+// Redis does not save to disk. After a restart, or if the key had no limit before, the totals of the day and the month
+// come from MySQL: older hours from usage_hourly, the last hours from usage_events.
+func TestBudgetsSurviveARedisRestart(t *testing.T) {
+	s, rdb, d := newStore(t, time.Hour, time.Minute)
+	now := time.Now().UTC()
+	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := d.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	event := func(id string, keyID, cost int64, at time.Time) {
+		t.Helper()
+		exec(`INSERT INTO usage_events (request_id, key_id, project_id, org_id, model_alias, cost_micros, status, created_at)
+			VALUES (?, ?, 1, 1, 'm', ?, 200, ?)`, id, keyID, cost, at)
+	}
+	event("now", 1, 40, now)
+	event("other key", 2, 1000, now)
+	event("last month", 1, 1000, monthStart.Add(-time.Second))
+	exec("INSERT INTO usage_hourly (hour, key_id, model_alias, provider_id, cost_micros) VALUES (?, 1, 'm', 1, 1000)", monthStart.Add(-time.Hour))
+	// The totals also have a row for the last hours. It must not count twice.
+	exec("INSERT INTO usage_hourly (hour, key_id, model_alias, provider_id, cost_micros) VALUES (?, 1, 'm', 1, 40)", now.Truncate(time.Hour))
+	month := int64(40)
+	if old := now.Add(-3 * time.Hour).Truncate(time.Hour); !old.Before(monthStart) { // not in the first hours of a month
+		exec("INSERT INTO usage_hourly (hour, key_id, model_alias, provider_id, cost_micros) VALUES (?, 1, 'm', 1, 25)", monthStart)
+		month += 25
+	}
+
+	refused := func(n int, l Limits) Result {
+		t.Helper()
+		r := hold(t, s, Call{ID: fmt.Sprint(n), KeyID: 1, Amount: 10, Limits: l, At: now})
+		return r
+	}
+	if r := refused(1, Limits{Monthly: month + 9}); r.Refused != ScopeMonthly || r.Busy || r.Spent != month {
+		t.Fatalf("month: %+v, want %d spent", r, month)
+	}
+	running := Call{ID: "2", KeyID: 1, Amount: 10, Limits: Limits{Monthly: month + 10}, At: now}
+	if r := hold(t, s, running); r.Refused != "" {
+		t.Fatalf("this call fits exactly: %+v", r)
+	}
+
+	// Redis restarts while that call runs. When it ends, the counter must not start again at its cost alone.
+	rdb.FlushAll(t.Context())
+	correct(t, s, running, 10)
+	event("running", 1, 10, time.Now())
+	month += 10
+	if r := refused(3, Limits{Monthly: month}); r.Refused != ScopeMonthly || r.Spent != month {
+		t.Fatalf("after the restart: %+v, want %d spent", r, month)
+	}
+	if now.Hour() >= 3 { // so that the hourly row of the month is not a part of today, unless today is the first
+		today := int64(50)
+		if now.Day() == 1 {
+			today += 25
+		}
+		if r := refused(4, Limits{Daily: today}); r.Refused != ScopeDaily || r.Spent != today {
+			t.Fatalf("day: %+v, want %d spent", r, today)
+		}
+	}
+}
+
+// If MySQL does not answer either, nothing may be written: a counter that starts at 0 would stay wrong for the whole day.
+func TestUnknownTotalIsNotGuessed(t *testing.T) {
+	s, rdb, d := newStore(t, time.Hour, time.Minute)
+	d.Close()
+	for _, l := range []Limits{{Run: 500}, {Daily: 500}, {Monthly: 500}} {
+		c := callOf(1, 100, 0)
+		c.Limits = l
+		if _, err := s.Hold(t.Context(), c); err == nil {
+			t.Errorf("%+v: want an error", l)
+		}
+		correct(t, s, c, 100)
+	}
+	if keys, _ := rdb.Keys(t.Context(), "*").Result(); len(keys) != 0 {
+		t.Errorf("written: %v", keys)
 	}
 }
 

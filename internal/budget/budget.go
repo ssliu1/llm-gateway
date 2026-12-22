@@ -8,6 +8,9 @@
 //     the same free money.
 //  2. Correct, after the call: the hold is replaced by the real cost, which is never higher than the worst case.
 //
+// Redis does not save to disk. A total it does not know, after a restart or because the day is new, is added up from the
+// usage data in MySQL first.
+//
 // If Redis is down the caller lets the request through. The balance in MySQL stays the hard limit.
 package budget
 
@@ -16,7 +19,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strconv"
 	"time"
 
@@ -26,7 +28,7 @@ import (
 // Store counts spending in Redis.
 type Store struct {
 	rdb redis.Scripter
-	db  *sql.DB // usage_events, to find a task that Redis has forgotten
+	db  *sql.DB // usage data, for totals that Redis does not know
 
 	idle    time.Duration
 	holdTTL time.Duration
@@ -103,27 +105,35 @@ end
 `
 
 const (
-	statusUnknownRun = -1
-	statusHeld       = 0
-	statusExceeded   = 1
-	statusBusy       = 2
+	statusUnknown  = -1
+	statusHeld     = 0
+	statusExceeded = 1
+	statusBusy     = 2
 )
 
 // holdScript checks all limits and holds the amount under each of them, or changes nothing.
 //
 // KEYS: task, day, month. ARGV: 1 member, 2 amount, 3 hold ttl ms, 4 idle ms, 5-7 limits, 8 id for a new task,
-// 9 what to do if the task is not in Redis: "ask" returns statusUnknownRun, "start" starts it with 10 spent and 11 age
-// of the last activity in ms.
+// 9 what to do if the task is not in Redis: "ask" returns statusUnknown, "start" starts it with 10 spent and 11 age
+// of the last activity in ms. 12 and 13 are the totals of the day and the month if they are not in Redis; ” returns
+// statusUnknown. 14 and 15 are the lifetimes of these two counters in seconds.
 // Returns {status, limit index, task id, spent, first stop}.
 var holdScript = redis.NewScript(helpers + `
 local member, amount, ttl, idle = ARGV[1], tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4])
 local task, id = KEYS[1], ''
 
+for i = 2, 3 do
+  if KEYS[i] ~= '' and redis.call('EXISTS', KEYS[i]) == 0 then
+    if ARGV[10 + i] == '' then return {-1, i, '', 0, 0} end
+    redis.call('SET', KEYS[i], ARGV[10 + i], 'EX', ARGV[12 + i])
+  end
+end
+
 if task ~= '' then
   local running = held(task)  -- also removes expired holds
   local v = redis.call('HMGET', task, 'id', 'last')
   if not v[1] then
-    if ARGV[9] == 'ask' then return {-1, 0, '', 0, 0} end
+    if ARGV[9] == 'ask' then return {-1, 1, '', 0, 0} end
     redis.call('HSET', task, 'id', ARGV[8], 'spent', ARGV[10], 'last', now - tonumber(ARGV[11]))
     id = ARGV[8]
   elseif now - tonumber(v[2]) > idle and redis.call('ZCARD', task .. ':holds') == 0 then
@@ -170,22 +180,21 @@ return {0, 0, id, 0, 0}
 `)
 
 // correctScript replaces the hold by the real cost. KEYS: task, day, month. ARGV: 1 member, 2 cost, 3 hold ttl ms,
-// 4 idle ms, 5 and 6 lifetime of the day and month counters in seconds.
-// The cost is added even if the hold is gone. Only a task that is not in Redis is left alone: its next call reads the
-// total from MySQL, where this cost is about to be written.
+// 4 idle ms.
+// The cost is added even if the hold is gone. But a total that is not in Redis is left alone: the next call that needs
+// it reads it from MySQL, where this cost is about to be written. Adding here would start it at this cost alone.
 var correctScript = redis.NewScript(helpers + `
 for i, key in ipairs(KEYS) do
   if key ~= '' then
     drop(key, ARGV[1])
-    if i == 1 then
-      if redis.call('EXISTS', key) == 1 then
-        redis.call('HINCRBY', key, 'spent', ARGV[2])
-        redis.call('HSET', key, 'last', now)
-        redis.call('PEXPIRE', key, tonumber(ARGV[3]) + tonumber(ARGV[4]))
-      end
-    elseif tonumber(ARGV[2]) > 0 then
+    if redis.call('EXISTS', key) == 0 then
+      -- unknown total, see above
+    elseif i == 1 then
+      redis.call('HINCRBY', key, 'spent', ARGV[2])
+      redis.call('HSET', key, 'last', now)
+      redis.call('PEXPIRE', key, tonumber(ARGV[3]) + tonumber(ARGV[4]))
+    else
       redis.call('INCRBY', key, ARGV[2])
-      redis.call('EXPIRE', key, ARGV[3 + i])
     end
   end
 end
@@ -207,10 +216,11 @@ func (c Call) keys() []string {
 func (c Call) member() string { return c.ID + ":" + strconv.FormatInt(c.Amount, 10) }
 
 // Hold holds the worst case of a call under all limits of its key, or refuses it. After a hold, or an error, the caller
-// must call Correct when the call is over. An error means Redis did not answer; the caller lets the request through.
+// must call Correct when the call is over. An error means Redis or MySQL did not answer; the caller lets the request
+// through.
 func (s *Store) Hold(ctx context.Context, c Call) (Result, error) {
 	names := c.keys()
-	// Nobody needs a hold under a day or month without a limit. The cost itself is always counted, see Correct.
+	// A day or month without a limit is not counted. If a limit is set later, the total comes from MySQL.
 	if c.Limits.Daily <= 0 {
 		names[1] = ""
 	}
@@ -225,24 +235,39 @@ func (s *Store) Hold(ctx context.Context, c Call) (Result, error) {
 	if c.Limits.Run > 0 {
 		unknown = "ask"
 	}
+	day, month := "", "" // the totals from MySQL, once they are needed
 	for {
 		v, err := holdScript.Run(ctx, s.rdb, names, c.member(), c.Amount, s.holdTTL.Milliseconds(), s.idle.Milliseconds(),
-			c.Limits.Run, c.Limits.Daily, c.Limits.Monthly, past.id, unknown, past.spent, past.age.Milliseconds()).Slice()
+			c.Limits.Run, c.Limits.Daily, c.Limits.Monthly, past.id, unknown, past.spent, past.age.Milliseconds(),
+			day, month, int64((48 * time.Hour).Seconds()), int64((40 * 24 * time.Hour).Seconds())).Slice()
 		if err != nil {
 			return Result{}, fmt.Errorf("hold budget: %w", err)
 		}
 		n := func(i int) int64 { x, _ := v[i].(int64); return x }
 		id, _ := v[2].(string)
 		switch n(0) {
-		case statusUnknownRun:
-			// Usually a new task. But Redis does not save to disk, so after a restart it can also be one that has already
-			// spent money, and it must not get a fresh cap.
-			if found, err := s.findRun(ctx, c.Run); err != nil {
-				slog.Warn("looking for an earlier part of the task failed, starting it at 0", "err", err)
-			} else if found.id != "" {
-				past = found
+		case statusUnknown:
+			// Usually a new task or a new day. But after a Redis restart it can also be one that has already spent money,
+			// and it must not get a fresh limit. If MySQL does not answer, nothing is written, so the next call asks again.
+			at := c.At.UTC()
+			switch scopes[n(1)-1] {
+			case ScopeRun:
+				found, err := s.findRun(ctx, c.Run)
+				if err != nil {
+					return Result{}, err
+				}
+				if found.id != "" {
+					past = found
+				}
+				unknown = "start"
+			case ScopeDaily:
+				day, err = s.spentSince(ctx, c.KeyID, time.Date(at.Year(), at.Month(), at.Day(), 0, 0, 0, 0, time.UTC))
+			case ScopeMonthly:
+				month, err = s.spentSince(ctx, c.KeyID, time.Date(at.Year(), at.Month(), 1, 0, 0, 0, 0, time.UTC))
 			}
-			unknown = "start"
+			if err != nil {
+				return Result{}, err
+			}
 		case statusExceeded, statusBusy:
 			return Result{RunID: id, Refused: scopes[n(1)-1], Busy: n(0) == statusBusy, Spent: n(3), FirstStop: n(4) == 1}, nil
 		default:
@@ -253,12 +278,29 @@ func (s *Store) Hold(ctx context.Context, c Call) (Result, error) {
 
 // Correct ends a call: its hold is removed and the real cost is counted. cost is 0 if nothing was charged.
 func (s *Store) Correct(ctx context.Context, c Call, cost int64) error {
-	err := correctScript.Run(ctx, s.rdb, c.keys(), c.member(), cost, s.holdTTL.Milliseconds(), s.idle.Milliseconds(),
-		int64((48 * time.Hour).Seconds()), int64((40 * 24 * time.Hour).Seconds())).Err()
+	err := correctScript.Run(ctx, s.rdb, c.keys(), c.member(), cost, s.holdTTL.Milliseconds(), s.idle.Milliseconds()).Err()
 	if err != nil {
 		return fmt.Errorf("record budget spend: %w", err)
 	}
 	return nil
+}
+
+// spentSince adds up what a key has spent since the start of a day or month. The hourly totals keep this cheap for a
+// busy key. They can be a minute behind, so the last hours come from the single calls.
+func (s *Store) spentSince(ctx context.Context, keyID int64, from time.Time) (string, error) {
+	recent := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Hour)
+	if recent.Before(from) {
+		recent = from
+	}
+	var spent int64
+	err := s.db.QueryRowContext(ctx, `SELECT
+		(SELECT COALESCE(SUM(cost_micros), 0) FROM usage_hourly WHERE key_id = ? AND hour >= ? AND hour < ?) +
+		(SELECT COALESCE(SUM(cost_micros), 0) FROM usage_events WHERE key_id = ? AND created_at >= ?)`,
+		keyID, from, recent, keyID, recent).Scan(&spent)
+	if err != nil {
+		return "", fmt.Errorf("read spending of the key from usage data: %w", err)
+	}
+	return strconv.FormatInt(spent, 10), nil
 }
 
 // pastRun is what MySQL knows about a task.

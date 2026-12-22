@@ -126,6 +126,7 @@ A key can have three spending limits: per agent task, per day and per month. `0`
   - `run_budget_exceeded` (`budget_daily_exceeded`, `budget_monthly_exceeded`): it can't fit. The header `x-should-retry: false` stops the OpenAI SDKs from retrying.
   - `run_budget_busy` (`budget_daily_busy`, `budget_monthly_busy`): running requests hold the rest. Try again in a second.
 - A hold left over from a crash ends after the stale-after time.
+- **Redis restarted:** it saves nothing, so totals it doesn't know are read from MySQL: older hours from `usage_hourly`, the last hours from `usage_events`. Calls that were running at that moment are missing until they end.
 - **Redis is down:** budgets are not checked, and these calls belong to no task. The balance in MySQL is still the hard limit.
 
 ### A cap per agent task
@@ -134,7 +135,7 @@ An agent makes many calls for one job. In the code and the database such a task 
 
 - **Which calls belong together?** Those with the same `X-Run-Id` header. Without it, those with the same first user message, because an agent sends the whole conversation with every call. Only a hash of it is stored, never the text. Both count per key.
 - After a pause of `RUN_IDLE_SEC` (1 hour), the same start is a new task. Refused calls count as activity.
-- After a Redis restart, the total of a task with a cap is added up from `usage_events`. Calls that were running at that moment are missing until they end.
+- After a Redis restart, the total of a task with a cap is added up from `usage_events`.
 - Embeddings and rerank belong to a task only with `X-Run-Id`.
 
 **Limits to know about**
