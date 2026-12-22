@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -36,7 +37,7 @@ func TestUnsendableRequestReleasesTrialSlot(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	_, fail := h.callUpstream(ctx, snap, "/v1/embeddings", routes, testBody, false)
+	_, fail := h.callUpstream(ctx, slog.Default(), snap, "/v1/embeddings", routes, testBody, false)
 	if fail == nil || fail.status != http.StatusBadRequest || fail.code != "endpoint_not_supported" {
 		t.Fatalf("want 400 endpoint_not_supported, got %+v", fail)
 	}
@@ -75,7 +76,7 @@ func TestUnsendableRequestUsesAnotherRoute(t *testing.T) {
 				h.Breakers.Get(2).Record(false)
 			}
 
-			ok, fail := h.callUpstream(context.Background(), snap, "/v1/embeddings", routes, testBody, false)
+			ok, fail := h.callUpstream(context.Background(), slog.Default(), snap, "/v1/embeddings", routes, testBody, false)
 			if tc.wantFail == 0 && (ok == nil || ok.prov.ID != 2) {
 				t.Fatalf("want an answer from provider 2, got failure %+v", fail)
 			}
@@ -110,7 +111,7 @@ func TestAnthropicProviderFailuresStillCount(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h, snap, routes, br := breakerEnv(t, url, 200*time.Millisecond)
 			snap.Providers[1].Kind = "anthropic"
-			_, fail := h.callUpstream(context.Background(), snap, epChat.path, routes, testBody, false)
+			_, fail := h.callUpstream(context.Background(), slog.Default(), snap, epChat.path, routes, testBody, false)
 			if fail == nil || fail.status != http.StatusBadGateway {
 				t.Fatalf("want 502, got %+v", fail)
 			}

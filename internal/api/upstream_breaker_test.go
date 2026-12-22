@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -67,7 +68,7 @@ func TestHalfOpenTrialBodyTimeoutReopensBreaker(t *testing.T) {
 	h, snap, routes, br := breakerEnv(t, slowBodyServer(t).URL, 100*time.Millisecond)
 	tripToHalfOpen(t, br)
 
-	_, fail := h.callUpstream(context.Background(), snap, "/v1/chat/completions", routes, testBody, false)
+	_, fail := h.callUpstream(context.Background(), slog.Default(), snap, "/v1/chat/completions", routes, testBody, false)
 	if fail == nil || fail.clientGone {
 		t.Fatalf("expected an upstream failure, got %+v", fail)
 	}
@@ -83,7 +84,7 @@ func TestHalfOpenTrialBodyTimeoutReopensBreaker(t *testing.T) {
 // In the closed state a non-streaming attempt that times out while reading the body is a provider failure.
 func TestNonStreamTimeoutCountsAsFailureWhenClosed(t *testing.T) {
 	h, snap, routes, br := breakerEnv(t, slowBodyServer(t).URL, 100*time.Millisecond)
-	h.callUpstream(context.Background(), snap, "/v1/chat/completions", routes, testBody, false)
+	h.callUpstream(context.Background(), slog.Default(), snap, "/v1/chat/completions", routes, testBody, false)
 	if st := br.State(); st != resilience.Open {
 		t.Fatalf("one failure with MinCalls=1 must open the breaker; the timeout was not counted, state %v", st)
 	}
@@ -97,7 +98,7 @@ func TestClientDisconnectReleasesTrialSlot(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	_, fail := h.callUpstream(ctx, snap, "/v1/chat/completions", routes, testBody, false)
+	_, fail := h.callUpstream(ctx, slog.Default(), snap, "/v1/chat/completions", routes, testBody, false)
 	if fail == nil || !fail.clientGone {
 		t.Fatalf("expected clientGone, got %+v", fail)
 	}
