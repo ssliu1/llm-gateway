@@ -64,7 +64,8 @@ What went wrong, what I did about it, and what it costs. Numbers are explained i
   - Longer answers are cut at 4096 tokens unless the client sets its own limit. 4096 is my judgement, not a measurement.
   - More money and tokens are on hold during a request, so `402` and `429` come sooner. The unused part comes back.
   - A key with less than about 4096 tokens per minute has to wait between such requests.
-  - A provider that ignores the limit can still write more, for free. In a real run DeepSeek did so in 8 of 13,965 calls and $0.0013 was not charged. The log has a warning for each such call.
+  - A provider that ignores the limit can still write more, for free. In a [real run](../loadtest/real-model/README.md) DeepSeek did so in 8 of 13,965 calls and $0.0013 was not charged. The log has a warning for each such call.
+  - The question is only an estimate too, 4 bytes per token. Code often has fewer. In the same run 1 of 20,143 calls cost more than was reserved for that reason, by $0.0009. Reserving for 3 bytes would refuse requests earlier, so I left it.
   - Other hosts that refuse `max_tokens`, such as a reasoning model on Azure, need the client to send `max_completion_tokens`.
 - **Why not something else:**
   - Only reserve more: everything above the new number is still free.

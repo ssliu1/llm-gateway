@@ -1,0 +1,12 @@
+# Only what is needed to reach the gateway and to keep the task containers offline. Everything else is the tool's own swebench.yaml.
+model:
+  model_name: "openai/deepseek-v4-flash"
+  model_kwargs:
+    drop_params: true
+    parallel_tool_calls: true
+    api_base: "http://127.0.0.1:29000/TAG/v1"
+    api_key: "not-a-real-key"
+    extra_body: {"thinking": {"type": "disabled"}}
+environment:
+  run_args: ["--rm", "--network", "none", "--platform", "linux/amd64", "--memory", "1200m", "--memory-swap", "1200m", "--cpuset-cpus", "0-3"]
+  pull_timeout: 1200

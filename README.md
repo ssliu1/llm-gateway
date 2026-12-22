@@ -83,6 +83,17 @@ The four that taught me the most. Click a title for the full story.
 
 </details>
 
+## Tested with a real model
+
+On 2026-12-22, standard benchmarks and an open-source coding agent ran through the gateway with DeepSeek.
+
+- **37,338 calls**, and 20,143 of them reached the real model. I checked the cost of each one from outside.
+- **Answers:** played back, all came through unchanged, byte for byte.
+- **Coding agent:** it solved 37 of 45 real bugs from SWE-bench Verified.
+- **It found a billing bug** that my own tests had missed. It is fixed.
+
+[The full report](loadtest/real-model/README.md), with the data, my mistakes and the limits.
+
 ## Features
 
 | | |
@@ -208,6 +219,7 @@ Details are in the [changelog](docs/CHANGELOG.md).
 - [Configuration](docs/configuration.md): every setting
 - [Real provider](docs/real-provider.md): use it with your own key, with DeepSeek as the example
 - [Load tests](loadtest/results.md): local tests with a fake provider, and how to repeat them
+- [Real model test](loadtest/real-model/README.md): benchmarks and a coding agent with a real model
 - [Changelog](docs/CHANGELOG.md): what each version added
 
 ## Development

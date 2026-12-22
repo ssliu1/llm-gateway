@@ -1,0 +1,22 @@
+# A separate, throwaway gateway (the released image) whose provider is replay_server.py on the host.
+name: lgw-replay
+services:
+  mysql:
+    image: mysql:8.0
+    environment: { MYSQL_ROOT_PASSWORD: root, MYSQL_DATABASE: llmgw }
+    healthcheck: { test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-proot"], interval: 3s, timeout: 3s, retries: 40 }
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+  gateway:
+    image: ghcr.io/ssliu1/llm-gateway:${GATEWAY_TAG:-0.9.0}
+    environment:
+      MYSQL_DSN: root:root@tcp(mysql:3306)/llmgw
+      REDIS_ADDR: redis:6379
+      MASTER_KEY: ZGV2LW9ubHktbWFzdGVyLWtleS0zMi1ieXRlcy0hISE=
+      SEED_DEV: "true"
+      SEED_API_KEY: sk-gw-dev-local-key
+      MOCK_BASE_URL: http://host.docker.internal:29100
+      RUN_IDLE_SEC: "3600"
+    depends_on: { mysql: { condition: service_healthy }, redis: { condition: service_started } }
+    ports: ["127.0.0.1:28280:8080"]
