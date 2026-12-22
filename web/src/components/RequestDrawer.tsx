@@ -11,6 +11,7 @@ const STAGE_LABELS: Record<string, string> = {
   auth: "Authenticate",
   ratelimit: "Rate limit",
   cache: "Cache lookup",
+  budget: "Budget",
   "billing.freeze": "Reserve balance",
   upstream: "Upstream (to first byte)",
   response: "Relay response",
