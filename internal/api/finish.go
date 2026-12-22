@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
@@ -10,6 +12,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/ssliu1/llm-gateway/internal/billing"
 	"github.com/ssliu1/llm-gateway/internal/livefeed"
 	"github.com/ssliu1/llm-gateway/internal/tracing"
 	"github.com/ssliu1/llm-gateway/internal/usage"
@@ -33,10 +36,28 @@ func (h *Handler) finish(ctx context.Context, st *reqState) {
 	st.slot.Release(bg) // nil-safe
 	h.settleRateLimit(bg, st, prompt+completed)
 	h.settleBalance(bg, st, prompt, completed)
-	h.recordSpend(st)
-	h.correctBudget(bg, st)
+	if st.unsettled == 0 {
+		h.correctBudget(bg, st)
+	}
 	h.storeCache(bg, st)
 	h.completeIdempotency(bg, st)
+	st.took = time.Since(st.start)
+	if st.unsettled > 0 {
+		later := *st // serve still uses st
+		h.settling.Add(1)
+		go func() {
+			defer h.settling.Add(-1)
+			h.settleLater(&later)
+			h.record(&later, prompt, completed)
+		}()
+		return
+	}
+	h.record(st, prompt, completed)
+}
+
+// record writes down what the request used and cost: metrics, usage event, live feed.
+func (h *Handler) record(st *reqState, prompt, completed int) {
+	h.recordSpend(st)
 	if st.reachedUp {
 		h.recordUsage(st, prompt, completed)
 	}
@@ -106,9 +127,54 @@ func (h *Handler) settleBalance(ctx context.Context, st *reqState, prompt, compl
 		st.cost, err = h.Billing.Settle(ctx, st.key.OrgID, st.billingID, cost)
 	}
 	span.End()
-	if err != nil {
-		// The reconciler returns the reservation later, so the customer is not overcharged.
-		st.log.Error("balance settlement failed", "err", err)
+	if err == nil {
+		return
+	}
+	st.log.Error("balance settlement failed", "err", err)
+	// Nothing to charge, or it can never work: the reconciler returns the reservation. Otherwise try again, see settleLater.
+	if cost > 0 && !errors.Is(err, billing.ErrAlreadyClosed) && !errors.Is(err, billing.ErrNoFreeze) {
+		st.unsettled = cost
+	}
+}
+
+// settleRetries are the pauses before each new try to charge a request, a bit more than a minute and a half in total.
+// That is much less than the spare time in StaleAfter, so the reconciler cannot have released the reservation yet.
+var settleRetries = []time.Duration{time.Second, 2 * time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second, 60 * time.Second}
+
+// settleLater charges a request whose settlement failed, after the client has its answer. Without it, a database that
+// hangs for a few seconds gave away every answer that ended in that time: the reservation was returned in full and the
+// usage event said it cost nothing. Trying again is safe, because a reservation can only be closed once.
+//
+// If the gateway stops or the database stays away for longer, the reservation is returned as before.
+func (h *Handler) settleLater(st *reqState) {
+	for i, pause := range settleRetries {
+		time.Sleep(pause)
+		ctx, cancel := context.WithTimeout(context.Background(), finishTimeout)
+		charged, err := h.Billing.Settle(ctx, st.key.OrgID, st.billingID, st.unsettled)
+		if errors.Is(err, billing.ErrAlreadyClosed) {
+			// An earlier try did reach the database, only its answer was lost. Settle charges at most the reservation.
+			charged, err = min(st.unsettled, st.frozen), nil
+		}
+		if err == nil {
+			st.cost = charged
+			h.correctBudget(ctx, st)
+			cancel()
+			st.log.Info("balance settled late", "try", i+1, "cost_micros", charged)
+			return
+		}
+		cancel()
+		st.log.Warn("balance settlement failed again", "try", i+1, "err", err)
+	}
+	st.log.Error("giving up on the settlement, this request was not charged", "cost_micros", st.unsettled)
+}
+
+// WaitSettled waits until no request is waiting for settleLater, at most for the given time. Call it at shutdown.
+func (h *Handler) WaitSettled(atMost time.Duration) {
+	for deadline := time.Now().Add(atMost); h.settling.Load() > 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			slog.Warn("stopping with requests that could not be charged", "count", h.settling.Load())
+			return
+		}
 	}
 }
 
@@ -155,7 +221,7 @@ func (h *Handler) completeIdempotency(ctx context.Context, st *reqState) {
 	}
 	// A provider can answer 200 with only an error in it. That is a failure too, unless it was charged: a second attempt
 	// under the same key would then be refused, so the client gets the stored reply instead.
-	if st.idemRec == nil || (st.failedReply && st.cost == 0) {
+	if st.idemRec == nil || (st.failedReply && st.cost == 0 && st.unsettled == 0) {
 		h.Idem.Abort(ctx, st.key.ID, st.idemKey) // failures are not stored, so the client may retry with the same key
 		return
 	}
@@ -166,7 +232,6 @@ func (h *Handler) completeIdempotency(ctx context.Context, st *reqState) {
 
 // recordUsage updates the Prometheus metrics and queues the usage event.
 func (h *Handler) recordUsage(st *reqState, prompt, completed int) {
-	latency := time.Since(st.start)
 	provName, provID := providerLabel(st), int64(0)
 	if st.provider != nil {
 		provID = st.provider.ID
@@ -175,7 +240,7 @@ func (h *Handler) recordUsage(st *reqState, prompt, completed int) {
 	if st.estimated {
 		h.Metrics.UsageEstimated.WithLabelValues(provName, strconv.Itoa(st.status)).Inc()
 	}
-	h.Metrics.Duration.WithLabelValues(st.alias).Observe(latency.Seconds())
+	h.Metrics.Duration.WithLabelValues(st.alias).Observe(st.took.Seconds())
 	if st.ttft > 0 {
 		h.Metrics.TTFT.WithLabelValues(st.alias).Observe(st.ttft.Seconds())
 	}
@@ -186,7 +251,7 @@ func (h *Handler) recordUsage(st *reqState, prompt, completed int) {
 		ModelAlias: st.alias, ProviderID: provID, UpstreamModel: st.upModel,
 		PromptTokens: prompt, CachedPromptTokens: st.cachedPrompt, CompletionTokens: completed,
 		CostMicros: st.cost, Cached: st.cached,
-		LatencyMs: int(latency.Milliseconds()), TTFTMs: int(st.ttft.Milliseconds()), Status: st.status,
+		LatencyMs: int(st.took.Milliseconds()), TTFTMs: int(st.ttft.Milliseconds()), Status: st.status,
 	})
 }
 
@@ -209,7 +274,7 @@ func (h *Handler) publishLive(st *reqState, prompt, completed int) {
 	e := livefeed.Event{
 		Time: time.Now(), RequestID: st.id, KeyID: st.key.ID, KeyPrefix: st.key.Prefix, OrgID: st.key.OrgID,
 		Model: st.alias, Provider: providerLabel(st), UpstreamModel: st.upModel, Status: st.status, ErrorCode: st.errCode,
-		Cached: st.cached, Stream: st.stream, LatencyMs: int(time.Since(st.start).Milliseconds()), TTFTMs: int(st.ttft.Milliseconds()),
+		Cached: st.cached, Stream: st.stream, LatencyMs: int(st.took.Milliseconds()), TTFTMs: int(st.ttft.Milliseconds()),
 		PromptTokens: prompt, CachedPromptTokens: st.cachedPrompt, CompletionTokens: completed,
 		CostMicros: st.cost, Stages: st.stages,
 	}

@@ -85,6 +85,7 @@ From these the gateway works out the *stale-after* time: 10 minutes by default, 
 1. **Before the call,** reserve the highest possible cost: the estimated input, plus the output limit for each of the `n` answers.
 2. **After the call,** charge the real cost and give back the rest. The charge is never higher than the reservation.
 3. **After a crash,** a cleanup job (the *reconciler*) gives the money back once it is older than the stale-after time.
+4. **If MySQL hangs at step 2,** the gateway keeps trying for about a minute and a half. Only then is the money given back like after a crash.
 
 - Every step is a row in the ledger, the `balance_txns` table. Each step can exist only once per request.
 - Money is stored in whole micro-units, so there are no rounding errors from decimals.

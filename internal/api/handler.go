@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -173,6 +174,8 @@ type Handler struct {
 	Breakers *resilience.Registry
 	HTTP     *http.Client
 	Opt      Options
+
+	settling atomic.Int64 // requests waiting in settleLater
 }
 
 // Routes returns the public routes. Metrics have their own listener (cmd/gateway).
@@ -243,6 +246,8 @@ type reqState struct {
 	semBucket string    // semantic-cache bucket; set with semVec when the fresh response should be added to it
 	semVec    []float64 // embedding of the last user message, computed during the lookup and reused when storing
 	cost      int64     // amount actually charged
+	unsettled int64     // the cost, if charging it failed and settleLater has to try again
+	took      time.Duration
 	// failedReply: the provider answered 200, but with an error instead of a result (nothing was generated).
 	failedReply bool
 

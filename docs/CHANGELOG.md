@@ -3,6 +3,7 @@
 ## Unreleased
 
 - The log now has a line for every failed attempt at a provider, also if a retry succeeded, and for every circuit breaker change. Before, an outage left nothing behind after a restart.
+- A request whose charge failed, for example because MySQL hung for a few seconds, is charged as soon as the database is back. Before, it was free and the usage list said it cost nothing.
 
 ## v0.9 - a spending cap per agent task
 

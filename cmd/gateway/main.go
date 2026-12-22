@@ -226,7 +226,9 @@ func run() error {
 	// Closed only after ListenAndServe has returned, so Prometheus can still scrape this instance while it drains and
 	// finishes its running requests.
 	defer func() { _ = metricsSrv.Close() }()
-	return srv.ListenAndServe(ctx)
+	err = srv.ListenAndServe(ctx)
+	h.WaitSettled(3 * time.Second) // before the usage writer stops, because a late settlement also writes a usage event
+	return err
 }
 
 // startMetricsServer serves GET /metrics on its own address, without authentication: the address must only be
