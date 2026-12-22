@@ -639,6 +639,16 @@ components:
         prompt_tokens: { type: integer }
         completion_tokens: { type: integer }
         total_tokens: { type: integer }
+        prompt_tokens_details:
+          description: Missing when the provider reports no cached input. May hold more fields from the provider.
+          type: [object, "null"]
+          additionalProperties: true
+          properties:
+            cached_tokens:
+              type: integer
+              description: |
+                Part of `prompt_tokens` that the provider read from its prompt cache. It is charged at the cached-input
+                price, if the model has one.
 
     EmbeddingRequest:
       type: object

@@ -124,6 +124,19 @@ sequenceDiagram
 - The cache and the idempotency check use the client's original request.
 - A provider that ignores the limit can still write more. That part isn't charged.
 
+### Cached input
+
+Some providers charge less for input they have seen before. Agents send the whole conversation with every call, so most of their input is like that.
+
+- A price can have a third number, for cached input. Empty means "same as input".
+- The number of cached tokens comes from the provider's usage: `prompt_tokens_details.cached_tokens` (OpenAI and many others), `prompt_cache_hit_tokens` (DeepSeek) or `cache_read_input_tokens` (Anthropic).
+- Cached tokens are a part of the input tokens, not extra. A missing or impossible number counts as 0.
+- The gateway still reserves at the full input price, because nobody knows before the call what is cached.
+- Anthropic reports new, cached and newly saved input separately. The gateway adds them up. Saving costs a bit more than normal input at Anthropic; here it costs the normal price.
+- The conversion to Anthropic doesn't pass on `cache_control`, so Anthropic only caches if it does so by itself.
+- **Not covered:** prices that depend on the time of day. DeepSeek charges twice as much in peak hours (December 2026). Enter the peak prices if you never want to charge too little.
+- This is not the gateway's own response cache. An answer from there is free.
+
 ### When the provider reports no usage
 
 - The gateway estimates it: 4 bytes are about 1 token, for the question and the answer. In streams, each piece with output counts as at least one token.
@@ -270,7 +283,7 @@ flowchart LR
 | `api_keys` | SHA-256 hash and prefix of the key, limits (RPM, TPM, concurrency, budgets), model allow-list, disabled flag. |
 | `providers` | Upstream providers: kind, base URL, encrypted credential, enabled flag. |
 | `models`, `model_routes` | Model aliases and their routes (provider, upstream model, priority, weight). |
-| `prices` | Price per million input/output tokens for a provider and upstream model; the newest row wins. |
+| `prices` | Price per million input, cached input and output tokens for a provider and upstream model; the newest row wins. |
 | `accounts` | Balance and reserved money per organization, up to a second behind the ledger. `epoch` is the version of the Redis copy. |
 | `balance_txns` | The ledger: `topup`, `freeze`, `settle`, `release`. One of each per request. `applied` says if the row is already in `accounts`. |
 | `usage_events` | One row per request: tokens, cost, time, status. Kept for 90 days. |

@@ -4,6 +4,7 @@
 
 **When you upgrade**
 
+- Database migration `0005` runs at startup.
 - Rebuild the images. The chart refuses the old ones, because they run as root.
 - `/metrics` moved to port 9091 (`METRICS_ADDR`). Change your own Prometheus if you have one.
 - Chat requests without a limit now stop at 4096 tokens. Change it with `DEFAULT_MAX_TOKENS`.
@@ -15,6 +16,8 @@
 - Asking for several answers (`n`) reserves money for all of them. `n` can be 1 to 128.
 - A request without `max_tokens` no longer gets part of a long answer for free.
 - If both `max_tokens` and `max_completion_tokens` are set, the larger one counts.
+- Prices can have a lower price for input the provider had cached. Old prices stay as they are.
+- Input that Anthropic read from its cache or saved there is now counted. Before, it was free.
 - If a provider reports no usage, it is estimated. Before, the request was almost free.
 - The tokens-per-minute limit now also works for requests larger than the limit.
 - Old hourly totals no longer shrink after a cleanup and a restart. Totals that are already wrong can't be repaired.
