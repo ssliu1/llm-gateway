@@ -24,6 +24,8 @@ services:
     image: redis:7-alpine
     # No persistence, on purpose. See docker-compose.yml.
     command: ["redis-server", "--save", "", "--appendonly", "no"]
+    # The image would create a new empty volume at every start, and `make real-down` would leave it behind.
+    tmpfs: [/data]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 3s
