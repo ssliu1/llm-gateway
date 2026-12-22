@@ -9,6 +9,7 @@ import {
   CodeOutlined,
   DashboardOutlined,
   ExperimentOutlined,
+  FileDoneOutlined,
   LogoutOutlined,
   MoonOutlined,
   SunOutlined,
@@ -26,6 +27,7 @@ const GROUPS: { title: string; items: { to: string; icon: ReactNode; label: stri
     items: [
       { to: "/", icon: <DashboardOutlined />, label: "Overview" },
       { to: "/live", icon: <UnorderedListOutlined />, label: "Requests" },
+      { to: "/tasks", icon: <FileDoneOutlined />, label: "Tasks" },
       { to: "/topology", icon: <ClusterOutlined />, label: "Topology" },
     ],
   },

@@ -223,6 +223,7 @@ interface KeyForm {
   rpm?: number;
   tpm?: number;
   max_concurrency?: number;
+  task_dollars?: number;
   daily_dollars?: number;
   monthly_dollars?: number;
   model_allowlist?: string[];
@@ -244,6 +245,7 @@ function Keys() {
         rpm: v.rpm ?? 0,
         tpm: v.tpm ?? 0,
         max_concurrency: v.max_concurrency ?? 0,
+        run_budget_micros: toMicros(v.task_dollars),
         daily_budget_micros: toMicros(v.daily_dollars),
         monthly_budget_micros: toMicros(v.monthly_dollars),
         model_allowlist: v.model_allowlist ?? [],
@@ -275,6 +277,7 @@ function Keys() {
         rpm: k.rpm,
         tpm: k.tpm,
         max_concurrency: k.max_concurrency,
+        task_dollars: k.run_budget_micros / 1_000_000,
         daily_dollars: k.daily_budget_micros / 1_000_000,
         monthly_dollars: k.monthly_budget_micros / 1_000_000,
         model_allowlist: k.model_allowlist,
@@ -309,6 +312,12 @@ function Keys() {
           { title: "RPM", dataIndex: "rpm", align: "right", render: (v: number) => limitText(v) },
           { title: "TPM", dataIndex: "tpm", align: "right", render: (v: number) => limitText(v) },
           { title: "Concurrency", dataIndex: "max_concurrency", align: "right", render: (v: number) => limitText(v) },
+          {
+            title: "Cap per task",
+            dataIndex: "run_budget_micros",
+            align: "right",
+            render: (v: number) => (v === 0 ? <span className="muted">none</span> : money(v)),
+          },
           {
             title: "Daily budget",
             dataIndex: "daily_budget_micros",
@@ -378,6 +387,9 @@ function Keys() {
             </Form.Item>
           </div>
           <div className="form-row">
+            <Form.Item name="task_dollars" label="Cap per task ($)">
+              <InputNumber min={0} placeholder="0 = none" />
+            </Form.Item>
             <Form.Item name="daily_dollars" label="Daily budget ($)">
               <InputNumber min={0} placeholder="0 = none" />
             </Form.Item>

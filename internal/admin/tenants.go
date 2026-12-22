@@ -256,6 +256,7 @@ type keyView struct {
 	RPM                 int       `json:"rpm"`
 	TPM                 int       `json:"tpm"`
 	MaxConcurrency      int       `json:"max_concurrency"`
+	RunBudgetMicros     int64     `json:"run_budget_micros"` // spending cap per agent task
 	DailyBudgetMicros   int64     `json:"daily_budget_micros"`
 	MonthlyBudgetMicros int64     `json:"monthly_budget_micros"`
 	ModelAllowlist      []string  `json:"model_allowlist"`
@@ -264,7 +265,7 @@ type keyView struct {
 }
 
 const keySelect = `SELECT k.id, k.project_id, p.name, p.org_id, o.name, k.prefix, k.rpm, k.tpm, k.max_concurrency,
-	k.daily_budget_micros, k.monthly_budget_micros, k.model_allowlist, k.disabled, k.created_at
+	k.run_budget_micros, k.daily_budget_micros, k.monthly_budget_micros, k.model_allowlist, k.disabled, k.created_at
 	FROM api_keys k JOIN projects p ON p.id = k.project_id JOIN orgs o ON o.id = p.org_id`
 
 // scanKey reads one key row; it works with both *sql.Row and *sql.Rows.
@@ -272,7 +273,7 @@ func scanKey(sc interface{ Scan(...any) error }) (keyView, error) {
 	var k keyView
 	var allow sql.NullString
 	if err := sc.Scan(&k.ID, &k.ProjectID, &k.ProjectName, &k.OrgID, &k.OrgName, &k.Prefix, &k.RPM, &k.TPM, &k.MaxConcurrency,
-		&k.DailyBudgetMicros, &k.MonthlyBudgetMicros, &allow, &k.Disabled, &k.CreatedAt); err != nil {
+		&k.RunBudgetMicros, &k.DailyBudgetMicros, &k.MonthlyBudgetMicros, &allow, &k.Disabled, &k.CreatedAt); err != nil {
 		return k, err
 	}
 	k.ModelAllowlist = []string{}
@@ -328,6 +329,7 @@ type keyInput struct {
 	RPM                 *int      `json:"rpm"`
 	TPM                 *int      `json:"tpm"`
 	MaxConcurrency      *int      `json:"max_concurrency"`
+	RunBudgetMicros     *int64    `json:"run_budget_micros"`
 	DailyBudgetMicros   *int64    `json:"daily_budget_micros"`
 	MonthlyBudgetMicros *int64    `json:"monthly_budget_micros"`
 	ModelAllowlist      *[]string `json:"model_allowlist"`
@@ -341,8 +343,10 @@ func (in keyInput) validate() string {
 			return name + " must not be negative"
 		}
 	}
-	if (in.DailyBudgetMicros != nil && *in.DailyBudgetMicros < 0) || (in.MonthlyBudgetMicros != nil && *in.MonthlyBudgetMicros < 0) {
-		return "budgets must not be negative"
+	for _, v := range []*int64{in.RunBudgetMicros, in.DailyBudgetMicros, in.MonthlyBudgetMicros} {
+		if v != nil && *v < 0 {
+			return "budgets must not be negative"
+		}
 	}
 	return ""
 }
@@ -380,9 +384,10 @@ func (s *Server) createKey(w http.ResponseWriter, r *http.Request, who Claims) {
 		allow = string(b)
 	}
 	res, err := s.DB.ExecContext(r.Context(), `INSERT INTO api_keys
-		(project_id, key_hash, prefix, rpm, tpm, max_concurrency, daily_budget_micros, monthly_budget_micros, model_allowlist)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, in.ProjectID, hash, prefix,
-		intOr(in.RPM), intOr(in.TPM), intOr(in.MaxConcurrency), int64Or(in.DailyBudgetMicros), int64Or(in.MonthlyBudgetMicros), allow)
+		(project_id, key_hash, prefix, rpm, tpm, max_concurrency, run_budget_micros, daily_budget_micros, monthly_budget_micros, model_allowlist)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, in.ProjectID, hash, prefix,
+		intOr(in.RPM), intOr(in.TPM), intOr(in.MaxConcurrency),
+		int64Or(in.RunBudgetMicros), int64Or(in.DailyBudgetMicros), int64Or(in.MonthlyBudgetMicros), allow)
 	if err != nil {
 		serverErr(w, err)
 		return
@@ -427,6 +432,9 @@ func (s *Server) patchKey(w http.ResponseWriter, r *http.Request, who Claims) {
 	}
 	if in.MaxConcurrency != nil {
 		add("max_concurrency", *in.MaxConcurrency)
+	}
+	if in.RunBudgetMicros != nil {
+		add("run_budget_micros", *in.RunBudgetMicros)
 	}
 	if in.DailyBudgetMicros != nil {
 		add("daily_budget_micros", *in.DailyBudgetMicros)
