@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -86,11 +87,58 @@ func TestDefaultMaxTokensSetting(t *testing.T) {
 	}
 }
 
+func TestNonStreamTimeoutSetting(t *testing.T) {
+	for value, want := range map[string]time.Duration{"": 2 * time.Minute, "900": 15 * time.Minute, "0": 0, "-5": 0} {
+		t.Setenv("UPSTREAM_NON_STREAM_TIMEOUT_SEC", value)
+		opt, err := requestOptions()
+		if (err == nil) != (want > 0) || (err == nil && opt.NonStreamTimeout != want) {
+			t.Errorf("UPSTREAM_NON_STREAM_TIMEOUT_SEC=%q: got %v (%v), want %v", value, opt.NonStreamTimeout, err, want)
+		}
+	}
+}
+
 func TestRunIdleSetting(t *testing.T) {
 	for value, want := range map[string]time.Duration{"": time.Hour, "60": time.Minute, "0": 0, "-5": 0} {
 		t.Setenv("RUN_IDLE_SEC", value)
 		if got, err := runIdleTime(); got != want || (err == nil) != (want > 0) {
 			t.Errorf("RUN_IDLE_SEC=%q: got %v (%v), want %v", value, got, err, want)
+		}
+	}
+}
+
+// The stack for real use must not start with a secret that everybody can read in the repository.
+func TestOwnSecretsRequired(t *testing.T) {
+	set := func(require, master, jwt, password string) {
+		t.Setenv("REQUIRE_OWN_SECRETS", require)
+		t.Setenv("MASTER_KEY", master)
+		t.Setenv("ADMIN_JWT_SECRET", jwt)
+		t.Setenv("ADMIN_PASSWORD", password)
+	}
+	set("true", "own-master", "own-jwt", "own-password")
+	if err := checkSecrets(); err != nil {
+		t.Errorf("own secrets refused: %v", err)
+	}
+	for name, public := range publicSecrets {
+		for _, bad := range []string{public, ""} {
+			set("true", "own-master", "own-jwt", "own-password")
+			t.Setenv(name, bad)
+			err := checkSecrets()
+			if err == nil || !strings.Contains(err.Error(), name) || (bad != "" && strings.Contains(err.Error(), bad)) {
+				t.Errorf("%s=%q: got %v, want an error with the name but not the value", name, bad, err)
+			}
+		}
+	}
+	set("", publicSecrets["MASTER_KEY"], publicSecrets["ADMIN_JWT_SECRET"], publicSecrets["ADMIN_PASSWORD"])
+	if err := checkSecrets(); err != nil {
+		t.Errorf("the demo must still start: %v", err)
+	}
+	compose, err := os.ReadFile("../../deploy/docker-compose.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, public := range publicSecrets {
+		if !strings.Contains(string(compose), name+":-"+public+"}") {
+			t.Errorf("%s: the example value in docker-compose.yml changed, update publicSecrets", name)
 		}
 	}
 }

@@ -124,6 +124,8 @@ curl localhost:8080/v1/chat/completions \
 - **From your app:** set `OPENAI_BASE_URL=http://localhost:8080/v1` and use the key above.
 - **Stop:** `make down` (this also deletes the data)
 
+**Want to use it with your own key?** Run `make real` and follow [docs/real-provider.md](docs/real-provider.md).
+
 **Want to see it in action?** Run `make demo` instead. You get test traffic, a month of sample history and a page where you can break providers.
 
 <details>
@@ -195,6 +197,7 @@ Details are in the [changelog](docs/CHANGELOG.md).
 - [Decisions](docs/decisions.md): what went wrong and why I built it this way
 - [API description](docs/openapi.yaml): every endpoint, in OpenAPI format
 - [Configuration](docs/configuration.md): every setting
+- [Real provider](docs/real-provider.md): use it with your own key, with DeepSeek as the example
 - [Load tests](loadtest/results.md): local tests with a fake provider, and how to repeat them
 - [Changelog](docs/CHANGELOG.md): what each version added
 

@@ -70,3 +70,20 @@ it("sends no cached-input price when the field is empty, and refuses one above t
     output_per_mtok_micros: 600_000,
   });
 });
+
+it("warns about a route without a price, because budgets and caps cannot stop it", async () => {
+  const route = { id: 1, provider_id: 1, provider_name: "deepseek", priority: 0, weight: 1, enabled: true };
+  stubFetch((url) => {
+    if (url.endsWith("/prices")) return json(200, [price]);
+    if (url.endsWith("/models"))
+      return json(200, [
+        { id: 1, alias: "with", description: "", routes: [{ ...route, upstream_model: "deepseek-flash" }] },
+        { id: 2, alias: "without", description: "", routes: [{ ...route, id: 2, upstream_model: "deepseek-typo" }] },
+      ]);
+    return json(200, [provider]);
+  });
+  renderConsole(<ProvidersPage />);
+  await userEvent.click(screen.getByRole("tab", { name: "Models & routing" }));
+  const warning = await screen.findByText(/^No price/); // exactly one
+  expect(warning.closest("tr")?.textContent).toContain("deepseek-typo");
+});

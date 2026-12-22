@@ -134,8 +134,7 @@ func OpenAIPost(ctx context.Context, client *http.Client, p *config.Provider, pa
 	if err != nil {
 		return nil, fmt.Errorf("marshal upstream request: %w", err)
 	}
-	endpoint := strings.TrimRight(p.BaseURL, "/") + path
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.Endpoint(path), bytes.NewReader(payload))
 	if err != nil {
 		return nil, fmt.Errorf("build upstream request: %w", err)
 	}

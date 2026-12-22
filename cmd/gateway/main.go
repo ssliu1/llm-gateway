@@ -91,6 +91,10 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	if err := checkSecrets(); err != nil {
+		return err
+	}
+
 	sqlDB, err := db.Open(ctx, env("MYSQL_DSN", "root:root@tcp(127.0.0.1:3306)/llmgw"))
 	if err != nil {
 		return err
@@ -254,6 +258,7 @@ func requestOptions() (api.Options, error) {
 	opt.StreamMaxDuration = time.Duration(envInt("STREAM_MAX_DURATION_SEC", int(opt.StreamMaxDuration/time.Second))) * time.Second
 	opt.FirstByteTimeout = time.Duration(envInt("UPSTREAM_FIRST_BYTE_TIMEOUT_SEC", int(opt.FirstByteTimeout/time.Second))) * time.Second
 	opt.StreamIdleTimeout = time.Duration(envInt("UPSTREAM_IDLE_TIMEOUT_SEC", int(opt.StreamIdleTimeout/time.Second))) * time.Second
+	opt.NonStreamTimeout = time.Duration(envInt("UPSTREAM_NON_STREAM_TIMEOUT_SEC", int(opt.NonStreamTimeout/time.Second))) * time.Second
 	opt.ClientWriteTimeout = time.Duration(envInt("CLIENT_WRITE_TIMEOUT_SEC", int(opt.ClientWriteTimeout/time.Second))) * time.Second
 	opt.DefaultMaxTokens = envInt("DEFAULT_MAX_TOKENS", opt.DefaultMaxTokens)
 	if opt.DefaultMaxTokens <= 0 || opt.DefaultMaxTokens > opt.MaxTokensLimit {
@@ -261,6 +266,9 @@ func requestOptions() (api.Options, error) {
 	}
 	if opt.StreamMaxDuration <= 0 {
 		return opt, fmt.Errorf("STREAM_MAX_DURATION_SEC must be a positive number of seconds, got %q", os.Getenv("STREAM_MAX_DURATION_SEC"))
+	}
+	if opt.NonStreamTimeout <= 0 {
+		return opt, fmt.Errorf("UPSTREAM_NON_STREAM_TIMEOUT_SEC must be a positive number of seconds, got %q", os.Getenv("UPSTREAM_NON_STREAM_TIMEOUT_SEC"))
 	}
 	if opt.ClientWriteTimeout <= 0 {
 		return opt, fmt.Errorf("CLIENT_WRITE_TIMEOUT_SEC must be a positive number of seconds, got %q", os.Getenv("CLIENT_WRITE_TIMEOUT_SEC"))
@@ -338,6 +346,30 @@ func seedIfRequested(ctx context.Context, sqlDB *sql.DB) error {
 		TPM:               envInt("SEED_TPM", 600000),
 		BalanceMicros:     int64(envInt("SEED_BALANCE_MICROS", 100_000_000)), // 100 currency units
 	})
+}
+
+// publicSecrets are the example values in this repository. Everybody can read them.
+var publicSecrets = map[string]string{
+	"MASTER_KEY":       "ZGV2LW9ubHktbWFzdGVyLWtleS0zMi1ieXRlcy0hISE=",
+	"ADMIN_JWT_SECRET": "dev-only-jwt-secret-change-me",
+	"ADMIN_PASSWORD":   "admin123",
+}
+
+// checkSecrets stops startup if REQUIRE_OWN_SECRETS=true and a secret is missing or one of the public examples. The
+// stack for real use sets it; the demo works with the examples.
+func checkSecrets() error {
+	if env("REQUIRE_OWN_SECRETS", "") != "true" {
+		return nil
+	}
+	for _, name := range []string{"MASTER_KEY", "ADMIN_JWT_SECRET", "ADMIN_PASSWORD"} {
+		switch os.Getenv(name) {
+		case "":
+			return fmt.Errorf("%s is missing. Set your own value", name)
+		case publicSecrets[name]:
+			return fmt.Errorf("%s is the public example value. Set your own value", name)
+		}
+	}
+	return nil
 }
 
 // openCipher builds the credential cipher from MASTER_KEY and encrypts any legacy plaintext credentials.

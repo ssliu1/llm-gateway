@@ -1,12 +1,11 @@
 import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, Button, Input, Select } from "antd";
-import { get, readSSE, type LiveEvent, type Meta } from "../api";
+import { get, readSSE, type LiveEvent, type Meta, type Model } from "../api";
 import { money, ms } from "../format";
 import PageTitle from "../components/PageTitle";
 
 const KEY_STORAGE = "llmgw.playground.key";
-const MODELS = ["chat-default", "claude-default"];
 
 interface Result {
   provider: string;
@@ -33,7 +32,11 @@ async function lookupEvent(id: string): Promise<LiveEvent | null> {
 export default function Playground() {
   const meta = useQuery({ queryKey: ["meta"], queryFn: () => get<Meta>("/meta"), staleTime: 60_000 });
   const [apiKey, setApiKey] = useState(() => sessionStorage.getItem(KEY_STORAGE) ?? "");
-  const [model, setModel] = useState(MODELS[0]);
+  const models = useQuery({ queryKey: ["models"], queryFn: () => get<Model[]>("/models") });
+  const aliases = (models.data ?? []).filter((m) => m.routes.some((r) => r.enabled)).map((m) => m.alias);
+  const [picked, setPicked] = useState("");
+  // The demo stack also has aliases that are no chat models, so its chat model comes first.
+  const model = picked || (aliases.includes("chat-default") ? "chat-default" : aliases[0]);
   const [prompt, setPrompt] = useState("Explain what an API gateway does in two sentences.");
   const [output, setOutput] = useState("");
   const [running, setRunning] = useState(false);
@@ -111,10 +114,13 @@ export default function Playground() {
         <div className="playground-form">
           <div className="toolbar">
             <Select
+              aria-label="Model"
               value={model}
-              onChange={setModel}
+              onChange={setPicked}
+              placeholder="Model"
+              notFoundContent="No model alias with a route yet"
               style={{ width: 200 }}
-              options={MODELS.map((m) => ({ value: m, label: m }))}
+              options={aliases.map((m) => ({ value: m, label: m }))}
             />
             <Input.Password
               value={apiKey}
@@ -130,7 +136,7 @@ export default function Playground() {
             {running ? (
               <Button onClick={() => abort.current?.abort()}>Stop</Button>
             ) : (
-              <Button type="primary" disabled={!apiKey || !prompt.trim()} onClick={run}>
+              <Button type="primary" disabled={!apiKey || !model || !prompt.trim()} onClick={run}>
                 Send
               </Button>
             )}

@@ -53,8 +53,7 @@ func anthropicChat(ctx context.Context, client *http.Client, p *config.Provider,
 	if err != nil {
 		return nil, &RequestError{Code: "invalid_request_format", Msg: "cannot convert the request for this model: " + err.Error()}
 	}
-	url := strings.TrimRight(p.BaseURL, "/") + "/v1/messages"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.Endpoint("/v1/messages"), bytes.NewReader(payload))
 	if err != nil {
 		return nil, fmt.Errorf("build anthropic request: %w", err)
 	}

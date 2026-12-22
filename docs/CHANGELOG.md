@@ -37,6 +37,11 @@
 
 - A request that Anthropic can't take (embeddings, rerank, broken `messages`) gets `400`. Before, four of them switched the provider off for everybody.
 - `gw_breaker_state` is always up to date, also without traffic.
+- DeepSeek works with the base URL from its docs, `https://api.deepseek.com`. For other providers the base URL may end in `/v1`.
+- The console shows *Key refused* if a provider doesn't accept your key. Before, it said *Healthy*.
+- The console warns about a route without a price. Its calls count as $0, so budgets and caps never stop them.
+- `UPSTREAM_NON_STREAM_TIMEOUT_SEC` sets how long an answer without streaming may take.
+- Keep-alives no longer count as the first token.
 
 **Security**
 
@@ -47,6 +52,8 @@
 
 **New**
 
+- `make real` starts the gateway for real use: your own secrets, no sample data, and data that is kept. See [real-provider.md](real-provider.md).
+- The Playground offers your own models, not only the two of the demo.
 - Grafana with a ready dashboard on `http://localhost:3001`.
 - New look for the console: light by default, quieter colors, denser lists. Dark is one click away.
 - In demo mode the mock providers answer about as slowly as real models.

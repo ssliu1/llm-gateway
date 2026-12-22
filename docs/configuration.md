@@ -14,11 +14,13 @@ All configuration is through environment variables. `deploy/docker-compose.yml` 
 | `METRICS_ADDR` | `:9091` | no | Listen address for Prometheus metrics (`GET /metrics`), separate from `HTTP_ADDR`, where `/metrics` answers 404. There is no authentication: let only Prometheus reach it and do not publish the port. It must be free, or the gateway does not start (give each instance its own address when you run several on one host). |
 | `MASTER_KEY` | none | **yes** | Base64 of 32 random bytes (`openssl rand -base64 32`). Encrypts provider credentials at rest with AES-256-GCM. Losing it makes stored credentials unreadable; the gateway refuses to start with a wrong key. |
 | `ADMIN_USERNAME` | `admin` | no | Username of the first admin, created at startup if it does not exist. An existing admin's password is never reset. |
+| `REQUIRE_OWN_SECRETS` | `false` | no | With `true` the gateway refuses to start if `MASTER_KEY`, `ADMIN_JWT_SECRET` or `ADMIN_PASSWORD` is missing or the public example value from this repository. `make real` sets it. |
 | `ADMIN_PASSWORD` | none | no | Password of the first admin. The admin API and console login are disabled unless both this and `ADMIN_JWT_SECRET` are set. |
 | `ADMIN_JWT_SECRET` | none | no | Secret used to sign admin tokens (HS256). Use a long random value. |
 | `DEFAULT_MAX_TOKENS` | `4096` | no | Output limit for chat requests that set none (missing, `null` or `0`), per completion. The gateway reserves for this many tokens and sends the limit to the provider; longer answers end with `finish_reason: "length"`. From 1 to 32768; other numbers stop startup. Lower it if such requests get `402` or `429` too early. Cached answers keep the old limit until they expire. |
 | `RUN_IDLE_SEC` | `3600` | no | How long an agent task may pause. After that, the same first message (or `X-Run-Id`) counts as a new task with a fresh cap. Must be positive. See [A cap per agent task](architecture.md#a-cap-per-agent-task). |
-| `UPSTREAM_HEADER_TIMEOUT_SEC` | `60` | no | How long to wait for an upstream provider's response headers. Non-streaming calls additionally have a 120 s total limit. |
+| `UPSTREAM_HEADER_TIMEOUT_SEC` | `60` | no | How long to wait for an upstream provider's response headers. Non-streaming calls also have a total limit, see the next row. |
+| `UPSTREAM_NON_STREAM_TIMEOUT_SEC` | `120` | no | Not streaming only: how long one attempt may take, the whole answer included. After that the gateway tries again, and the provider may charge for both. Must be positive. It is part of the longest request (see below). |
 | `UPSTREAM_FIRST_BYTE_TIMEOUT_SEC` | `60` | no | Streaming only: how long to wait for the first byte after the response headers. Expiry counts as a provider failure and the request is retried or failed over (nothing has reached the client yet). `0` = no limit. |
 | `UPSTREAM_IDLE_TIMEOUT_SEC` | `60` | no | Streaming only: the longest gap between two lines from the provider after the first byte. Expiry ends the stream with an error event (`502` in usage) and counts as a provider failure. Time spent waiting for a slow client does not count. `0` = no limit. |
 | `STREAM_MAX_DURATION_SEC` | `300` | no | The longest a streaming request may run, from arrival to the last byte; a stream still running then ends with a `timeout_error` event and is charged for what it produced (`504` in usage). Must be positive. The reconciler threshold, the idempotency in-progress TTL and the concurrency-slot TTL are derived from it (see below). |
@@ -74,6 +76,22 @@ Used by `make demo` (`deploy/docker-compose.demo.yml`). Its traffic is for displ
 
 `ADMIN_PASSWORD`, `SEED_API_KEY` and `MASTER_KEY` are applied to the database the first time the stack starts. Changing them in `deploy/.env` afterwards does not change an existing stack: the admin's password is never reset, a new seed key is added next to the old one (`sk-gw-dev-local-key` keeps working), and a new master key cannot read the provider credentials stored under the old one, so the gateway refuses to start. Set them before the first `make up`, or start over with an empty database: `make down`, then `make up` (MySQL keeps its data only while its container exists). On a stack you keep, change the password and revoke keys in the console instead. With a changed `SEED_API_KEY`, use it instead of `sk-gw-dev-local-key` in the README examples.
 
+## The stack for real use
+
+`make real` uses `deploy/docker-compose.real.yml` on its own, without the files above. Setup: [real-provider.md](real-provider.md).
+
+| | Demo (`make up`) | Real use (`make real`) |
+| --- | --- | --- |
+| Secrets | public defaults | your own, created in `deploy/.env.real` |
+| Data | sample data, lost with the container | empty at first, kept in the volume `llm-gateway-real_mysql-data` |
+| Services | everything | gateway, console, MySQL, Redis |
+| Ports | 8080, 3000 and others | `127.0.0.1` only: gateway 28080 (`REAL_GATEWAY_PORT`), console 23000 (`REAL_CONSOLE_PORT`) |
+| `STREAM_MAX_DURATION_SEC` | 300 | 900 |
+| `UPSTREAM_NON_STREAM_TIMEOUT_SEC` | 120 | 900 |
+| `DEFAULT_MAX_TOKENS` | 4096 | 8192 |
+
+You can change the last three and `RUN_IDLE_SEC` in your shell. With these limits the *stale-after* time below is 69 minutes: if the gateway crashes, the money held for open requests comes back that much later.
+
 ## Grafana dashboard (Compose)
 
 `make up` and `make demo` also start Grafana on `http://localhost:3001`. The port is bound to `127.0.0.1` only, and viewing needs no login. The home page is the *LLM Gateway* dashboard: request rate, error rate, latency percentiles, time to first token, rejections by limit, cache hits, breaker state, failovers, Redis fallbacks and requests charged by estimate. Each panel's description says which requests it counts.
@@ -124,6 +142,6 @@ To change the dashboard, sign in with Grafana's default `admin` / `admin`, edit 
 - Retries: at most 2 retries with jittered exponential backoff, only before the first response byte.
 - Usage details are kept for 90 days; the hourly rollup is kept indefinitely.
 - Cached responses expire after 7 days.
-- Abandoned request state: a reservation that was never settled is released, an idempotency key stays "in progress" and a concurrency slot is held for at most the *stale-after* time. It is derived from the longest a request can run (the larger of `STREAM_MAX_DURATION_SEC` and the non-streaming worst case of 3 attempts × 120 s plus backoff and the embedding call, plus `CLIENT_WRITE_TIMEOUT_SEC` to finish writing to the client, plus 5 s of wrap-up), plus half of that (at least a minute), rounded up to a whole minute: **10 minutes with the defaults**. Raising `STREAM_MAX_DURATION_SEC` raises it. The gateway logs the values at startup (`request limits`).
+- Abandoned request state: a reservation that was never settled is released, an idempotency key stays "in progress" and a concurrency slot is held for at most the *stale-after* time. It is derived from the longest a request can run (the larger of `STREAM_MAX_DURATION_SEC` and the non-streaming worst case of 3 attempts × `UPSTREAM_NON_STREAM_TIMEOUT_SEC` plus backoff and the embedding call, plus `CLIENT_WRITE_TIMEOUT_SEC` to finish writing to the client, plus 5 s of wrap-up), plus half of that (at least a minute), rounded up to a whole minute: **10 minutes with the defaults**. Raising one of these raises it. The gateway logs the values at startup (`request limits`).
 - Semantic cache: up to 200 entries per bucket (the newest), a bucket expires 7 days after its last write; an embedding call for a lookup may take at most 2 s, retries included.
 - Balance: ledger rows are added to `accounts` every second; a Redis balance copy lives 10 minutes; a copy older than 5 s is reloaded before it refuses a request.
