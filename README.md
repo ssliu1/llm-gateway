@@ -23,10 +23,7 @@ An agent stuck in a loop is stopped before it spends more than you allow.<br>You
 
 ## Architecture
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg">
-  <img src="docs/assets/architecture-light.svg" alt="Client apps and the console call stateless Go gateway instances. A request passes ten steps from authentication to settlement. Redis and MySQL hold the shared state, and requests fail over between providers." width="100%">
-</picture>
+<img src="docs/assets/architecture.svg" alt="Client apps and the console call stateless Go gateway instances. A request passes ten steps from authentication to settlement. Redis and MySQL hold the shared state, and requests fail over between providers." width="100%">
 
 - **Run as many gateways as you like.** They share everything through Redis and MySQL.
 - **Redis is for speed:** limits, cache and a quick copy of each balance.
