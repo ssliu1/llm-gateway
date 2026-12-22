@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 	"sync/atomic"
 
 	"github.com/ssliu1/llm-gateway/internal/billing"
@@ -45,6 +46,17 @@ type Provider struct {
 	BaseURL string
 	Secret  string
 	Enabled bool
+}
+
+// Endpoint returns the full URL of an API path such as "/v1/chat/completions".
+//   - A base URL that already ends in /v1, as the OpenAI SDKs want it, does not get a second one.
+//   - DeepSeek documents its API without /v1: https://api.deepseek.com/chat/completions.
+func (p *Provider) Endpoint(path string) string {
+	base := strings.TrimRight(p.BaseURL, "/")
+	if strings.HasSuffix(base, "/v1") || strings.EqualFold(base, "https://api.deepseek.com") {
+		path = strings.TrimPrefix(path, "/v1")
+	}
+	return base + path
 }
 
 // Route maps a model alias to one upstream provider and model, with its priority group and weight.

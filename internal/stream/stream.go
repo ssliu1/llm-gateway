@@ -43,7 +43,7 @@ type Stats struct {
 	UsageReported    bool          // whether upstream reported usage
 	OutputEstimate   int           // completion tokens estimated from the forwarded output, for when upstream reports none
 	ErrorEvent       bool          // whether upstream sent an error event inside the stream
-	TTFT             time.Duration // from request start to the first line written to the client
+	TTFT             time.Duration // from request start to the first line written to the client, keep-alive comments aside
 	Done             bool          // whether [DONE] was received (normal end)
 	UpstreamErr      error         // upstream failed or disconnected mid-stream
 	ClientErr        error         // writing to the client failed (client disconnected)
@@ -109,7 +109,7 @@ func Forward(w http.ResponseWriter, src *bufio.Reader, start time.Time, cp *Capt
 			idle.Stop()
 		}
 		line := sc.Bytes()
-		if first {
+		if first && len(line) > 0 && line[0] != ':' { // DeepSeek sends ": keep-alive" while a request waits
 			st.TTFT = time.Since(start)
 			first = false
 		}

@@ -2,8 +2,8 @@ package resilience
 
 import (
 	"context"
+	"fmt"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -76,13 +76,13 @@ func (c *Checker) round(ctx context.Context) {
 }
 
 // probe uses the same failure definition as the breaker: connection error, timeout, 5xx and 429 are failures.
-// A 401/403 only means the credential is wrong, the provider itself is up.
+// A 401/403 only means the credential is wrong, the provider itself is up. It is reported in Err, for the console.
 func (c *Checker) probe(ctx context.Context, p *config.Provider) Status {
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
 	start := time.Now()
 	st := Status{CheckedAt: start}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(p.BaseURL, "/")+"/v1/models", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.Endpoint("/v1/models"), nil)
 	if err != nil {
 		st.Err = err.Error()
 		return st
@@ -101,8 +101,11 @@ func (c *Checker) probe(ctx context.Context, p *config.Provider) Status {
 	}
 	resp.Body.Close()
 	st.OK = resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests
-	if !st.OK {
+	switch {
+	case !st.OK:
 		st.Err = "status " + http.StatusText(resp.StatusCode)
+	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+		st.Err = fmt.Sprintf("the provider refuses the API key (status %d)", resp.StatusCode)
 	}
 	return st
 }
