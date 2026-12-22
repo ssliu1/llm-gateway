@@ -296,10 +296,10 @@ function Models() {
                       <Input style={{ width: 200 }} placeholder="Upstream model" />
                     </Form.Item>
                     <Form.Item name={[f.name, "priority"]} initialValue={0}>
-                      <InputNumber min={0} addonBefore="Priority" style={{ width: 140 }} />
+                      <InputNumber min={0} prefix="Priority" style={{ width: 130 }} />
                     </Form.Item>
                     <Form.Item name={[f.name, "weight"]} initialValue={1}>
-                      <InputNumber min={1} addonBefore="Weight" style={{ width: 130 }} />
+                      <InputNumber min={1} prefix="Weight" style={{ width: 130 }} />
                     </Form.Item>
                     <Form.Item name={[f.name, "enabled"]} valuePropName="checked" initialValue={true}>
                       <Switch />
@@ -397,14 +397,14 @@ function Prices() {
           <Form.Item name="upstream_model" label="Upstream model" rules={[{ required: true }]}>
             <Input />
           </Form.Item>
-          <Space size="middle">
+          <div className="form-row">
             <Form.Item name="input" label="Input ($ / 1M tokens)" rules={[{ required: true }]}>
-              <InputNumber min={0} step={0.1} style={{ width: 200 }} />
+              <InputNumber min={0} step={0.1} />
             </Form.Item>
             <Form.Item name="output" label="Output ($ / 1M tokens)" rules={[{ required: true }]}>
-              <InputNumber min={0} step={0.1} style={{ width: 200 }} />
+              <InputNumber min={0} step={0.1} />
             </Form.Item>
-          </Space>
+          </div>
         </Form>
       </Modal>
     </>

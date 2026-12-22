@@ -69,6 +69,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
             fontSize: 13,
           },
           components: {
+            Alert: { colorWarningBg: palette.surfaceRaised, colorWarningBorder: palette.border },
             Button: {
               colorPrimary: palette.text,
               colorPrimaryHover: palette.textMuted,

@@ -314,6 +314,28 @@ pre.json {
 .toolbar-end {
   margin-left: auto;
 }
+.ant-modal .ant-modal-header {
+  margin-bottom: 16px;
+}
+/* Shadows are hard to see on dark, so floating lists also get a border. */
+.ant-select-dropdown {
+  border: 1px solid var(--border);
+}
+.ant-input-number-prefix {
+  color: var(--textMuted);
+}
+/* Form fields side by side, sharing the width of the dialog. */
+.form-row {
+  display: flex;
+  gap: 16px;
+}
+.form-row > .ant-form-item {
+  flex: 1;
+  min-width: 0;
+}
+.form-row .ant-input-number {
+  width: 100%;
+}
 .panel-title {
   padding: 14px 20px 10px;
   font-weight: 600;

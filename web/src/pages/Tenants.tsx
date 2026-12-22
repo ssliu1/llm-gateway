@@ -366,25 +366,25 @@ function Keys() {
               />
             </Form.Item>
           )}
-          <Space size="middle" style={{ display: "flex" }}>
+          <div className="form-row">
             <Form.Item name="rpm" label="Requests / min">
-              <InputNumber min={0} placeholder="0 = unlimited" style={{ width: 150 }} />
+              <InputNumber min={0} placeholder="0 = unlimited" />
             </Form.Item>
             <Form.Item name="tpm" label="Tokens / min">
-              <InputNumber min={0} placeholder="0 = unlimited" style={{ width: 150 }} />
+              <InputNumber min={0} placeholder="0 = unlimited" />
             </Form.Item>
             <Form.Item name="max_concurrency" label="Concurrency">
-              <InputNumber min={0} placeholder="0 = unlimited" style={{ width: 150 }} />
+              <InputNumber min={0} placeholder="0 = unlimited" />
             </Form.Item>
-          </Space>
-          <Space size="middle" style={{ display: "flex" }}>
+          </div>
+          <div className="form-row">
             <Form.Item name="daily_dollars" label="Daily budget ($)">
-              <InputNumber min={0} placeholder="0 = none" style={{ width: 200 }} />
+              <InputNumber min={0} placeholder="0 = none" />
             </Form.Item>
             <Form.Item name="monthly_dollars" label="Monthly budget ($)">
-              <InputNumber min={0} placeholder="0 = none" style={{ width: 200 }} />
+              <InputNumber min={0} placeholder="0 = none" />
             </Form.Item>
-          </Space>
+          </div>
           <Form.Item name="model_allowlist" label="Allowed models" extra="Leave empty to allow every model.">
             <Select mode="tags" tokenSeparators={[","]} placeholder="e.g. chat-default" />
           </Form.Item>
@@ -404,7 +404,7 @@ function Keys() {
         <Alert
           type="warning"
           showIcon
-          message="Copy this key now. It is shown only once and cannot be retrieved later."
+          title="Copy this key now. It is shown only once and cannot be retrieved later."
           style={{ marginBottom: 16 }}
         />
         <Typography.Paragraph
@@ -412,6 +412,7 @@ function Keys() {
           className="mono"
           style={{
             background: "var(--surfaceRaised)",
+            border: "1px solid var(--border)",
             padding: 12,
             borderRadius: "var(--radius)",
             wordBreak: "break-all",
