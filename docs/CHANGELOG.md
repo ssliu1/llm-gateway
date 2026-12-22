@@ -40,6 +40,7 @@
 - DeepSeek works with the base URL from its docs, `https://api.deepseek.com`. For other providers the base URL may end in `/v1`.
 - The console shows *Key refused* if a provider doesn't accept your key. Before, it said *Healthy*.
 - The console warns about a route without a price. Its calls count as $0, so budgets and caps never stop them.
+- If a provider answers `200` with only an error, that answer is no longer cached or replayed. Before, the same question could get the error for 7 days.
 - `UPSTREAM_NON_STREAM_TIMEOUT_SEC` sets how long an answer without streaming may take.
 - Keep-alives no longer count as the first token.
 

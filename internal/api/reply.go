@@ -92,7 +92,8 @@ func (h *Handler) replyNonStream(w http.ResponseWriter, st *reqState, up *upstre
 		// idempotency record below lets a retry with the same key get this answer without a second charge.
 		st.status = 499
 	}
-	if st.cacheKey != "" {
+	// A failed reply must not be cached: the same question would get the error for days after the provider recovered.
+	if st.cacheKey != "" && !u.failed {
 		st.cacheBody = up.body
 	}
 	if st.idemKey != "" {
