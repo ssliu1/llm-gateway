@@ -153,7 +153,9 @@ func (h *Handler) completeIdempotency(ctx context.Context, st *reqState) {
 	if st.idemKey == "" || h.Idem == nil {
 		return
 	}
-	if st.idemRec == nil {
+	// A provider can answer 200 with only an error in it. That is a failure too, unless it was charged: a second attempt
+	// under the same key would then be refused, so the client gets the stored reply instead.
+	if st.idemRec == nil || (st.failedReply && st.cost == 0) {
 		h.Idem.Abort(ctx, st.key.ID, st.idemKey) // failures are not stored, so the client may retry with the same key
 		return
 	}
