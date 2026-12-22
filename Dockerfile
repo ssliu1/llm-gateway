@@ -1,11 +1,13 @@
 # Multi-stage build: compile in the Go image, run in a small image.
-FROM golang:1.26-alpine AS build
+# The compiler runs on the build machine and Go cross-compiles, so images for other CPUs build fast.
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 ARG TARGET=gateway
-RUN CGO_ENABLED=0 go build -o /out/app ./cmd/${TARGET}
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOARCH=${TARGETARCH} go build -o /out/app ./cmd/${TARGET}
 
 FROM alpine:3.20
 RUN apk add --no-cache ca-certificates wget

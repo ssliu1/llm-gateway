@@ -178,7 +178,7 @@ The console is at <http://localhost:13000>. It starts with 3 gateways and grows 
 
 ## What's missing
 
-v0.8 was the last version with big new features. Known gaps:
+The big features are done. Known gaps:
 
 - **Token counting** is an estimate until the provider reports the real number.
 - **The master key** that encrypts provider keys can't be changed yet.
@@ -189,6 +189,7 @@ v0.8 was the last version with big new features. Known gaps:
 
 | Version | Added |
 | --- | --- |
+| v0.9 | Spending cap per agent task, fairer billing, setup for real use |
 | v0.8 | Faster billing through Redis, cache for similar questions |
 | v0.7 | Kubernetes: autoscaling and clean shutdown |
 | v0.6 | New console, live traffic, chaos page, demo mode |

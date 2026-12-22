@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased - fairer billing and safer defaults
+## v0.9 - a spending cap per agent task
 
 **When you upgrade**
 
