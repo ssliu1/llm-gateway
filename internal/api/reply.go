@@ -33,6 +33,7 @@ func cacheable(ep endpoint, body providers.ChatBody, isStream bool) bool {
 // replyUsage is what accounting needs from a complete response body.
 type replyUsage struct {
 	prompt, completion int  // as reported by the provider, 0 if it reported none
+	cachedPrompt       int  // part of prompt that the provider read from its prompt cache
 	outputEstimate     int  // completion tokens estimated from the text and tool calls in the body
 	failed             bool // not an answer although the status was 200: an error object, or not JSON at all
 }
@@ -40,12 +41,8 @@ type replyUsage struct {
 // usageOf reads an OpenAI-style (chat, embeddings) or rerank-style response body.
 func usageOf(body []byte) replyUsage {
 	var b struct {
-		Error *json.RawMessage `json:"error"`
-		Usage struct {
-			PromptTokens     int `json:"prompt_tokens"`
-			CompletionTokens int `json:"completion_tokens"`
-			TotalTokens      int `json:"total_tokens"`
-		} `json:"usage"`
+		Error   *json.RawMessage `json:"error"`
+		Usage   stream.Usage     `json:"usage"`
 		Choices []struct {
 			Message stream.Output `json:"message"`
 		} `json:"choices"`
@@ -55,7 +52,8 @@ func usageOf(body []byte) replyUsage {
 	if err := json.Unmarshal(body, &b); err != nil && !errors.As(err, &typeErr) {
 		return replyUsage{failed: true}
 	}
-	u := replyUsage{prompt: b.Usage.PromptTokens, completion: b.Usage.CompletionTokens, failed: b.Error != nil}
+	u := replyUsage{prompt: b.Usage.PromptTokens, completion: b.Usage.CompletionTokens,
+		cachedPrompt: b.Usage.CachedPromptTokens(), failed: b.Error != nil}
 	if u.prompt == 0 && b.Usage.TotalTokens > u.completion { // rerank only reports total_tokens
 		u.prompt = b.Usage.TotalTokens - u.completion
 	}
@@ -71,7 +69,7 @@ func usageOf(body []byte) replyUsage {
 func (h *Handler) replyCached(w http.ResponseWriter, st *reqState, body []byte) {
 	st.cached, st.reachedUp = true, true
 	u := usageOf(body)
-	st.prompt, st.completed = u.prompt, u.completion
+	st.prompt, st.completed = u.prompt, u.completion // not u.cachedPrompt: no provider read anything this time
 	st.ttft = time.Since(st.start)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
@@ -84,7 +82,8 @@ func (h *Handler) replyCached(w http.ResponseWriter, st *reqState, body []byte) 
 // replyNonStream writes the fully read upstream response to the client.
 func (h *Handler) replyNonStream(w http.ResponseWriter, st *reqState, up *upstreamOK) {
 	u := usageOf(up.body)
-	st.prompt, st.completed, st.estOutput, st.failedReply = u.prompt, u.completion, u.outputEstimate, u.failed
+	st.prompt, st.cachedPrompt, st.completed = u.prompt, u.cachedPrompt, u.completion
+	st.estOutput, st.failedReply = u.outputEstimate, u.failed
 	st.ttft = time.Since(st.start)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
@@ -118,7 +117,8 @@ func (h *Handler) replyStream(w http.ResponseWriter, clientCtx, ctx context.Cont
 		cp = &stream.Capture{Max: h.Opt.IdemCaptureMax}
 	}
 	stats := stream.Forward(w, up.reader, st.start, cp, stream.Limits{Idle: h.Opt.StreamIdleTimeout, Stop: up.cancel, Ctx: ctx})
-	st.prompt, st.completed, st.ttft = stats.PromptTokens, stats.CompletionTokens, stats.TTFT
+	st.prompt, st.cachedPrompt, st.completed = stats.PromptTokens, stats.CachedTokens, stats.CompletionTokens
+	st.ttft = stats.TTFT
 	st.estOutput = stats.OutputEstimate
 	st.failedReply = stats.ErrorEvent && stats.OutputEstimate == 0
 

@@ -78,6 +78,19 @@ What went wrong, what I did about it, and what it costs. Numbers are explained i
 - **Fix:** estimate it: 4 bytes are about 1 token, for the question and the answer. In streams, each piece with output counts as at least one token. Reported numbers always win, and an estimate never costs more than was reserved. A metric shows which providers need it.
 - **Cost:** it is rough, especially for text that isn't English. A provider that reports only the question's tokens is believed.
 
+## Cached input has its own price
+
+- **Problem:** DeepSeek charges about 50 times less for input it has seen before. An agent sends the whole conversation with every call, so the gateway charged far too much.
+- **Fix:** an optional third price for cached input. Reserve at the full price, settle with the number of cached tokens the provider reports. An impossible number (negative, or more than the whole input) counts as 0.
+- **Cost:**
+  - More balance is on hold during a call than it will cost.
+  - The gateway believes the provider's number.
+  - DeepSeek's higher prices in peak hours are not supported. One price counts all day.
+  - Anthropic charges extra for saving input to its cache. Here it costs the same as normal input.
+- **Why not something else:**
+  - Guess before the call what is cached: a wrong guess reserves too little, and the rest would be free.
+  - A discount in percent: providers publish prices, not percentages.
+
 ## The Redis that holds balance copies does not persist
 
 - **Problem:** Redis can save itself to disk and load that file after a crash. An old file could bring back a balance that is too high, and the epoch check wouldn't notice.

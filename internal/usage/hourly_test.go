@@ -13,18 +13,18 @@ func TestAggregateHourlyIsIdempotentAndRecomputes(t *testing.T) {
 	d := testutil.NewMySQL(t)
 	ctx := context.Background()
 	h0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
-	ins := func(id string, at time.Time, status, prompt, comp int, cost int64, cached bool, lat int) {
+	ins := func(id string, at time.Time, status, prompt, cachedPrompt, comp int, cost int64, cached bool, lat int) {
 		t.Helper()
 		if _, err := d.Exec(`INSERT INTO usage_events (request_id, key_id, project_id, org_id, model_alias, provider_id,
-			prompt_tokens, completion_tokens, cost_micros, cached, latency_ms, status, created_at)
-			VALUES (?, 1, 1, 1, 'm', 1, ?, ?, ?, ?, ?, ?, ?)`, id, prompt, comp, cost, cached, lat, status, at); err != nil {
+			prompt_tokens, cached_prompt_tokens, completion_tokens, cost_micros, cached, latency_ms, status, created_at)
+			VALUES (?, 1, 1, 1, 'm', 1, ?, ?, ?, ?, ?, ?, ?, ?)`, id, prompt, cachedPrompt, comp, cost, cached, lat, status, at); err != nil {
 			t.Fatal(err)
 		}
 	}
-	ins("a", h0.Add(5*time.Minute), 200, 10, 5, 100, false, 100)
-	ins("b", h0.Add(50*time.Minute), 502, 0, 0, 0, false, 300) // error
-	ins("c", h0.Add(55*time.Minute), 499, 3, 1, 10, false, 50) // client cancel: not an error
-	ins("d", h0.Add(65*time.Minute), 200, 4, 4, 40, true, 10)  // next hour, cached
+	ins("a", h0.Add(5*time.Minute), 200, 10, 8, 5, 100, false, 100)
+	ins("b", h0.Add(50*time.Minute), 502, 0, 0, 0, 0, false, 300) // error
+	ins("c", h0.Add(55*time.Minute), 499, 3, 1, 1, 10, false, 50) // client cancel: not an error
+	ins("d", h0.Add(65*time.Minute), 200, 4, 0, 4, 40, true, 10)  // next hour, cached
 
 	if err := Aggregate(ctx, d, h0, h0.Add(3*time.Hour)); err != nil {
 		t.Fatal(err)
@@ -33,28 +33,28 @@ func TestAggregateHourlyIsIdempotentAndRecomputes(t *testing.T) {
 		t.Fatal(err)
 	}
 	type row struct {
-		req, cached, errs     int
-		in, out, cost, latSum int64
+		req, cached, errs               int
+		in, inCached, out, cost, latSum int64
 	}
 	get := func(h time.Time) row {
 		var r row
-		if err := d.QueryRow(`SELECT requests, cached_requests, errors, tokens_in, tokens_out, cost_micros, latency_ms_sum
-			FROM usage_hourly WHERE hour = ?`, h).Scan(&r.req, &r.cached, &r.errs, &r.in, &r.out, &r.cost, &r.latSum); err != nil {
+		if err := d.QueryRow(`SELECT requests, cached_requests, errors, tokens_in, tokens_in_cached, tokens_out, cost_micros, latency_ms_sum
+			FROM usage_hourly WHERE hour = ?`, h).Scan(&r.req, &r.cached, &r.errs, &r.in, &r.inCached, &r.out, &r.cost, &r.latSum); err != nil {
 			t.Fatalf("hour %v: %v", h, err)
 		}
 		return r
 	}
-	if r := get(h0); r != (row{3, 0, 1, 13, 6, 110, 450}) {
+	if r := get(h0); r != (row{3, 0, 1, 13, 9, 6, 110, 450}) {
 		t.Fatalf("hour 10: %+v", r)
 	}
-	if r := get(h0.Add(time.Hour)); r != (row{1, 1, 0, 4, 4, 40, 10}) {
+	if r := get(h0.Add(time.Hour)); r != (row{1, 1, 0, 4, 0, 4, 40, 10}) {
 		t.Fatalf("hour 11: %+v", r)
 	}
 
 	// a late event for an hour already aggregated shows up on the next run
-	ins("e", h0.Add(58*time.Minute), 200, 1, 1, 5, false, 20)
+	ins("e", h0.Add(58*time.Minute), 200, 1, 1, 1, 5, false, 20)
 	Aggregate(ctx, d, h0, h0.Add(3*time.Hour))
-	if r := get(h0); r.req != 4 || r.cost != 115 {
+	if r := get(h0); r.req != 4 || r.cost != 115 || r.inCached != 10 {
 		t.Fatalf("late event not picked up: %+v", r)
 	}
 }

@@ -13,22 +13,25 @@ import (
 )
 
 func TestPriceCostRoundsUp(t *testing.T) {
-	p := Price{InputPerMtok: 500_000, OutputPerMtok: 1_500_000}
+	p := Price{InputPerMtok: 500_000, CachedInputPerMtok: 10_000, OutputPerMtok: 1_500_000}
 	cases := []struct {
-		in, out int
-		want    int64
+		in, cached, out int
+		want            int64
 	}{
-		{0, 0, 0},
-		{1_000_000, 0, 500_000},
-		{0, 1_000_000, 1_500_000},
-		{1, 0, 1},          // 0.5 micro rounds up to 1
-		{1000, 1000, 2000}, // 1000*0.5 + 1000*1.5 = 2000 micros
-		{3, 3, 6},          // 1.5 + 4.5 = 6 micros exactly
-		{1, 1, 2},          // 0.5 + 1.5 = 2 micros exactly
+		{0, 0, 0, 0},
+		{1_000_000, 0, 0, 500_000},
+		{0, 0, 1_000_000, 1_500_000},
+		{1, 0, 0, 1},          // 0.5 micro rounds up to 1
+		{1000, 0, 1000, 2000}, // 1000*0.5 + 1000*1.5 = 2000 micros
+		{3, 0, 3, 6},          // 1.5 + 4.5 = 6 micros exactly
+		{1, 0, 1, 2},          // 0.5 + 1.5 = 2 micros exactly
+		{1000, 1000, 0, 10},   // all input cached: 1000*0.01
+		{1000, 900, 100, 209}, // 100*0.5 + 900*0.01 + 100*1.5
+		{1, 1, 0, 1},          // 0.01 micro rounds up to 1
 	}
 	for _, c := range cases {
-		if got := p.Cost(c.in, c.out); got != c.want {
-			t.Errorf("Cost(%d,%d)=%d want %d", c.in, c.out, got, c.want)
+		if got := p.Cost(c.in, c.cached, c.out); got != c.want {
+			t.Errorf("Cost(%d,%d,%d)=%d want %d", c.in, c.cached, c.out, got, c.want)
 		}
 	}
 }

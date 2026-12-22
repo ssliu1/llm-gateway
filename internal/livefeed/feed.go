@@ -17,26 +17,27 @@ type Stage struct {
 
 // Event is one finished request as the console shows it.
 type Event struct {
-	Seq              uint64    `json:"seq"`
-	Time             time.Time `json:"time"`
-	RequestID        string    `json:"request_id"`
-	TraceID          string    `json:"trace_id,omitempty"`
-	KeyID            int64     `json:"key_id"`
-	KeyPrefix        string    `json:"key_prefix"`
-	OrgID            int64     `json:"org_id"`
-	Model            string    `json:"model"`
-	Provider         string    `json:"provider"` // "cache" for cache hits, "none" when no provider was reached
-	UpstreamModel    string    `json:"upstream_model,omitempty"`
-	Status           int       `json:"status"`
-	ErrorCode        string    `json:"error_code,omitempty"`
-	Cached           bool      `json:"cached"`
-	Stream           bool      `json:"stream"`
-	LatencyMs        int       `json:"latency_ms"`
-	TTFTMs           int       `json:"ttft_ms"`
-	PromptTokens     int       `json:"prompt_tokens"`
-	CompletionTokens int       `json:"completion_tokens"`
-	CostMicros       int64     `json:"cost_micros"`
-	Stages           []Stage   `json:"stages"`
+	Seq                uint64    `json:"seq"`
+	Time               time.Time `json:"time"`
+	RequestID          string    `json:"request_id"`
+	TraceID            string    `json:"trace_id,omitempty"`
+	KeyID              int64     `json:"key_id"`
+	KeyPrefix          string    `json:"key_prefix"`
+	OrgID              int64     `json:"org_id"`
+	Model              string    `json:"model"`
+	Provider           string    `json:"provider"` // "cache" for cache hits, "none" when no provider was reached
+	UpstreamModel      string    `json:"upstream_model,omitempty"`
+	Status             int       `json:"status"`
+	ErrorCode          string    `json:"error_code,omitempty"`
+	Cached             bool      `json:"cached"`
+	Stream             bool      `json:"stream"`
+	LatencyMs          int       `json:"latency_ms"`
+	TTFTMs             int       `json:"ttft_ms"`
+	PromptTokens       int       `json:"prompt_tokens"`
+	CachedPromptTokens int       `json:"cached_prompt_tokens"` // part of prompt_tokens, read from the provider's prompt cache
+	CompletionTokens   int       `json:"completion_tokens"`
+	CostMicros         int64     `json:"cost_micros"`
+	Stages             []Stage   `json:"stages"`
 }
 
 // Failed reports whether the request ended in an error from the client's point of view.

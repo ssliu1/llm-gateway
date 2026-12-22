@@ -15,21 +15,22 @@ import (
 
 // Event maps to one row of the usage_events table.
 type Event struct {
-	RequestID        string
-	KeyID            int64
-	ProjectID        int64
-	OrgID            int64
-	ModelAlias       string
-	ProviderID       int64
-	UpstreamModel    string
-	PromptTokens     int
-	CompletionTokens int
-	CostMicros       int64
-	Cached           bool
-	LatencyMs        int
-	TTFTMs           int
-	Status           int
-	CreatedAt        time.Time
+	RequestID          string
+	KeyID              int64
+	ProjectID          int64
+	OrgID              int64
+	ModelAlias         string
+	ProviderID         int64
+	UpstreamModel      string
+	PromptTokens       int
+	CachedPromptTokens int // part of PromptTokens, read from the provider's prompt cache
+	CompletionTokens   int
+	CostMicros         int64
+	Cached             bool // served from the gateway's response cache
+	LatencyMs          int
+	TTFTMs             int
+	Status             int
+	CreatedAt          time.Time
 }
 
 // Writer is the batch writer.
@@ -146,15 +147,15 @@ func isTransientLockError(err error) bool {
 func (w *Writer) insert(ctx context.Context, evs []Event) error {
 	var sb strings.Builder
 	sb.WriteString(`INSERT IGNORE INTO usage_events (request_id, key_id, project_id, org_id, model_alias, provider_id,
-		upstream_model, prompt_tokens, completion_tokens, cost_micros, cached, latency_ms, ttft_ms, status, created_at) VALUES `)
-	args := make([]any, 0, len(evs)*15)
+		upstream_model, prompt_tokens, cached_prompt_tokens, completion_tokens, cost_micros, cached, latency_ms, ttft_ms, status, created_at) VALUES `)
+	args := make([]any, 0, len(evs)*16)
 	for i, e := range evs {
 		if i > 0 {
 			sb.WriteByte(',')
 		}
-		sb.WriteString("(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+		sb.WriteString("(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
 		args = append(args, e.RequestID, e.KeyID, e.ProjectID, e.OrgID, e.ModelAlias, e.ProviderID,
-			e.UpstreamModel, e.PromptTokens, e.CompletionTokens, e.CostMicros, e.Cached, e.LatencyMs,
+			e.UpstreamModel, e.PromptTokens, e.CachedPromptTokens, e.CompletionTokens, e.CostMicros, e.Cached, e.LatencyMs,
 			e.TTFTMs, e.Status, e.CreatedAt.UTC())
 	}
 	_, err := w.db.ExecContext(ctx, sb.String(), args...)

@@ -63,7 +63,8 @@ func fillMissingUsage(st *reqState) {
 func annotateSpan(st *reqState) {
 	st.span.SetAttributes(
 		attribute.Int("http.status_code", st.status), attribute.String("model", st.alias),
-		attribute.Bool("cached", st.cached), attribute.Int("tokens.prompt", st.prompt), attribute.Int("tokens.completion", st.completed),
+		attribute.Bool("cached", st.cached), attribute.Int("tokens.prompt", st.prompt), attribute.Int("tokens.cached_prompt", st.cachedPrompt),
+		attribute.Int("tokens.completion", st.completed),
 		attribute.Int64("cost_micros", st.cost), attribute.Int64("ttft_ms", st.ttft.Milliseconds()))
 	if st.provider != nil {
 		st.span.SetAttributes(attribute.String("provider", st.provider.Name))
@@ -92,7 +93,7 @@ func (h *Handler) settleBalance(ctx context.Context, st *reqState, prompt, compl
 	}
 	var cost int64
 	if st.provider != nil {
-		cost = st.price.Cost(prompt, completed)
+		cost = st.price.Cost(prompt, st.cachedPrompt, completed)
 	}
 	_, span := tracing.Tracer().Start(trace.ContextWithSpan(ctx, st.span), "billing.settle", trace.WithAttributes(attribute.Int64("cost_micros", cost)))
 	t0 := time.Now()
@@ -175,7 +176,8 @@ func (h *Handler) recordUsage(st *reqState, prompt, completed int) {
 	h.Usage.Record(usage.Event{
 		RequestID: st.id, KeyID: st.key.ID, ProjectID: st.key.ProjectID, OrgID: st.key.OrgID,
 		ModelAlias: st.alias, ProviderID: provID, UpstreamModel: st.upModel,
-		PromptTokens: prompt, CompletionTokens: completed, CostMicros: st.cost, Cached: st.cached,
+		PromptTokens: prompt, CachedPromptTokens: st.cachedPrompt, CompletionTokens: completed,
+		CostMicros: st.cost, Cached: st.cached,
 		LatencyMs: int(latency.Milliseconds()), TTFTMs: int(st.ttft.Milliseconds()), Status: st.status,
 	})
 }
@@ -200,7 +202,8 @@ func (h *Handler) publishLive(st *reqState, prompt, completed int) {
 		Time: time.Now(), RequestID: st.id, KeyID: st.key.ID, KeyPrefix: st.key.Prefix, OrgID: st.key.OrgID,
 		Model: st.alias, Provider: providerLabel(st), UpstreamModel: st.upModel, Status: st.status, ErrorCode: st.errCode,
 		Cached: st.cached, Stream: st.stream, LatencyMs: int(time.Since(st.start).Milliseconds()), TTFTMs: int(st.ttft.Milliseconds()),
-		PromptTokens: prompt, CompletionTokens: completed, CostMicros: st.cost, Stages: st.stages,
+		PromptTokens: prompt, CachedPromptTokens: st.cachedPrompt, CompletionTokens: completed,
+		CostMicros: st.cost, Stages: st.stages,
 	}
 	if sc := st.span.SpanContext(); sc.IsValid() {
 		e.TraceID = sc.TraceID().String()

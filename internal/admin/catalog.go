@@ -353,19 +353,20 @@ func (s *Server) putRoutes(w http.ResponseWriter, r *http.Request, who Claims) {
 
 // priceView is one price row; the newest row per (provider, upstream model) is the effective one.
 type priceView struct {
-	ID            int64     `json:"id"`
-	ProviderID    int64     `json:"provider_id"`
-	ProviderName  string    `json:"provider_name"`
-	UpstreamModel string    `json:"upstream_model"`
-	InputPerMtok  int64     `json:"input_per_mtok_micros"`
-	OutputPerMtok int64     `json:"output_per_mtok_micros"`
-	EffectiveFrom time.Time `json:"effective_from"`
+	ID                 int64     `json:"id"`
+	ProviderID         int64     `json:"provider_id"`
+	ProviderName       string    `json:"provider_name"`
+	UpstreamModel      string    `json:"upstream_model"`
+	InputPerMtok       int64     `json:"input_per_mtok_micros"`
+	CachedInputPerMtok *int64    `json:"cached_input_per_mtok_micros"` // null: same as input
+	OutputPerMtok      int64     `json:"output_per_mtok_micros"`
+	EffectiveFrom      time.Time `json:"effective_from"`
 }
 
 // listPrices returns the price history.
 func (s *Server) listPrices(w http.ResponseWriter, r *http.Request, _ Claims) {
 	rows, err := s.DB.QueryContext(r.Context(), `SELECT x.id, x.provider_id, p.name, x.upstream_model,
-		x.input_per_mtok_micros, x.output_per_mtok_micros, x.effective_from
+		x.input_per_mtok_micros, x.cached_input_per_mtok_micros, x.output_per_mtok_micros, x.effective_from
 		FROM prices x JOIN providers p ON p.id = x.provider_id ORDER BY x.effective_from DESC, x.id DESC LIMIT 500`)
 	if err != nil {
 		serverErr(w, err)
@@ -375,7 +376,8 @@ func (s *Server) listPrices(w http.ResponseWriter, r *http.Request, _ Claims) {
 	out := []priceView{}
 	for rows.Next() {
 		var p priceView
-		if err := rows.Scan(&p.ID, &p.ProviderID, &p.ProviderName, &p.UpstreamModel, &p.InputPerMtok, &p.OutputPerMtok, &p.EffectiveFrom); err != nil {
+		if err := rows.Scan(&p.ID, &p.ProviderID, &p.ProviderName, &p.UpstreamModel, &p.InputPerMtok,
+			&p.CachedInputPerMtok, &p.OutputPerMtok, &p.EffectiveFrom); err != nil {
 			serverErr(w, err)
 			return
 		}
@@ -387,16 +389,22 @@ func (s *Server) listPrices(w http.ResponseWriter, r *http.Request, _ Claims) {
 // createPrice appends a new price row effective immediately; older rows are kept as history (the newest one wins).
 func (s *Server) createPrice(w http.ResponseWriter, r *http.Request, who Claims) {
 	var in struct {
-		ProviderID    int64  `json:"provider_id"`
-		UpstreamModel string `json:"upstream_model"`
-		InputPerMtok  int64  `json:"input_per_mtok_micros"`
-		OutputPerMtok int64  `json:"output_per_mtok_micros"`
+		ProviderID         int64  `json:"provider_id"`
+		UpstreamModel      string `json:"upstream_model"`
+		InputPerMtok       int64  `json:"input_per_mtok_micros"`
+		CachedInputPerMtok *int64 `json:"cached_input_per_mtok_micros"` // optional, null: same as input
+		OutputPerMtok      int64  `json:"output_per_mtok_micros"`
 	}
 	if !readJSON(w, r, &in) {
 		return
 	}
 	if in.ProviderID <= 0 || strings.TrimSpace(in.UpstreamModel) == "" || in.InputPerMtok < 0 || in.OutputPerMtok < 0 {
 		writeErr(w, http.StatusBadRequest, "provider_id, upstream_model and non-negative prices are required")
+		return
+	}
+	// Money is reserved at the input price, so cached input must never cost more than that.
+	if c := in.CachedInputPerMtok; c != nil && (*c < 0 || *c > in.InputPerMtok) {
+		writeErr(w, http.StatusBadRequest, "cached_input_per_mtok_micros must be between 0 and the input price")
 		return
 	}
 	found, err := rowExists(r.Context(), s.DB, "providers", in.ProviderID)
@@ -409,8 +417,9 @@ func (s *Server) createPrice(w http.ResponseWriter, r *http.Request, who Claims)
 		return
 	}
 	res, err := s.DB.ExecContext(r.Context(),
-		"INSERT INTO prices (provider_id, upstream_model, input_per_mtok_micros, output_per_mtok_micros) VALUES (?, ?, ?, ?)",
-		in.ProviderID, strings.TrimSpace(in.UpstreamModel), in.InputPerMtok, in.OutputPerMtok)
+		`INSERT INTO prices (provider_id, upstream_model, input_per_mtok_micros, cached_input_per_mtok_micros, output_per_mtok_micros)
+		VALUES (?, ?, ?, ?, ?)`,
+		in.ProviderID, strings.TrimSpace(in.UpstreamModel), in.InputPerMtok, in.CachedInputPerMtok, in.OutputPerMtok)
 	if err != nil {
 		serverErr(w, err)
 		return

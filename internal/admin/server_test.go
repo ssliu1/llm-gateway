@@ -231,8 +231,25 @@ func TestModelRoutesAndPrices(t *testing.T) {
 	}
 	var prices []priceView
 	e.do("GET", "/admin/api/prices", nil, &prices)
-	if len(prices) != 1 || prices[0].ProviderName != "m" {
+	if len(prices) != 1 || prices[0].ProviderName != "m" || prices[0].CachedInputPerMtok != nil {
 		t.Fatalf("prices: %+v", prices)
+	}
+
+	// The cached-input price is optional, may be 0, and may not be higher than the input price.
+	for cached, want := range map[int64]int{0: 201, 20_000: 201, 1_000_000: 201, 1_000_001: 400, -1: 400} {
+		if st := e.do("POST", "/admin/api/prices", map[string]any{"provider_id": p.ID, "upstream_model": "cached-" + itoa(cached),
+			"input_per_mtok_micros": 1_000_000, "cached_input_per_mtok_micros": cached, "output_per_mtok_micros": 2_000_000}, nil); st != want {
+			t.Errorf("cached price %d: status %d, want %d", cached, st, want)
+		}
+	}
+	e.do("GET", "/admin/api/prices", nil, &prices)
+	if len(prices) != 4 {
+		t.Fatalf("want 4 price rows, got %+v", prices)
+	}
+	for _, x := range prices {
+		if x.UpstreamModel != "gpt-x" && (x.CachedInputPerMtok == nil || "cached-"+itoa(*x.CachedInputPerMtok) != x.UpstreamModel) {
+			t.Errorf("cached price of %s: %v", x.UpstreamModel, x.CachedInputPerMtok)
+		}
 	}
 }
 
@@ -247,8 +264,8 @@ func TestUsageEndpoints(t *testing.T) {
 
 	now := time.Now().UTC().Add(-10 * time.Minute)
 	for i, st := range []int{200, 200, 200, 502} {
-		_, err := e.srv.DB.Exec(`INSERT INTO usage_events (request_id, key_id, project_id, org_id, model_alias, prompt_tokens,
-			completion_tokens, cost_micros, latency_ms, status, created_at) VALUES (?, ?, ?, ?, 'chat-default', 10, 5, 100, ?, ?, ?)`,
+		_, err := e.srv.DB.Exec(`INSERT INTO usage_events (request_id, key_id, project_id, org_id, model_alias, prompt_tokens, cached_prompt_tokens,
+			completion_tokens, cost_micros, latency_ms, status, created_at) VALUES (?, ?, ?, ?, 'chat-default', 10, 8, 5, 100, ?, ?, ?)`,
 			"req-"+itoa(int64(i)), k.Key.ID, proj.ID, org.ID, 100*(i+1), st, now)
 		if err != nil {
 			t.Fatal(err)
@@ -309,7 +326,7 @@ func TestUsageEndpoints(t *testing.T) {
 
 	var sum []summaryRow
 	for _, g := range []string{"model", "key", "project", "org", "day", "hour", "provider"} {
-		if st := e.do("GET", "/admin/api/usage/summary?group_by="+g, nil, &sum); st != 200 || len(sum) != 1 || sum[0].Requests != 4 {
+		if st := e.do("GET", "/admin/api/usage/summary?group_by="+g, nil, &sum); st != 200 || len(sum) != 1 || sum[0].Requests != 4 || sum[0].TokensInCached != 32 {
 			t.Fatalf("group_by=%s: %d %+v", g, st, sum)
 		}
 	}
@@ -320,12 +337,13 @@ func TestUsageEndpoints(t *testing.T) {
 	var ev struct {
 		Total int
 		Items []struct {
-			RequestID string `json:"request_id"`
-			Status    int
+			RequestID    string `json:"request_id"`
+			CachedPrompt int    `json:"cached_prompt_tokens"`
+			Status       int
 		}
 	}
 	e.do("GET", "/admin/api/usage/events?result=error", nil, &ev)
-	if ev.Total != 1 || ev.Items[0].Status != 502 {
+	if ev.Total != 1 || ev.Items[0].Status != 502 || ev.Items[0].CachedPrompt != 8 {
 		t.Fatalf("error filter: %+v", ev)
 	}
 	e.do("GET", "/admin/api/usage/events?limit=2", nil, &ev)

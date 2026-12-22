@@ -141,12 +141,15 @@ function Summary({ filters }: { filters: Filters }) {
                 {num(sum((r) => r.tokens_in))}
               </Table.Summary.Cell>
               <Table.Summary.Cell index={5} align="right">
-                {num(sum((r) => r.tokens_out))}
+                {num(sum((r) => r.tokens_in_cached))}
               </Table.Summary.Cell>
               <Table.Summary.Cell index={6} align="right">
+                {num(sum((r) => r.tokens_out))}
+              </Table.Summary.Cell>
+              <Table.Summary.Cell index={7} align="right">
                 {money(sum((r) => r.cost_micros))}
               </Table.Summary.Cell>
-              <Table.Summary.Cell index={7} />
+              <Table.Summary.Cell index={8} />
             </Table.Summary.Row>
           );
         }}
@@ -161,6 +164,7 @@ function Summary({ filters }: { filters: Filters }) {
             render: (v: number) => (v > 0 ? <span style={{ color: "var(--err)" }}>{num(v)}</span> : 0),
           },
           { title: "Input tokens", dataIndex: "tokens_in", align: "right", render: num },
+          { title: "Cached input", dataIndex: "tokens_in_cached", align: "right", render: num },
           { title: "Output tokens", dataIndex: "tokens_out", align: "right", render: num },
           { title: "Cost", dataIndex: "cost_micros", align: "right", render: (v: number) => money(v) },
           { title: "Avg latency", dataIndex: "avg_latency_ms", align: "right", render: (v: number) => ms(v) },

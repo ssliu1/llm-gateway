@@ -34,21 +34,22 @@ func Aggregate(ctx context.Context, db *sql.DB, from, to time.Time) error {
 	defer tx.Rollback()
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO usage_hourly (hour, key_id, model_alias, provider_id, requests, cached_requests,
-		                          tokens_in, tokens_out, cost_micros, errors, latency_ms_sum)
+		                          tokens_in, tokens_in_cached, tokens_out, cost_micros, errors, latency_ms_sum)
 		SELECT DATE_FORMAT(created_at, '%Y-%m-%d %H:00:00'), key_id, model_alias, provider_id,
-		       COUNT(*), SUM(cached), SUM(prompt_tokens), SUM(completion_tokens), SUM(cost_micros),
+		       COUNT(*), SUM(cached), SUM(prompt_tokens), SUM(cached_prompt_tokens), SUM(completion_tokens), SUM(cost_micros),
 		       SUM(status >= 400 AND status <> 499), SUM(latency_ms)
 		FROM usage_events
 		WHERE created_at >= ? AND created_at < ?
 		GROUP BY 1, key_id, model_alias, provider_id
 		ON DUPLICATE KEY UPDATE
-		  cached_requests = IF(VALUES(requests) >= requests, VALUES(cached_requests), cached_requests),
-		  tokens_in       = IF(VALUES(requests) >= requests, VALUES(tokens_in), tokens_in),
-		  tokens_out      = IF(VALUES(requests) >= requests, VALUES(tokens_out), tokens_out),
-		  cost_micros     = IF(VALUES(requests) >= requests, VALUES(cost_micros), cost_micros),
-		  errors          = IF(VALUES(requests) >= requests, VALUES(errors), errors),
-		  latency_ms_sum  = IF(VALUES(requests) >= requests, VALUES(latency_ms_sum), latency_ms_sum),
-		  requests        = GREATEST(VALUES(requests), requests)`, // last: the lines above compare with the old value
+		  cached_requests  = IF(VALUES(requests) >= requests, VALUES(cached_requests), cached_requests),
+		  tokens_in        = IF(VALUES(requests) >= requests, VALUES(tokens_in), tokens_in),
+		  tokens_in_cached = IF(VALUES(requests) >= requests, VALUES(tokens_in_cached), tokens_in_cached),
+		  tokens_out       = IF(VALUES(requests) >= requests, VALUES(tokens_out), tokens_out),
+		  cost_micros      = IF(VALUES(requests) >= requests, VALUES(cost_micros), cost_micros),
+		  errors           = IF(VALUES(requests) >= requests, VALUES(errors), errors),
+		  latency_ms_sum   = IF(VALUES(requests) >= requests, VALUES(latency_ms_sum), latency_ms_sum),
+		  requests         = GREATEST(VALUES(requests), requests)`, // last: the lines above compare with the old value
 		from, to.UTC())
 	if err != nil {
 		return fmt.Errorf("aggregate usage_hourly: %w", err)

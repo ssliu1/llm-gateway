@@ -222,8 +222,11 @@ type reqState struct {
 	provider  *config.Provider
 	upModel   string
 	prompt    int
-	completed int
-	ttft      time.Duration
+	// cachedPrompt is the part of prompt that the provider read from its prompt cache (cheaper input). It has nothing
+	// to do with cached, which means the gateway answered from its own response cache.
+	cachedPrompt int
+	completed    int
+	ttft         time.Duration
 
 	estInput  int   // estimated input tokens
 	estOutput int   // output tokens estimated from the answer, used when the provider reports no usage
@@ -684,7 +687,7 @@ func (c *call) reserveBalance() bool {
 	var maxCost int64
 	for _, rt := range c.routes {
 		price := c.snap.Prices[config.PriceKey{ProviderID: rt.ProviderID, UpstreamModel: rt.UpstreamModel}]
-		if cost := price.Cost(st.estInput, c.maxTokens); cost > maxCost {
+		if cost := price.Cost(st.estInput, 0, c.maxTokens); cost > maxCost {
 			maxCost = cost
 		}
 	}

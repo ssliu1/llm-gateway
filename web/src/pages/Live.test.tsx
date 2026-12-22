@@ -14,6 +14,7 @@ const event = {
   status: 200,
   latency_ms: 500,
   prompt_tokens: 10,
+  cached_prompt_tokens: 0,
   completion_tokens: 20,
   cost_micros: 40,
 };

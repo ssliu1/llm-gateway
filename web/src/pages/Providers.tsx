@@ -331,11 +331,12 @@ function Prices() {
   const [open, setOpen] = useState(false);
   const [form] = Form.useForm();
   const create = useAction(
-    (v: { provider_id: number; upstream_model: string; input: number; output: number }) =>
+    (v: { provider_id: number; upstream_model: string; input: number; cached_input?: number | null; output: number }) =>
       post("/prices", {
         provider_id: v.provider_id,
         upstream_model: v.upstream_model,
         input_per_mtok_micros: toMicros(v.input),
+        cached_input_per_mtok_micros: v.cached_input == null ? null : toMicros(v.cached_input),
         output_per_mtok_micros: toMicros(v.output),
       }),
     { success: "Price added", invalidate: [["prices"]], onDone: () => setOpen(false) },
@@ -368,6 +369,12 @@ function Prices() {
             dataIndex: "input_per_mtok_micros",
             align: "right",
             render: (v: number) => money(v),
+          },
+          {
+            title: "Cached input / 1M tokens",
+            dataIndex: "cached_input_per_mtok_micros",
+            align: "right",
+            render: (v: number | null) => (v === null ? <span className="muted">same as input</span> : money(v)),
           },
           {
             title: "Output / 1M tokens",
@@ -405,6 +412,22 @@ function Prices() {
               <InputNumber min={0} step={0.1} />
             </Form.Item>
           </div>
+          <Form.Item
+            name="cached_input"
+            label="Cached input ($ / 1M tokens)"
+            extra="For input the provider read from its own prompt cache. Leave empty if it costs the same."
+            dependencies={["input"]}
+            rules={[
+              ({ getFieldValue }) => ({
+                validator: (_, v) =>
+                  v != null && v > (getFieldValue("input") ?? 0)
+                    ? Promise.reject(new Error("Must not be higher than the input price"))
+                    : Promise.resolve(),
+              }),
+            ]}
+          >
+            <InputNumber min={0} step={0.01} style={{ width: "100%" }} />
+          </Form.Item>
         </Form>
       </Modal>
     </>
