@@ -368,6 +368,7 @@ pre.json {
 }
 .ant-table-wrapper div.ant-table {
   border-radius: var(--radius);
+  overflow: hidden; /* keeps the last row inside the round corners */
 }
 .ant-table .ant-table-thead > tr > th {
   font-weight: 400;

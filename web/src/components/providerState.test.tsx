@@ -14,8 +14,8 @@ it("names every provider state", () => {
   expect(state({})).toEqual({ label: "Healthy", color: palette.ok });
   expect(state({ enabled: false, breaker: "open" }).label).toBe("Disabled");
   expect(state({ breaker: "open", probe_ok: false })).toEqual({ label: "Down", color: palette.err });
-  // The probe still fails here, but the breaker already lets a trial request through.
-  expect(state({ breaker: "half_open", probe_ok: false })).toEqual({ label: "Half-open", color: palette.warn });
+  // The probe works again, but the breaker waits for one good request.
+  expect(state({ breaker: "half_open" })).toEqual({ label: "Half-open", color: palette.warn });
   expect(state({ probe_ok: false }).label).toBe("Probe failing");
 });
 
