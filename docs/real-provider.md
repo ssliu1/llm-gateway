@@ -2,7 +2,7 @@
 
 This sets up the gateway on your own machine with a DeepSeek key. The demo (`make demo`) can keep running next to it.
 
-Model names and prices are from [DeepSeek's price page](https://api-docs.deepseek.com/quick_start/pricing), read on **2026-12-21**. Check them before you type them in. This setup was tested with a local stand-in that follows DeepSeek's docs, not with a real key.
+Model names and prices are from [DeepSeek's price page](https://api-docs.deepseek.com/quick_start/pricing), read on **2026-12-21**. Check them before you type them in. This setup was tried with a real DeepSeek key on 2026-12-22.
 
 ## 1. Start
 
@@ -61,6 +61,8 @@ If your app adds `/v1` itself, leave it out of the base URL. To try it without t
 
 - **Prices change with the time of day.** The values above are the peak prices: Monday to Friday, 01:00-04:00 and 06:00-10:00 UTC. At other times DeepSeek charges half ($0.15, $0.6 and $0.003). The gateway knows only one price, so with the peak price it counts too much rather than too little.
 - **DeepSeek thinks by default.** To switch it off, the app sends `"thinking": {"type": "disabled"}`. The gateway passes it on unchanged.
+- **What counts as one task.** Calls with the same first user message are one task. Some apps ask the model several different things for one question, for example to rephrase it and then to answer it. Each of these is its own task, unless the app sends the same `X-Run-Id` header with all of them. The same question asked twice within an hour is one task.
+- **A low cap stops early.** Before each call the gateway holds the highest possible cost: a full-length answer and no cached input. In a trial with a cap of $0.012, two tasks were stopped after about $0.004 each. Leave some room, or set a smaller `max_tokens`.
 - **Output limit.** A call without `max_tokens` stops at 8192 tokens, thinking included. If you use thinking, set `max_tokens` in the app. The gateway accepts up to 32768.
 - **Waiting.** When DeepSeek is busy, a request can wait up to 10 minutes. DeepSeek sends small keep-alives meanwhile, so the gateway keeps waiting too. It ends a stream after 15 minutes. Your app needs a long enough timeout as well.
 - **Retries.** If a call fails before the answer starts, the gateway tries again, up to 3 attempts. DeepSeek may charge for a failed attempt. The gateway doesn't count it. So also look at the usage page of DeepSeek from time to time.
