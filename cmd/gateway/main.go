@@ -167,8 +167,10 @@ func run() error {
 	health := startHealthChecks(bgCtx, holder, breakers, httpClient, metrics)
 
 	live := livefeed.New(2000) // recent requests for the console; kept in memory only
-	// Keep a short log of breaker transitions for the console (registered before any breaker is created).
+	// Keep a short list of breaker transitions for the console, and a log line that survives a restart (registered before
+	// any breaker is created).
 	breakers.SetOnChange(func(id int64, from, to resilience.State) {
+		slog.Warn("circuit breaker changed", "provider_id", id, "from", from.String(), "to", to.String())
 		live.RecordBreaker(livefeed.BreakerEvent{Time: time.Now(), ProviderID: id, From: from.String(), To: to.String()})
 	})
 	semantic, err := newSemanticCache(rdb)

@@ -603,7 +603,7 @@ func (c *call) serveFromSemanticCache() bool {
 		st.mark("cache.semantic", t0)
 		h.Metrics.SemanticLookup.Observe(time.Since(t0).Seconds())
 	}()
-	vec, err := h.embed(c.ctx, c.snap, query)
+	vec, err := h.embed(c.ctx, st.log, c.snap, query)
 	if err != nil {
 		h.Metrics.SemanticLookups.WithLabelValues("error").Inc()
 		st.log.Warn("semantic cache embedding failed, treating as a miss", "err", err)
@@ -639,7 +639,7 @@ func (c *call) serveFromSemanticCache() bool {
 // embed returns the embedding of text from the semantic cache's embedding model, called like any other upstream
 // request (routes, breakers, retries) but bounded by SemanticEmbedTimeout. The call is the gateway's own cost: it is
 // not charged to the org or counted against its rate limit.
-func (h *Handler) embed(ctx context.Context, snap *config.Snapshot, text string) ([]float64, error) {
+func (h *Handler) embed(ctx context.Context, log *slog.Logger, snap *config.Snapshot, text string) ([]float64, error) {
 	routes := routing.Order(snap.Routes[h.Opt.SemanticEmbedModel], nil)
 	if len(routes) == 0 {
 		return nil, fmt.Errorf("embedding model %q has no routes", h.Opt.SemanticEmbedModel)
@@ -648,7 +648,7 @@ func (h *Handler) embed(ctx context.Context, snap *config.Snapshot, text string)
 	defer cancel()
 	model, _ := json.Marshal(h.Opt.SemanticEmbedModel)
 	input, _ := json.Marshal(text)
-	up, fail := h.callUpstream(ctx, snap, "/v1/embeddings", routes, providers.ChatBody{"model": model, "input": input}, false)
+	up, fail := h.callUpstream(ctx, log, snap, "/v1/embeddings", routes, providers.ChatBody{"model": model, "input": input}, false)
 	if fail != nil {
 		return nil, fmt.Errorf("embedding call failed (status %d): %s", fail.status, fail.msg)
 	}
@@ -728,7 +728,7 @@ func (c *call) forward() {
 	h, st := c.h, c.st
 	st.reachedUp = true
 	t0 := time.Now()
-	up, fail := h.callUpstream(c.ctx, c.snap, c.ep.path, c.routes, c.body, c.isStream)
+	up, fail := h.callUpstream(c.ctx, c.st.log, c.snap, c.ep.path, c.routes, c.body, c.isStream)
 	st.mark("upstream", t0) // for streams this is the time to the first byte
 	if fail != nil {
 		c.relayFailure(fail)

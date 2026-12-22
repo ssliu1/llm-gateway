@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The log now has a line for every failed attempt at a provider, also if a retry succeeded, and for every circuit breaker change. Before, an outage left nothing behind after a restart.
+
 ## v0.9 - a spending cap per agent task
 
 **When you upgrade**

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -76,7 +77,7 @@ func (h *Handler) pick(routes []config.Route, failed []bool) (int, *resilience.B
 //   - Retry and failover only happen before "the client has received any byte": a streaming request counts as successful only once Peek got the first byte,
 //     a non-streaming request only once the body has been read completely.
 //   - Backoff listens to ctx and stops immediately when the client disconnects.
-func (h *Handler) callUpstream(ctx context.Context, snap *config.Snapshot, path string, routes []config.Route, body providers.ChatBody, isStream bool) (*upstreamOK, *upstreamFail) {
+func (h *Handler) callUpstream(ctx context.Context, log *slog.Logger, snap *config.Snapshot, path string, routes []config.Route, body providers.ChatBody, isStream bool) (*upstreamOK, *upstreamFail) {
 	failed := make([]bool, len(routes))
 	lastMsg := ""
 	var notSent *upstreamFail // why the last dropped route could not take the request
@@ -120,6 +121,8 @@ func (h *Handler) callUpstream(ctx context.Context, snap *config.Snapshot, path 
 		lastMsg = fail.msg
 		h.Metrics.Failover.WithLabelValues(prov.Name).Inc()
 		attempt++
+		// Also logged when a later attempt succeeds: usage rows and the client's answer don't show that it was needed.
+		log.Warn("upstream attempt failed", "provider", prov.Name, "upstream_model", rt.UpstreamModel, "attempt", attempt, "err", fail.msg)
 		if attempt <= h.Opt.MaxRetries {
 			if err := resilience.Sleep(ctx, resilience.Backoff(attempt-1, h.Opt.RetryBase, h.Opt.RetryMax)); err != nil {
 				return nil, &upstreamFail{clientGone: true}
