@@ -47,12 +47,8 @@ func TestRequestIsChargedAfterDatabaseHang(t *testing.T) {
 	if right, all := usageCount("WHERE status = 200 AND cost_micros = 700", 1), usageCount("", 1); right != 1 || all != 1 {
 		t.Errorf("%d usage rows, %d with the right cost; want 1 and 1", all, right)
 	}
-	var spent string
-	for _, k := range e.rdb.Keys(context.Background(), "budget:1:d:*").Val() {
-		if v := e.rdb.Get(context.Background(), k).Val(); v != "" {
-			spent = v
-		}
-	}
+	day := "budget:1:d:" + time.Now().UTC().Format("20060102")
+	spent := e.rdb.Get(context.Background(), day).Val()
 	if spent != "700" {
 		t.Errorf("the daily budget counts %q micros, want 700", spent)
 	}
