@@ -1,5 +1,6 @@
 # Stage 1: build the static console with Node. Stage 2: serve it with nginx.
-FROM node:22-alpine AS build
+# The built files are the same for every CPU, so they are built once, on the build machine.
+FROM --platform=$BUILDPLATFORM node:22-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund

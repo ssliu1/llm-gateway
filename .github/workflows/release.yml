@@ -1,0 +1,34 @@
+name: Release images
+
+# Runs only for a version tag such as v0.9.0. Publishes the gateway and the console to GitHub's image registry.
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - image: llm-gateway
+            context: .
+          - image: llm-gateway-console
+            context: web
+    steps:
+      - uses: actions/checkout@v7
+      # Emulates arm64 for the few commands that run inside the final image.
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - name: Log in to the registry
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Build and push
+        run: |
+          name="ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}"
+          docker buildx build --platform linux/amd64,linux/arm64 --push \
+            --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
+            -t "$name:${GITHUB_REF_NAME#v}" -t "$name:latest" "${{ matrix.context }}"
