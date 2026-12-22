@@ -378,6 +378,20 @@ The *rollup* is the table with totals per hour. The charts read it.
 
 # Console and demo
 
+## The stack for real use is its own Compose file
+
+- **Problem:** the normal stack has sample data, a fake provider and passwords that everybody can read on GitHub. It also loses its data with the container.
+- **Fix:** `make real` uses a second file with only the gateway, the console, MySQL and Redis. MySQL has a volume. A script creates the secrets once, and the gateway refuses to start with the public ones.
+- **Cost:** a new setting may have to go into both files. If the secrets file is lost, the stored provider keys are lost too.
+- **Why not a file on top of the normal one:** Compose adds files together. Everything from the demo would have to be switched off one by one, and something added later could slip through.
+
+## DeepSeek's address is a special case in the code
+
+- **Problem:** the gateway adds `/v1/chat/completions` to every base URL. DeepSeek's docs only show `/chat/completions`. Whether `/v1` works there too isn't documented, and can't be seen without a key: every path answers `401`.
+- **Fix:** leave out `/v1` for `https://api.deepseek.com`, and for base URLs that already end in `/v1`.
+- **Cost:** one provider's address in the code. Another provider without `/v1` needs another line.
+- **Why not a path setting for each provider:** one more field that everybody has to understand, for one provider.
+
 ## Tracing is a no-op unless configured
 
 - **Problem:** tracing shouldn't cost anything if nobody uses it.

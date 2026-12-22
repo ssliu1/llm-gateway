@@ -9,7 +9,7 @@ KUBECTL := kubectl --context kind-$(KIND_CLUSTER)
 HELM := helm --kube-context kind-$(KIND_CLUSTER)
 ADAPTER_CHART_VERSION := 5.4.4
 
-.PHONY: help build test lint up down seed demo loadtest web openapi k8s-images k8s-up k8s-down
+.PHONY: help build test lint up down seed demo real real-down loadtest web openapi k8s-images k8s-up k8s-down
 
 help: ## Show this help
 	@grep -E '^[a-z0-9-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -38,6 +38,12 @@ demo: ## Start the stack in demo mode: backup provider, chaos panel and a traffi
 	$(DEMO_COMPOSE) up --build -d
 	@echo "console http://localhost:3000 (admin / admin123)  grafana http://localhost:3001  jaeger http://localhost:16686"
 	@echo "Try: Requests, Topology, then Chaos > 503 outage on mock-a and watch traffic move to mock-b."
+
+real: ## Start the gateway for real use: your own secrets, no demo data, data that survives (docs/real-provider.md)
+	@deploy/real.sh up
+
+real-down: ## Stop it and keep its data
+	@deploy/real.sh down
 
 down: ## Stop the stack and the load test extras
 	$(DEMO_COMPOSE) -f loadtest/docker-compose.loadtest.yml down

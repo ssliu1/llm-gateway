@@ -1,0 +1,74 @@
+# The gateway for real use on your own machine: no demo data, no mock provider, data that survives.
+# Start it with `make real`, which creates the secrets first. How to set it up: docs/real-provider.md
+#
+# This file stands alone instead of being an overlay, so nothing of the demo (seed, public secrets) can slip in.
+# It has its own project name and ports and runs next to the demo. All ports are open to this machine only.
+name: llm-gateway-real
+
+services:
+  mysql:
+    image: mysql:8.0
+    environment:
+      # Not a secret worth keeping: no port is published, so only the containers of this project can connect.
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: llmgw
+    volumes: ["mysql-data:/var/lib/mysql"]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-proot"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    # No persistence, on purpose. See docker-compose.yml.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  gateway:
+    build:
+      context: ..
+      args: { TARGET: gateway }
+    # MASTER_KEY, ADMIN_JWT_SECRET and ADMIN_PASSWORD. Read from the file only, so a variable that happens to be set in
+    # your shell cannot replace them.
+    env_file:
+      - path: .env.real
+        required: false # so `make real-down` works without it; the gateway itself refuses to start
+    environment:
+      # Stops startup if one of the three is missing or the public example value.
+      REQUIRE_OWN_SECRETS: "true"
+      MYSQL_DSN: root:root@tcp(mysql:3306)/llmgw
+      REDIS_ADDR: redis:6379
+      HTTP_ADDR: ":8080"
+      # DeepSeek may keep a request waiting for 10 minutes. This leaves 5 more for the answer.
+      STREAM_MAX_DURATION_SEC: ${STREAM_MAX_DURATION_SEC:-900}
+      # The same for one attempt without streaming. Too short is expensive: the gateway tries again after a timeout,
+      # and the provider may charge for both answers.
+      UPSTREAM_NON_STREAM_TIMEOUT_SEC: ${UPSTREAM_NON_STREAM_TIMEOUT_SEC:-900}
+      # For calls that set no max_tokens. 8192 is DeepSeek's own default without thinking.
+      DEFAULT_MAX_TOKENS: ${DEFAULT_MAX_TOKENS:-8192}
+      RUN_IDLE_SEC: ${RUN_IDLE_SEC:-3600}
+      # There is no load balancer to wait for.
+      SHUTDOWN_DRAIN_DELAY_SEC: "0"
+    stop_grace_period: 35s
+    depends_on:
+      mysql: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    ports: ["127.0.0.1:${REAL_GATEWAY_PORT:-28080}:8080"]
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ../web
+    depends_on: [gateway]
+    ports: ["127.0.0.1:${REAL_CONSOLE_PORT:-23000}:8080"]
+    restart: unless-stopped
+
+volumes:
+  mysql-data:
