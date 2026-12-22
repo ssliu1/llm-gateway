@@ -349,6 +349,7 @@ function Keys() {
           },
           {
             title: "",
+            fixed: "right", // the table can be wider than the window
             render: (_, k) => (
               <Button size="small" onClick={() => openEditor(k)}>
                 Edit
