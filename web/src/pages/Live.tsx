@@ -1,13 +1,15 @@
 import { useMemo, useState } from "react";
-import { Badge, Button, Input, Segmented, Select, Space, Tag } from "antd";
-import { PauseCircleOutlined, PlayCircleOutlined } from "@ant-design/icons";
+import { Button, Input, Segmented, Select } from "antd";
 import dayjs from "dayjs";
 import type { LiveEvent } from "../api";
 import { money, ms, num } from "../format";
 import PageTitle from "../components/PageTitle";
-import RequestDrawer, { StatusTag } from "../components/RequestDrawer";
+import RequestDrawer from "../components/RequestDrawer";
+import State from "../components/State";
 import { EmptyState } from "../components/States";
+import StatusText from "../components/StatusText";
 import { useLiveFeed } from "../components/useLiveFeed";
+import { useTheme } from "../useTheme";
 
 type StatusFilter = "all" | "ok" | "errors";
 
@@ -23,28 +25,14 @@ function matches(e: LiveEvent, status: StatusFilter, provider: string, text: str
 }
 
 function Row({ e, onOpen }: { e: LiveEvent; onOpen: () => void }) {
+  const failed = e.status < 400 ? "" : e.status < 500 ? " live-row-4xx" : " live-row-5xx";
   return (
-    <div className={`live-row${e.status >= 400 ? " live-row-err" : ""}`} onClick={onOpen} role="button" tabIndex={0}>
+    <div className={`live-row${failed}`} onClick={onOpen} role="button" tabIndex={0}>
       <span className="num muted">{dayjs(e.time).format("HH:mm:ss")}</span>
-      <span className="mono">{e.key_prefix}…</span>
+      <StatusText status={e.status} code={e.error_code} />
       <span>{e.model || "—"}</span>
-      <span>
-        {e.provider === "cache" ? (
-          <Tag color="cyan">cache</Tag>
-        ) : e.provider === "none" ? (
-          <span className="muted">—</span>
-        ) : (
-          e.provider
-        )}
-      </span>
-      <span>
-        <StatusTag status={e.status} />
-        {e.error_code && (
-          <span className="muted mono" style={{ marginLeft: 8 }}>
-            {e.error_code}
-          </span>
-        )}
-      </span>
+      <span className={e.provider === "cache" ? "muted" : undefined}>{e.provider === "none" ? "—" : e.provider}</span>
+      <span className="mono muted live-key">{e.key_prefix}…</span>
       <span className="num right">{ms(e.latency_ms)}</span>
       <span className="num right muted">
         {num(e.prompt_tokens)} / {num(e.completion_tokens)}
@@ -61,6 +49,7 @@ export default function Live() {
   const [text, setText] = useState("");
   const [open, setOpen] = useState<LiveEvent | null>(null);
   const { events, connected, pending } = useLiveFeed(paused);
+  const { palette } = useTheme();
 
   const providers = useMemo(() => [...new Set(events.map((e) => e.provider))].sort(), [events]);
   const shown = useMemo(
@@ -70,52 +59,52 @@ export default function Live() {
 
   return (
     <>
-      <PageTitle
-        title="Live Traffic"
-        extra={
-          <Space wrap>
-            <Badge status={connected ? "processing" : "default"} text={connected ? "live" : "connecting…"} />
-            <Segmented
-              value={status}
-              onChange={(v) => setStatus(v as StatusFilter)}
-              options={[
-                { label: "All", value: "all" },
-                { label: "OK", value: "ok" },
-                { label: "Errors", value: "errors" },
-              ]}
-            />
-            <Select
-              allowClear
-              placeholder="Provider"
-              style={{ width: 150 }}
-              value={provider || undefined}
-              onChange={(v) => setProvider(v ?? "")}
-              options={providers.map((p) => ({ value: p, label: p }))}
-            />
-            <Input.Search
-              allowClear
-              placeholder="Model, key or id"
-              style={{ width: 190 }}
-              onSearch={setText}
-              onChange={(e) => !e.target.value && setText("")}
-            />
-            <Button
-              type={paused ? "primary" : "default"}
-              icon={paused ? <PlayCircleOutlined /> : <PauseCircleOutlined />}
-              onClick={() => setPaused(!paused)}
-            >
-              {paused ? `Resume${pending ? ` (${pending} new)` : ""}` : "Pause"}
-            </Button>
-          </Space>
-        }
-      />
-      <div className="panel live-table fade-in">
+      <PageTitle title="Requests" />
+      <div className="toolbar">
+        <Segmented
+          value={status}
+          onChange={(v) => setStatus(v as StatusFilter)}
+          options={[
+            { label: "All", value: "all" },
+            { label: "Successful", value: "ok" },
+            { label: "Errors", value: "errors" },
+          ]}
+        />
+        <Select
+          allowClear
+          placeholder="All providers"
+          style={{ width: 150 }}
+          value={provider || undefined}
+          onChange={(v) => setProvider(v ?? "")}
+          options={providers.map((p) => ({ value: p, label: p }))}
+        />
+        <Input.Search
+          allowClear
+          placeholder="Model, key or request id"
+          style={{ width: 230 }}
+          onSearch={setText}
+          onChange={(e) => !e.target.value && setText("")}
+        />
+        <span className="toolbar-end muted">
+          {paused ? (
+            <State label="Paused" color={palette.textMuted} />
+          ) : connected ? (
+            <State label="Live" color={palette.ok} />
+          ) : (
+            <State label="Connecting…" color={palette.textMuted} />
+          )}
+        </span>
+        <Button onClick={() => setPaused(!paused)}>
+          {paused ? `Resume${pending ? ` (${pending} new)` : ""}` : "Pause"}
+        </Button>
+      </div>
+      <div className="panel live-table">
         <div className="live-row live-head">
           <span>Time</span>
-          <span>Key</span>
+          <span>Status</span>
           <span>Model</span>
           <span>Provider</span>
-          <span>Status</span>
+          <span className="live-key">Key</span>
           <span className="right">Latency</span>
           <span className="right">Tokens in / out</span>
           <span className="right">Cost</span>

@@ -1,12 +1,15 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Badge, Button, Form, Input, InputNumber, Modal, Select, Space, Switch, Table, Tabs, Tag, Tooltip } from "antd";
+import { Button, Form, Input, InputNumber, Modal, Select, Space, Switch, Table, Tabs, Tooltip } from "antd";
 import { MinusCircleOutlined, PlusOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { get, patch, post, put, type Model, type Price, type Provider } from "../api";
 import { money } from "../format";
 import { toMicros, useAction } from "../components/hooks";
 import PageTitle from "../components/PageTitle";
+import { probeText, providerState } from "../components/providerState";
+import State from "../components/State";
+import { useTheme } from "../useTheme";
 
 const KINDS = [
   { value: "openai_compat", label: "OpenAI-compatible" },
@@ -14,11 +17,10 @@ const KINDS = [
   { value: "mock", label: "Mock (testing)" },
 ];
 
-const BREAKER_COLOR: Record<string, string> = { closed: "green", half_open: "gold", open: "red" };
-
 // ---------- Providers ----------
 
 function Providers() {
+  const { palette } = useTheme();
   const { data, isLoading } = useQuery({
     queryKey: ["providers"],
     queryFn: () => get<Provider[]>("/providers"),
@@ -54,7 +56,7 @@ function Providers() {
 
   return (
     <>
-      <div style={{ marginBottom: 12, textAlign: "right" }}>
+      <div className="toolbar toolbar-right">
         <Button type="primary" icon={<PlusOutlined />} onClick={() => openEditor("new")}>
           New provider
         </Button>
@@ -64,37 +66,37 @@ function Providers() {
         loading={isLoading}
         dataSource={data}
         pagination={false}
-        scroll={{ x: 900 }}
+        className="nowrap"
+        scroll={{ x: "max-content" }}
         columns={[
           { title: "Name", dataIndex: "name", render: (v) => <b>{v}</b> },
           {
             title: "Type",
             dataIndex: "kind",
-            render: (v: string) => <Tag>{KINDS.find((k) => k.value === v)?.label ?? v}</Tag>,
+            render: (v: string) => KINDS.find((k) => k.value === v)?.label ?? v,
           },
           { title: "Base URL", dataIndex: "base_url", render: (v: string) => <span className="mono">{v}</span> },
           {
             title: "Credential",
             dataIndex: "has_secret",
-            render: (v: boolean) => (v ? <Tag color="green">encrypted</Tag> : <span className="muted">none</span>),
+            render: (v: boolean) => (v ? "Encrypted" : <span className="muted">None</span>),
           },
           {
-            title: "Health",
+            title: "State",
+            render: (_, p) => <State {...providerState(p, palette)} />,
+          },
+          {
+            title: "Probe",
+            align: "right",
             render: (_, p) => (
-              <Space>
-                <Tooltip
-                  title={
-                    p.probe_error ||
-                    (p.probed_at ? `last probe ${dayjs(p.probed_at).format("HH:mm:ss")}` : "no probe yet")
-                  }
-                >
-                  <Badge
-                    status={p.probe_ok === null ? "default" : p.probe_ok ? "success" : "error"}
-                    text={p.probe_ok === null ? "unknown" : p.probe_ok ? `${p.probe_latency_ms} ms` : "down"}
-                  />
-                </Tooltip>
-                <Tag color={BREAKER_COLOR[p.breaker] ?? "default"}>breaker: {p.breaker}</Tag>
-              </Space>
+              <Tooltip
+                title={
+                  p.probe_error ||
+                  (p.probed_at ? `last probe ${dayjs(p.probed_at).format("HH:mm:ss")}` : "no probe yet")
+                }
+              >
+                {probeText(p)}
+              </Tooltip>
             ),
           },
           {
@@ -190,7 +192,7 @@ function Models() {
 
   return (
     <>
-      <div style={{ marginBottom: 12, textAlign: "right" }}>
+      <div className="toolbar toolbar-right">
         <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreating(true)}>
           New model alias
         </Button>
@@ -201,30 +203,28 @@ function Models() {
         dataSource={data}
         pagination={false}
         columns={[
-          { title: "Alias (what clients request)", dataIndex: "alias", render: (v) => <b className="mono">{v}</b> },
+          { title: "Alias", dataIndex: "alias", className: "nowrap", render: (v) => <b>{v}</b> },
           {
             title: "Description",
             dataIndex: "description",
             render: (v: string) => v || <span className="muted">—</span>,
           },
           {
-            title: "Routing (priority → provider · upstream model · weight)",
+            title: "Routes",
             dataIndex: "routes",
+            className: "nowrap",
             render: (routes: Model["routes"]) =>
               routes.length === 0 ? (
-                <Tag color="red">no routes</Tag>
+                <span style={{ color: "var(--err)" }}>No routes</span>
               ) : (
-                <Space size={[4, 4]} wrap>
-                  {routes.map((r) => (
-                    <Tag
-                      key={r.id}
-                      color={r.enabled ? (r.priority === 0 ? "blue" : "default") : undefined}
-                      style={r.enabled ? undefined : { textDecoration: "line-through" }}
-                    >
-                      P{r.priority} · {r.provider_name} · {r.upstream_model} · w{r.weight}
-                    </Tag>
-                  ))}
-                </Space>
+                routes.map((r) => (
+                  <div key={r.id} className={r.enabled ? undefined : "route-off"}>
+                    {r.provider_name} / {r.upstream_model}{" "}
+                    <span className="muted">
+                      priority {r.priority}, weight {r.weight}
+                    </span>
+                  </div>
+                ))
               ),
           },
           {
@@ -296,10 +296,10 @@ function Models() {
                       <Input style={{ width: 200 }} placeholder="Upstream model" />
                     </Form.Item>
                     <Form.Item name={[f.name, "priority"]} initialValue={0}>
-                      <InputNumber min={0} addonBefore="Priority" style={{ width: 140 }} />
+                      <InputNumber min={0} prefix="Priority" style={{ width: 130 }} />
                     </Form.Item>
                     <Form.Item name={[f.name, "weight"]} initialValue={1}>
-                      <InputNumber min={1} addonBefore="Weight" style={{ width: 130 }} />
+                      <InputNumber min={1} prefix="Weight" style={{ width: 130 }} />
                     </Form.Item>
                     <Form.Item name={[f.name, "enabled"]} valuePropName="checked" initialValue={true}>
                       <Switch />
@@ -343,7 +343,7 @@ function Prices() {
 
   return (
     <>
-      <div style={{ marginBottom: 12, textAlign: "right" }}>
+      <div className="toolbar toolbar-right">
         <Button type="primary" icon={<PlusOutlined />} onClick={() => setOpen(true)}>
           New price
         </Button>
@@ -397,14 +397,14 @@ function Prices() {
           <Form.Item name="upstream_model" label="Upstream model" rules={[{ required: true }]}>
             <Input />
           </Form.Item>
-          <Space size="middle">
+          <div className="form-row">
             <Form.Item name="input" label="Input ($ / 1M tokens)" rules={[{ required: true }]}>
-              <InputNumber min={0} step={0.1} style={{ width: 200 }} />
+              <InputNumber min={0} step={0.1} />
             </Form.Item>
             <Form.Item name="output" label="Output ($ / 1M tokens)" rules={[{ required: true }]}>
-              <InputNumber min={0} step={0.1} style={{ width: 200 }} />
+              <InputNumber min={0} step={0.1} />
             </Form.Item>
-          </Space>
+          </div>
         </Form>
       </Modal>
     </>
@@ -414,7 +414,7 @@ function Prices() {
 export default function ProvidersPage() {
   return (
     <>
-      <PageTitle title="Providers & Models" />
+      <PageTitle title="Providers & models" />
       <Tabs
         items={[
           { key: "providers", label: "Providers", children: <Providers /> },

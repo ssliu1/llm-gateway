@@ -1,19 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
-import { Descriptions, Drawer, Tag, Tooltip } from "antd";
+import { Descriptions, Drawer, Tooltip } from "antd";
 import dayjs from "dayjs";
 import { get, type LiveEvent, type LiveStage, type Meta } from "../api";
 import { money, ms, num } from "../format";
 import { useTheme } from "../useTheme";
+import StatusText from "./StatusText";
 import { EmptyState, ErrorState, LoadingState } from "./States";
-
-export function StatusTag({ status }: { status: number }) {
-  const color = status < 300 ? "success" : status < 500 ? "warning" : "error";
-  return (
-    <Tag color={color} className="num" style={{ marginInlineEnd: 0 }}>
-      {status}
-    </Tag>
-  );
-}
 
 const STAGE_LABELS: Record<string, string> = {
   auth: "Authenticate",
@@ -43,7 +35,7 @@ function Waterfall({ stages, totalMs }: { stages: LiveStage[]; totalMs: number }
                 style={{
                   left: `${(s.start_ms / end) * 100}%`,
                   width: `max(3px, ${(s.dur_ms / end) * 100}%)`,
-                  background: s.name === "upstream" ? palette.accent : palette.info,
+                  background: s.name === "upstream" ? palette.data : palette.edge,
                 }}
               />
             </Tooltip>
@@ -66,7 +58,7 @@ function Detail({ e }: { e: LiveEvent }) {
         colon={false}
         items={[
           { key: "t", label: "Time", children: dayjs(e.time).format("YYYY-MM-DD HH:mm:ss.SSS") },
-          { key: "s", label: "Status", children: <StatusTag status={e.status} /> },
+          { key: "s", label: "Status", children: <StatusText status={e.status} /> },
           { key: "m", label: "Model", children: e.model || "—" },
           {
             key: "p",
@@ -84,7 +76,7 @@ function Detail({ e }: { e: LiveEvent }) {
           ...(e.stream
             ? [{ key: "f", label: "First token", children: <span className="num">{ms(e.ttft_ms)}</span> }]
             : []),
-          ...(e.cached ? [{ key: "h", label: "Cache", children: <Tag color="cyan">hit</Tag> }] : []),
+          ...(e.cached ? [{ key: "h", label: "Cache", children: "hit" }] : []),
           ...(e.error_code
             ? [{ key: "e", label: "Error", children: <span className="mono">{e.error_code}</span> }]
             : []),
@@ -147,7 +139,7 @@ export default function RequestDrawer({
 }) {
   const open = !!(event || requestId);
   return (
-    <Drawer title="Request details" open={open} onClose={onClose} width={560} destroyOnClose>
+    <Drawer title="Request details" open={open} onClose={onClose} size={560} destroyOnHidden>
       {event ? <Detail e={event} /> : requestId ? <ById id={requestId} /> : null}
     </Drawer>
   );

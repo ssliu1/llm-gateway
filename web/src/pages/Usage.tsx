@@ -1,13 +1,16 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { App, Button, Card, DatePicker, Input, Select, Space, Table, Tabs, Tag } from "antd";
+import { App, Button, DatePicker, Input, Select, Table, Tabs } from "antd";
 import { DownloadOutlined } from "@ant-design/icons";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import dayjs, { type Dayjs } from "dayjs";
 import { downloadCsv, get, type Org, type Page, type SummaryRow, type UsageEvent } from "../api";
-import { money, ms, num } from "../format";
+import { compact, money, ms, num } from "../format";
+import ChartTip from "../components/ChartTip";
 import PageTitle from "../components/PageTitle";
 import RequestDrawer from "../components/RequestDrawer";
+import StatusText from "../components/StatusText";
+import { useTheme } from "../useTheme";
 
 const GROUPS = [
   { value: "day", label: "By day" },
@@ -36,8 +39,12 @@ function filterQuery(f: Filters) {
   return q;
 }
 
+// Hours come as UTC timestamps; everything else is already a name or a date.
+const groupLabel = (label: string) => (/T.*Z$/.test(label) ? dayjs(label).format("MM-DD HH:mm") : label);
+
 function Summary({ filters }: { filters: Filters }) {
   const { message } = App.useApp();
+  const { palette } = useTheme();
   const [groupBy, setGroupBy] = useState("day");
   const q = filterQuery(filters);
   q.set("group_by", groupBy);
@@ -45,13 +52,13 @@ function Summary({ filters }: { filters: Filters }) {
     queryKey: ["usage-summary", q.toString()],
     queryFn: () => get<SummaryRow[]>(`/usage/summary?${q}`),
   });
-  const chart = (data ?? []).map((r) => ({ label: r.label, requests: r.requests, cost: r.cost_micros / 1_000_000 }));
 
   return (
     <>
-      <Space style={{ marginBottom: 12, width: "100%", justifyContent: "space-between" }}>
+      <div className="toolbar">
         <Select value={groupBy} onChange={setGroupBy} options={GROUPS} style={{ width: 180 }} />
         <Button
+          className="toolbar-end"
           icon={<DownloadOutlined />}
           onClick={() =>
             downloadCsv(`/usage/export.csv?${q}`, `usage-${groupBy}.csv`).catch((e: Error) => message.error(e.message))
@@ -59,22 +66,56 @@ function Summary({ filters }: { filters: Filters }) {
         >
           Export CSV
         </Button>
-      </Space>
-      {chart.length > 0 && (
-        <Card variant="borderless" style={{ marginBottom: 16 }}>
-          <div className="card-title">Requests</div>
+      </div>
+      {data && data.length > 0 && (
+        <div className="panel" style={{ marginBottom: 16 }}>
+          <div className="panel-title">Requests</div>
           <div style={{ height: 220 }}>
             <ResponsiveContainer>
-              <BarChart data={chart}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--grid)" />
-                <XAxis dataKey="label" tick={{ fontSize: 12 }} minTickGap={16} />
-                <YAxis allowDecimals={false} tick={{ fontSize: 12 }} width={44} />
-                <Tooltip />
-                <Bar dataKey="requests" name="Requests" fill="var(--accent)" radius={[4, 4, 0, 0]} />
+              <BarChart data={data} margin={{ top: 4, right: 20, bottom: 8, left: 4 }}>
+                <CartesianGrid vertical={false} stroke={palette.grid} />
+                <XAxis
+                  dataKey="label"
+                  tickFormatter={groupLabel}
+                  tick={{ fontSize: 12, fill: palette.textMuted }}
+                  tickLine={false}
+                  tickMargin={8}
+                  axisLine={{ stroke: palette.border }}
+                  minTickGap={16}
+                />
+                <YAxis
+                  allowDecimals={false}
+                  tickFormatter={compact}
+                  tick={{ fontSize: 12, fill: palette.textMuted }}
+                  tickLine={false}
+                  axisLine={false}
+                  width={52}
+                />
+                <Tooltip
+                  isAnimationActive={false}
+                  cursor={{ fill: palette.grid }}
+                  content={({ active, payload }) => {
+                    const row = payload?.[0]?.payload as SummaryRow | undefined;
+                    if (!active || !row) return null;
+                    return (
+                      <ChartTip
+                        title={groupLabel(row.label)}
+                        rows={[{ name: "Requests", color: palette.data, value: num(row.requests) }]}
+                      />
+                    );
+                  }}
+                />
+                <Bar
+                  dataKey="requests"
+                  fill={palette.data}
+                  maxBarSize={36}
+                  radius={[3, 3, 0, 0]}
+                  isAnimationActive={false}
+                />
               </BarChart>
             </ResponsiveContainer>
           </div>
-        </Card>
+        </div>
       )}
       <Table
         rowKey="group"
@@ -110,7 +151,7 @@ function Summary({ filters }: { filters: Filters }) {
           );
         }}
         columns={[
-          { title: "Group", dataIndex: "label" },
+          { title: "Group", dataIndex: "label", render: groupLabel },
           { title: "Requests", dataIndex: "requests", align: "right", render: num },
           { title: "Cached", dataIndex: "cached_requests", align: "right", render: num },
           {
@@ -161,10 +202,10 @@ function Events({ filters }: { filters: Filters }) {
       />
       <Table
         rowKey="request_id"
-        size="middle"
         loading={isLoading}
         dataSource={data?.items}
-        scroll={{ x: 1100 }}
+        className="nowrap"
+        scroll={{ x: "max-content" }}
         pagination={{
           current: page,
           pageSize,
@@ -183,17 +224,16 @@ function Events({ filters }: { filters: Filters }) {
           {
             title: "Status",
             dataIndex: "status",
-            width: 90,
-            render: (s: number) => (
-              <Tag color={s < 400 ? "green" : s === 499 ? "default" : "red"}>{s === 499 ? "cancelled" : s}</Tag>
-            ),
+            width: 110,
+            render: (s: number) => <StatusText status={s} />,
           },
           { title: "Key", dataIndex: "key_prefix", render: (v: string) => <span className="mono">{v}…</span> },
-          { title: "Model", dataIndex: "model", render: (v: string) => <span className="mono">{v}</span> },
+          { title: "Model", dataIndex: "model" },
           {
             title: "Provider",
             dataIndex: "provider",
-            render: (v: string, e) => (e.cached ? <Tag>cache</Tag> : v || <span className="muted">—</span>),
+            render: (v: string, e) =>
+              e.cached ? <span className="muted">cache</span> : v || <span className="muted">—</span>,
           },
           {
             title: "Tokens in/out",
@@ -226,34 +266,32 @@ export default function Usage() {
   return (
     <>
       <PageTitle title="Usage" />
-      <Card variant="borderless" style={{ marginBottom: 16 }}>
-        <Space wrap>
-          <DatePicker.RangePicker
-            allowClear={false}
-            value={filters.range}
-            onChange={(v) => v && v[0] && v[1] && setFilters({ ...filters, range: [v[0], v[1]] })}
-            presets={[
-              { label: "Today", value: [dayjs(), dayjs()] },
-              { label: "Last 7 days", value: [dayjs().subtract(6, "day"), dayjs()] },
-              { label: "Last 30 days", value: [dayjs().subtract(29, "day"), dayjs()] },
-            ]}
-          />
-          <Select
-            allowClear
-            placeholder="All organizations"
-            style={{ width: 200 }}
-            value={filters.org_id}
-            onChange={(v) => setFilters({ ...filters, org_id: v })}
-            options={(orgs.data ?? []).map((o) => ({ value: o.id, label: o.name }))}
-          />
-          <Input.Search
-            allowClear
-            placeholder="Model alias"
-            style={{ width: 200 }}
-            onSearch={(v) => setFilters({ ...filters, model: v || undefined })}
-          />
-        </Space>
-      </Card>
+      <div className="toolbar">
+        <DatePicker.RangePicker
+          allowClear={false}
+          value={filters.range}
+          onChange={(v) => v && v[0] && v[1] && setFilters({ ...filters, range: [v[0], v[1]] })}
+          presets={[
+            { label: "Today", value: [dayjs(), dayjs()] },
+            { label: "Last 7 days", value: [dayjs().subtract(6, "day"), dayjs()] },
+            { label: "Last 30 days", value: [dayjs().subtract(29, "day"), dayjs()] },
+          ]}
+        />
+        <Select
+          allowClear
+          placeholder="All organizations"
+          style={{ width: 200 }}
+          value={filters.org_id}
+          onChange={(v) => setFilters({ ...filters, org_id: v })}
+          options={(orgs.data ?? []).map((o) => ({ value: o.id, label: o.name }))}
+        />
+        <Input.Search
+          allowClear
+          placeholder="Model alias"
+          style={{ width: 200 }}
+          onSearch={(v) => setFilters({ ...filters, model: v || undefined })}
+        />
+      </div>
       <Tabs
         items={[
           { key: "summary", label: "Summary", children: <Summary filters={filters} /> },

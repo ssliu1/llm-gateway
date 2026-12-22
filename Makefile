@@ -37,7 +37,7 @@ up: ## Start the whole stack (gateway, console, MySQL, Redis, mock provider, Pro
 demo: ## Start the stack in demo mode: backup provider, chaos panel and a traffic generator (display only)
 	$(DEMO_COMPOSE) up --build -d
 	@echo "console http://localhost:3000 (admin / admin123)  grafana http://localhost:3001  jaeger http://localhost:16686"
-	@echo "Try: Live Traffic, Topology, then Chaos > 503 outage on mock-a and watch traffic move to mock-b."
+	@echo "Try: Requests, Topology, then Chaos > 503 outage on mock-a and watch traffic move to mock-b."
 
 down: ## Stop the stack and the load test extras
 	$(DEMO_COMPOSE) -f loadtest/docker-compose.loadtest.yml down

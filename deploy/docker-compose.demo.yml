@@ -2,18 +2,22 @@
 # Used by `make demo`; never combine it with a production configuration.
 #   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.demo.yml up --build -d
 services:
+  # The mocks answer about as slowly as real models here. Everywhere else they answer at once.
+  mockprovider:
+    command: ["-addr", ":9000", "-first-token", "350ms", "-tokens-per-sec", "70"]
+
   mockprovider-b:
     build:
       context: ..
       args: { TARGET: mockprovider }
-    command: ["-addr", ":9000"]
+    command: ["-addr", ":9000", "-first-token", "450ms", "-tokens-per-sec", "60"]
 
   # Its own mock for the Anthropic-protocol provider, so breaking mock-a does not also break mock-claude.
   mockprovider-claude:
     build:
       context: ..
       args: { TARGET: mockprovider }
-    command: ["-addr", ":9000"]
+    command: ["-addr", ":9000", "-first-token", "600ms", "-tokens-per-sec", "50"]
 
   gateway:
     environment:

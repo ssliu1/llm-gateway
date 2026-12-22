@@ -13,5 +13,16 @@ export const pct = (ratio: number) => `${(ratio * 100).toFixed(ratio > 0 && rati
 
 export const ms = (v: number) => (v >= 1000 ? `${(v / 1000).toFixed(2)} s` : `${Math.round(v)} ms`);
 
+// In English like the rest of the console; other languages would add their own word for "thousand".
 export const compact = (n: number) =>
-  Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 }).format(n);
+  Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(n);
+
+// Two decimals, for totals and for lists where the amounts should line up.
+export const roundMoney = (micros: number) =>
+  micros > 0 && micros < 10_000
+    ? "< $0.01"
+    : `$${(micros / 1_000_000).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+// Short form for chart axes: $0.05, $1.5, $20.
+export const axisMoney = (micros: number) =>
+  `$${(micros / 1_000_000).toLocaleString(undefined, { maximumSignificantDigits: 3 })}`;

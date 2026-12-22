@@ -1,5 +1,5 @@
 // Package livefeed keeps the most recent requests in a fixed-size in-memory ring buffer and streams new ones to
-// subscribers. It powers the console's Live Traffic page, the request detail drawer and the topology view.
+// subscribers. It powers the console's Requests page, the request detail drawer and the topology view.
 // Nothing is persisted: after a restart the feed starts empty, and the durable record stays in usage_events.
 package livefeed
 

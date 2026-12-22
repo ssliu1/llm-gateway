@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func post(t *testing.T, url, body string) *http.Response {
@@ -74,6 +75,26 @@ func TestFaults(t *testing.T) {
 	}
 	if m.Requests() != 3 {
 		t.Fatalf("request count should be 3, got %d", m.Requests())
+	}
+}
+
+func TestSpeed(t *testing.T) {
+	m := NewWithSpeed(Speed{FirstToken: 100 * time.Millisecond, TokensPerSec: 100})
+	ts := httptest.NewServer(m.Handler())
+	defer ts.Close()
+
+	// Setting and resetting faults must not make it fast again.
+	m.SetFaults(Faults{ErrorRate: 1})
+	m.SetFaults(Faults{})
+	start := time.Now()
+	resp := post(t, ts.URL+"/v1/chat/completions", `{"model":"m","messages":[],"max_tokens":10}`)
+	resp.Body.Close()
+	// At least half of the first token time, then 10 tokens at 100 per second.
+	if took := time.Since(start); took < 150*time.Millisecond {
+		t.Fatalf("answered after %s", took)
+	}
+	if m.getFaults() != (Faults{}) {
+		t.Fatalf("the speed must not show up as a fault: %+v", m.getFaults())
 	}
 }
 

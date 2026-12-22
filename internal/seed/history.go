@@ -190,9 +190,10 @@ func GenerateHistory(now time.Time, rnd *rand.Rand) []histRow {
 			case m.provider == "mock-a" && h.Equal(outage):
 				errRate = 0.12
 			}
+			// The last argument is the average latency in ms, close to what the mocks of the demo take.
 			for _, r := range []histRow{
-				makeRow(h, m.model, "mock-b", viaB, 0, 0.004, rnd, 16),
-				makeRow(h, m.model, provider, upstream-viaB, 0, errRate, rnd, 10),
+				makeRow(h, m.model, "mock-b", viaB, 0, 0.004, rnd, 800),
+				makeRow(h, m.model, provider, upstream-viaB, 0, errRate, rnd, 700),
 				makeRow(h, m.model, "", cached, cached, 0, rnd, 1),
 			} {
 				if r.requests > 0 {
@@ -214,7 +215,7 @@ func makeRow(h time.Time, model, provider string, n, cached int64, errRate float
 	if model == "chat-default" || model == "claude-default" {
 		r.tokensOut = n * 20
 	}
-	r.latencySum = n * (avgLatency + int64(rnd.Intn(4)))
+	r.latencySum = n * (avgLatency + int64(rnd.Intn(int(avgLatency/5)+4)))
 	if cached == 0 {
 		p := historyPrices[model]
 		ok := float64(n - r.errors) // failed requests are not billed

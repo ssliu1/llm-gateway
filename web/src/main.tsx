@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { App as AntApp } from "antd";
 import { ThemeProvider } from "./theme";
 import App from "./App";
+import "@fontsource-variable/geist";
 import "./styles.css";
 
 // Server data is cached by TanStack Query; a short stale time keeps the console fresh without hammering the API.

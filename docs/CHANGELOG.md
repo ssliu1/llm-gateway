@@ -41,6 +41,8 @@
 **New**
 
 - Grafana with a ready dashboard on `http://localhost:3001`.
+- New look for the console: light by default, quieter colors, denser lists. Dark is one click away.
+- In demo mode the mock providers answer about as slowly as real models.
 - A description of the API in [openapi.yaml](openapi.yaml).
 - Tests for the console.
 - Clearer docs: README, architecture and decisions in short, plain words (#36, #37).

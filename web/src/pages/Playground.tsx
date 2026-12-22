@@ -1,7 +1,6 @@
 import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Alert, Button, Input, Select, Space } from "antd";
-import { SendOutlined, StopOutlined } from "@ant-design/icons";
+import { Alert, Button, Input, Select } from "antd";
 import { get, readSSE, type LiveEvent, type Meta } from "../api";
 import { money, ms } from "../format";
 import PageTitle from "../components/PageTitle";
@@ -108,9 +107,9 @@ export default function Playground() {
   return (
     <>
       <PageTitle title="Playground" />
-      <div className="panel fade-in" style={{ padding: 20 }}>
-        <Space direction="vertical" size={14} style={{ width: "100%" }}>
-          <Space wrap>
+      <div className="panel">
+        <div className="playground-form">
+          <div className="toolbar">
             <Select
               value={model}
               onChange={setModel}
@@ -125,40 +124,35 @@ export default function Playground() {
               autoComplete="off"
             />
             {demoKey && <Button onClick={() => saveKey(demoKey)}>Use demo key</Button>}
-          </Space>
+          </div>
           <Input.TextArea value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={3} placeholder="Message" />
-          <Space>
+          <div className="toolbar">
             {running ? (
-              <Button danger icon={<StopOutlined />} onClick={() => abort.current?.abort()}>
-                Stop
-              </Button>
+              <Button onClick={() => abort.current?.abort()}>Stop</Button>
             ) : (
-              <Button type="primary" icon={<SendOutlined />} disabled={!apiKey || !prompt.trim()} onClick={run}>
+              <Button type="primary" disabled={!apiKey || !prompt.trim()} onClick={run}>
                 Send
               </Button>
             )}
-            {!apiKey && <span className="muted">Paste an API key from Organizations &amp; Keys to start.</span>}
-          </Space>
-          {error && <Alert type="error" showIcon message={error} />}
-          <div className="playground-out" aria-live="polite">
-            {output ||
-              (running ? (
-                <span className="muted">waiting for the first token…</span>
-              ) : (
-                <span className="muted">The reply appears here.</span>
-              ))}
-            {running && <span className="caret" />}
+            {!apiKey && <span className="muted">Paste an API key from Organizations &amp; keys to start.</span>}
           </div>
-          {result && (
-            <div className="playground-stats fade-in">
-              <Stat label="Served by" value={result.provider} />
-              <Stat label="First token" value={ms(result.firstTokenMs)} />
-              <Stat label="Total" value={ms(result.totalMs)} />
-              <Stat label="Tokens in / out" value={`${result.promptTokens} / ${result.completionTokens}`} />
-              <Stat label="Cost" value={result.costMicros === null ? "…" : money(result.costMicros)} />
-            </div>
+          {error && <Alert type="error" showIcon message={error} />}
+        </div>
+        <div className="playground-out" aria-live="polite">
+          {output || (
+            <span className="muted">{running ? "Waiting for the first token…" : "The reply appears here."}</span>
           )}
-        </Space>
+          {running && <span className="caret" />}
+        </div>
+        {result && (
+          <div className="playground-stats">
+            <Stat label="Served by" value={result.provider} />
+            <Stat label="First token" value={ms(result.firstTokenMs)} />
+            <Stat label="Total" value={ms(result.totalMs)} />
+            <Stat label="Tokens in / out" value={`${result.promptTokens} / ${result.completionTokens}`} />
+            <Stat label="Cost" value={result.costMicros === null ? "…" : money(result.costMicros)} />
+          </div>
+        )}
       </div>
     </>
   );
@@ -170,7 +164,7 @@ function Stat({ label, value }: { label: string; value: string }) {
       <div className="muted" style={{ fontSize: 12 }}>
         {label}
       </div>
-      <div className="num" style={{ fontSize: 16, fontWeight: 600 }}>
+      <div className="num" style={{ fontWeight: 600 }}>
         {value}
       </div>
     </div>

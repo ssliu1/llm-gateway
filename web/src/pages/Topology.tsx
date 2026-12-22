@@ -1,4 +1,3 @@
-import { Space, Tag } from "antd";
 import PageTitle from "../components/PageTitle";
 import { EmptyState, ErrorState, LoadingState } from "../components/States";
 import TopologyGraph from "../components/TopologyGraph";
@@ -8,30 +7,22 @@ export default function Topology() {
   const { data, isLoading, isError, error, refetch } = useTopology();
   return (
     <>
-      <PageTitle
-        title="Topology"
-        extra={
-          <Space size={4}>
-            <Tag color="success">closed</Tag>
-            <Tag color="warning">half-open</Tag>
-            <Tag color="error">open</Tag>
-          </Space>
-        }
-      />
+      <PageTitle title="Topology" />
       {isError ? (
         <ErrorState error={error} onRetry={() => refetch()} />
       ) : isLoading || !data ? (
         <LoadingState rows={8} />
       ) : data.providers.length === 0 ? (
         <div className="panel">
-          <EmptyState title="No providers yet" hint="Add a provider under Providers & Models and it appears here." />
+          <EmptyState title="No providers yet" hint="Add a provider under Providers & models and it appears here." />
         </div>
       ) : (
-        <div className="panel fade-in" style={{ padding: 20 }}>
-          <TopologyGraph data={data} />
-          <div className="muted" style={{ marginTop: 8, fontSize: 12.5 }}>
-            Line width is the request rate of the last 5 seconds; colour is the circuit breaker state. Rates describe
-            this gateway instance.
+        <div className="panel">
+          <div className="topology-wrap">
+            <TopologyGraph data={data} />
+          </div>
+          <div className="panel-note">
+            A thicker line means more requests in the last 5 seconds. The numbers are for this gateway instance.
           </div>
         </div>
       )}

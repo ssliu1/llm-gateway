@@ -1,184 +1,141 @@
 import type { Topology, TopologyProvider } from "../api";
 import { useTheme } from "../useTheme";
+import { probeText, providerState } from "./providerState";
 
-const W = 920;
-const NODE_W = 210;
-const NODE_H = 96;
+const W = 720;
+const NODE_W = 196;
+const NODE_H = 94;
+const ROW_H = 110;
+const LEFT_X = 1;
+const MIDDLE_X = (W - NODE_W) / 2;
+const RIGHT_X = W - NODE_W - 1;
 
-// Maps a request rate to a line width: thin when idle, thick under load, flattened with a log scale so one busy
+// Maps a request rate to a line width: thin when idle, thicker under load, flattened with a log scale so one busy
 // provider does not make the others invisible.
-const lineWidth = (rps: number) => 2 + 9 * Math.min(1, Math.log10(1 + rps) / Math.log10(1 + 60));
-// Faster dashes for busier lines.
-const flowSeconds = (rps: number) => Math.max(0.35, 2.4 / (1 + rps / 4));
+const lineWidth = (rps: number) => 1 + 5 * Math.min(1, Math.log10(1 + rps) / Math.log10(1 + 60));
 
-function breakerColor(state: string, p: { ok: string; warn: string; err: string }) {
-  return state === "open" ? p.err : state === "half_open" ? p.warn : p.ok;
-}
-
-function edgePath(x1: number, y1: number, x2: number, y2: number) {
-  const mid = (x1 + x2) / 2;
-  return `M${x1},${y1} C${mid},${y1} ${mid},${y2} ${x2},${y2}`;
-}
-
-function Edge({ d, rps, color, dim }: { d: string; rps: number; color: string; dim?: boolean }) {
-  const active = rps > 0;
-  return (
-    <g opacity={dim ? 0.55 : 1}>
-      <path d={d} fill="none" stroke={color} strokeOpacity={0.18} strokeWidth={lineWidth(rps)} strokeLinecap="round" />
-      <path
-        d={d}
-        fill="none"
-        stroke={color}
-        strokeWidth={Math.max(1.5, lineWidth(rps) * 0.45)}
-        strokeLinecap="round"
-        strokeDasharray={active ? "7 11" : "2 8"}
-        className={active ? "topo-flow" : undefined}
-        style={active ? { animationDuration: `${flowSeconds(rps)}s` } : undefined}
-      />
-    </g>
-  );
-}
-
-function ProviderNode({ p, x, y }: { p: TopologyProvider; x: number; y: number }) {
+// A line from the right side of one node to the left side of another.
+function Edge({ x1, y1, x2, y2, rps, down }: Record<"x1" | "y1" | "x2" | "y2" | "rps", number> & { down?: boolean }) {
   const { palette } = useTheme();
-  const color = breakerColor(p.breaker, palette);
-  const errPct = p.requests_60s > 0 ? (p.errors_60s / p.requests_60s) * 100 : 0;
-  const probe = p.probe_ok === null ? "no probe yet" : p.probe_ok ? `probe ${p.probe_latency_ms} ms` : "probe failing";
+  const mid = (x1 + x2) / 2;
   return (
-    <g transform={`translate(${x},${y - NODE_H / 2})`}>
-      <rect
-        width={NODE_W}
-        height={NODE_H}
-        rx={12}
-        fill={palette.surface}
-        stroke={color}
-        strokeWidth={1.6}
-        className={p.breaker === "open" ? "topo-pulse" : undefined}
-      />
-      <circle cx={18} cy={26} r={5} fill={color} />
-      <text x={32} y={31} fill={palette.text} fontSize={14} fontWeight={650}>
-        {p.name}
-      </text>
-      <text x={NODE_W - 14} y={31} fill={color} fontSize={11} fontWeight={700} textAnchor="end">
-        {p.breaker.replace("_", "-").toUpperCase()}
-      </text>
-      <text x={18} y={56} fill={p.probe_ok === false ? palette.err : palette.textMuted} fontSize={12} className="num">
-        {probe}
-      </text>
-      <text x={18} y={78} fill={palette.textMuted} fontSize={12} className="num">
-        {p.rps_5s.toFixed(1)} req/s · {errPct.toFixed(0)}% err
-      </text>
-    </g>
+    <path
+      d={`M${x1},${y1} C${mid},${y1} ${mid},${y2} ${x2},${y2}`}
+      className="topo-edge"
+      fill="none"
+      stroke={down ? palette.err : palette.edge}
+      strokeWidth={lineWidth(rps)}
+    />
   );
 }
 
-function PlainNode({
+function Node({
   x,
   y,
   title,
   lines,
-  accent,
+  state,
+  down,
 }: {
   x: number;
   y: number;
   title: string;
   lines: string[];
-  accent: string;
+  state?: { label: string; color: string };
+  down?: boolean;
 }) {
   const { palette } = useTheme();
+  const first = (NODE_H - lines.length * 17) / 2 + 4; // baseline of the title, so the text sits in the middle
   return (
-    <g transform={`translate(${x},${y - NODE_H / 2})`}>
-      <rect width={NODE_W} height={NODE_H} rx={12} fill={palette.surface} stroke={accent} strokeWidth={1.6} />
-      <text x={18} y={31} fill={palette.text} fontSize={14} fontWeight={650}>
+    <g transform={`translate(${x},${y - NODE_H / 2})`} className="num">
+      <rect width={NODE_W} height={NODE_H} rx={6} fill={palette.surface} stroke={down ? palette.err : palette.border} />
+      <text x={14} y={first} fill={palette.text} fontSize={13} fontWeight={600}>
         {title}
       </text>
-      {lines.map((l, i) => (
-        <text key={l} x={18} y={55 + i * 18} fill={palette.textMuted} fontSize={12} className="num">
-          {l}
+      {state && (
+        <text x={NODE_W - 14} y={first} fill={palette.textMuted} fontSize={12} textAnchor="end">
+          <tspan fill={state.color}>●</tspan> {state.label}
+        </text>
+      )}
+      {lines.map((line, i) => (
+        <text key={line} x={14} y={first + 20 + i * 17} fill={palette.textMuted} fontSize={12}>
+          {line}
         </text>
       ))}
     </g>
   );
 }
 
-// The gateway in the middle, clients on the left, providers (and the cache) on the right. Line width shows traffic,
-// colour shows the circuit breaker state of the provider.
-export default function TopologyGraph({ data, compact = false }: { data: Topology; compact?: boolean }) {
+const providerLines = (p: TopologyProvider) => [
+  `${p.rps_5s.toFixed(1)} requests/s`,
+  `${p.requests_60s > 0 ? Math.round((p.errors_60s / p.requests_60s) * 100) : 0}% errors, probe ${probeText(p)}`,
+];
+
+// Clients on the left, the gateway in the middle, providers (and the cache) on the right. Line width shows traffic;
+// only a provider that is down is red.
+export default function TopologyGraph({ data }: { data: Topology }) {
   const { palette } = useTheme();
-  const right = [
-    ...data.providers.map((p) => ({ kind: "provider" as const, p })),
-    ...(data.cache.requests_60s > 0 ? [{ kind: "cache" as const }] : []),
-  ];
-  const upstreamErrPct =
-    data.gateway.requests_60s > 0 ? ((data.gateway.errors_60s / data.gateway.requests_60s) * 100).toFixed(1) : "0.0";
-  const rowH = 120;
-  const H = Math.max(260, right.length * rowH + 40);
-  const cy = H / 2;
-  const clientX = 20;
-  const gwX = 355;
-  const rightX = W - NODE_W - 20;
-  const ys = right.map((_, i) => 20 + rowH / 2 + i * rowH);
+  const { gateway, cache, providers } = data;
+  const showCache = cache.requests_60s > 0;
+  const height = (providers.length + (showCache ? 1 : 0)) * ROW_H;
+  const middle = height / 2;
+  const rowY = (row: number) => ROW_H / 2 + row * ROW_H;
+  const fromGateway = { x1: MIDDLE_X + NODE_W, y1: middle, x2: RIGHT_X };
+  const upstreamErrors = gateway.requests_60s > 0 ? (gateway.errors_60s / gateway.requests_60s) * 100 : 0;
 
   return (
     <svg
-      viewBox={`0 0 ${W} ${H}`}
-      width="100%"
-      style={{ maxHeight: compact ? 360 : 640 }}
+      viewBox={`0 0 ${W} ${height}`}
+      className="topology"
       role="img"
-      aria-label="Gateway topology"
+      aria-label="Traffic from clients through the gateway to the providers"
     >
-      <Edge d={edgePath(clientX + NODE_W, cy, gwX, cy)} rps={data.gateway.rps_5s} color={palette.accent} />
-      {right.map((n, i) =>
-        n.kind === "provider" ? (
-          <Edge
-            key={n.p.id}
-            d={edgePath(gwX + NODE_W, cy, rightX, ys[i])}
-            rps={n.p.rps_5s}
-            color={breakerColor(n.p.breaker, palette)}
-            dim={n.p.rps_5s === 0}
-          />
-        ) : (
-          <Edge
-            key="cache"
-            d={edgePath(gwX + NODE_W, cy, rightX, ys[i])}
-            rps={data.cache.rps_5s}
-            color={palette.info}
-            dim={data.cache.rps_5s === 0}
-          />
-        ),
-      )}
-      <PlainNode
-        x={clientX}
-        y={cy}
+      <Edge x1={LEFT_X + NODE_W} y1={middle} x2={MIDDLE_X} y2={middle} rps={gateway.rps_5s} />
+      <Node
+        x={LEFT_X}
+        y={middle}
         title="Clients"
-        lines={[`${data.gateway.rps_5s.toFixed(1)} req/s`, "OpenAI-compatible API"]}
-        accent={palette.border}
+        lines={[`${gateway.rps_5s.toFixed(1)} requests/s`, "OpenAI-compatible API"]}
       />
-      <PlainNode
-        x={gwX}
-        y={cy}
+      {providers.map((p, i) => {
+        const down = p.enabled && p.breaker === "open";
+        return (
+          <g key={p.id}>
+            <Edge {...fromGateway} y2={rowY(i)} rps={p.rps_5s} down={down} />
+            <Node
+              x={RIGHT_X}
+              y={rowY(i)}
+              title={p.name}
+              lines={providerLines(p)}
+              state={providerState(p, palette)}
+              down={down}
+            />
+          </g>
+        );
+      })}
+      {showCache && (
+        <>
+          <Edge {...fromGateway} y2={rowY(providers.length)} rps={cache.rps_5s} />
+          <Node
+            x={RIGHT_X}
+            y={rowY(providers.length)}
+            title="Response cache"
+            lines={[`${cache.rps_5s.toFixed(1)} hits/s`, `${cache.requests_60s} hits in 60 s`]}
+          />
+        </>
+      )}
+      <Node
+        x={MIDDLE_X}
+        y={middle}
         title="LLM Gateway"
         lines={[
-          `${data.gateway.requests_60s} requests / 60 s`,
-          `${upstreamErrPct}% upstream errors`,
-          ...(data.gateway.client_errors_60s > 0 ? [`${data.gateway.client_errors_60s} client errors (4xx)`] : []),
+          `${gateway.requests_60s} requests in 60 s`,
+          `${upstreamErrors.toFixed(1)}% upstream errors`,
+          ...(gateway.client_errors_60s > 0
+            ? [`${gateway.client_errors_60s} client ${gateway.client_errors_60s === 1 ? "error" : "errors"} (4xx)`]
+            : []),
         ]}
-        accent={palette.accent}
       />
-      {right.map((n, i) =>
-        n.kind === "provider" ? (
-          <ProviderNode key={n.p.id} p={n.p} x={rightX} y={ys[i]} />
-        ) : (
-          <PlainNode
-            key="cache"
-            x={rightX}
-            y={ys[i]}
-            title="Response cache"
-            lines={[`${data.cache.rps_5s.toFixed(1)} hits/s`, `${data.cache.requests_60s} hits / 60 s`]}
-            accent={palette.info}
-          />
-        ),
-      )}
     </svg>
   );
 }

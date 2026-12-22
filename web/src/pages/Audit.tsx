@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Select, Table, Tag } from "antd";
+import { Select, Table } from "antd";
 import dayjs from "dayjs";
 import { get, type AuditEntry, type Page } from "../api";
 import { num } from "../format";
@@ -54,20 +54,18 @@ export default function Audit() {
 
   return (
     <>
-      <PageTitle
-        title="Audit Log"
-        extra={
-          <Select
-            value={action}
-            onChange={(v) => {
-              setAction(v);
-              setPage(1);
-            }}
-            options={ACTION_GROUPS}
-            style={{ width: 220 }}
-          />
-        }
-      />
+      <PageTitle title="Audit log" />
+      <div className="toolbar">
+        <Select
+          value={action}
+          onChange={(v) => {
+            setAction(v);
+            setPage(1);
+          }}
+          options={ACTION_GROUPS}
+          style={{ width: 220 }}
+        />
+      </div>
       <Table
         rowKey="id"
         loading={isLoading}
@@ -99,7 +97,7 @@ export default function Audit() {
             ),
           },
           { title: "Admin", dataIndex: "admin", width: 120 },
-          { title: "Action", dataIndex: "action", render: (v: string) => <Tag color="purple">{v}</Tag> },
+          { title: "Action", dataIndex: "action" },
           { title: "Target", dataIndex: "target", render: (v: string) => <span className="mono">{v}</span> },
         ]}
       />
