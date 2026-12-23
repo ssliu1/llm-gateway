@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.9.1 - fixes from a test with a real model
+
+Nothing to do when you upgrade: no migration, no new setting.
 
 - The log now has a line for every failed attempt at a provider, also if a retry succeeded, and for every circuit breaker change. Before, an outage left nothing behind after a restart.
 - A request whose charge failed, for example because MySQL hung for a few seconds, is charged as soon as the database is back. Before, it was free and the usage list said it cost nothing.
