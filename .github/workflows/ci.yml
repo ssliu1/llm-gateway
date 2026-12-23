@@ -73,7 +73,7 @@ jobs:
       - name: Grafana has loaded the dashboard
         run: |
           for i in $(seq 1 30); do curl -sf -o /dev/null localhost:3001/api/health && break; sleep 2; done
-          curl -sf -o /dev/null localhost:3001/api/dashboards/uid/llm-gateway
+          curl -sf -o /dev/null localhost:3001/api/dashboards/uid/tollgate
       - name: Smoke test
         run: |
           for i in $(seq 1 30); do curl -sf localhost:8080/healthz && break; sleep 2; done
@@ -125,15 +125,15 @@ jobs:
           [ "$(curl -s -o /dev/null -w '%{http_code}' localhost:18080/metrics)" = 404 ]
           # The HPA must get a per-pod request rate from the Prometheus Adapter (it needs a scrape and a relist).
           for i in $(seq 1 40); do
-            t=$(kubectl -n llm-gateway get hpa gateway -o jsonpath='{.status.currentMetrics[0].pods.current.averageValue}')
+            t=$(kubectl -n tollgate get hpa gateway -o jsonpath='{.status.currentMetrics[0].pods.current.averageValue}')
             [ -n "$t" ] && echo "HPA metric: $t" && exit 0
             sleep 5
           done
-          kubectl -n llm-gateway describe hpa gateway
+          kubectl -n tollgate describe hpa gateway
           exit 1
       - name: State on failure
         if: failure()
         run: |
-          kubectl -n llm-gateway get all
-          kubectl -n llm-gateway describe pods
-          kubectl -n llm-gateway logs deploy/gateway --tail=100
+          kubectl -n tollgate get all
+          kubectl -n tollgate describe pods
+          kubectl -n tollgate logs deploy/gateway --tail=100

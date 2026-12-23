@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ssliu1/llm-gateway/internal/livefeed"
+	"github.com/ssliu1/tollgate/internal/livefeed"
 )
 
 func TestLiveRecentAndDetail(t *testing.T) {

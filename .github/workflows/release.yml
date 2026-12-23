@@ -15,9 +15,9 @@ jobs:
     strategy:
       matrix:
         include:
-          - image: llm-gateway
+          - image: tollgate
             context: .
-          - image: llm-gateway-console
+          - image: tollgate-console
             context: web
     steps:
       - uses: actions/checkout@v7

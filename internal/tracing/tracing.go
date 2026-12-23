@@ -20,7 +20,7 @@ import (
 )
 
 // TracerName is the instrumentation scope used by all spans created in this project.
-const TracerName = "github.com/ssliu1/llm-gateway"
+const TracerName = "github.com/ssliu1/tollgate"
 
 // Tracer returns the tracer used by the gateway. It resolves the global provider on every call, so tests can swap
 // the provider with otel.SetTracerProvider.

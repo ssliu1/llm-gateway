@@ -127,7 +127,7 @@ export default function TopologyGraph({ data }: { data: Topology }) {
       <Node
         x={MIDDLE_X}
         y={middle}
-        title="LLM Gateway"
+        title="TollGate"
         lines={[
           `${gateway.requests_60s} requests in 60 s`,
           `${upstreamErrors.toFixed(1)}% upstream errors`,

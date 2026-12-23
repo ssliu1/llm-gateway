@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ssliu1/llm-gateway/internal/api"
+	"github.com/ssliu1/tollgate/internal/api"
 )
 
 const claudeBody = `{"model":"claude-default","messages":[{"role":"system","content":"be brief"},{"role":"user","content":"hello"}],"max_tokens":4}`

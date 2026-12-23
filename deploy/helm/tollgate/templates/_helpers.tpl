@@ -1,6 +1,6 @@
 {{/* Common labels for every object of this release. */}}
 {{- define "llmgw.labels" -}}
-app.kubernetes.io/part-of: llm-gateway
+app.kubernetes.io/part-of: tollgate
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
@@ -14,7 +14,7 @@ app.kubernetes.io/name: {{ .name }}
 
 {{/* Name of the Secret holding MASTER_KEY, the admin credentials and the MySQL password. */}}
 {{- define "llmgw.secretName" -}}
-{{- if .Values.secrets.existingSecret }}{{ .Values.secrets.existingSecret }}{{ else }}llm-gateway-secrets{{ end }}
+{{- if .Values.secrets.existingSecret }}{{ .Values.secrets.existingSecret }}{{ else }}tollgate-secrets{{ end }}
 {{- end }}
 
 {{/* Pod securityContext of every pod: no container may run as root. Pods whose image does not have a numeric

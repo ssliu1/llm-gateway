@@ -15,7 +15,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 
-	"github.com/ssliu1/llm-gateway/internal/config"
+	"github.com/ssliu1/tollgate/internal/config"
 )
 
 // This file converts between the OpenAI chat format (what clients speak) and the Anthropic Messages API.

@@ -1,5 +1,5 @@
 {
-  "name": "llm-gateway-console",
+  "name": "tollgate-console",
   "private": true,
   "version": "0.9.1",
   "type": "module",

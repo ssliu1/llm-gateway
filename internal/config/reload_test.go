@@ -7,9 +7,9 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
-	"github.com/ssliu1/llm-gateway/internal/config"
-	"github.com/ssliu1/llm-gateway/internal/seed"
-	"github.com/ssliu1/llm-gateway/internal/testutil"
+	"github.com/ssliu1/tollgate/internal/config"
+	"github.com/ssliu1/tollgate/internal/seed"
+	"github.com/ssliu1/tollgate/internal/testutil"
 )
 
 func eventually(t *testing.T, what string, within time.Duration, cond func() bool) {

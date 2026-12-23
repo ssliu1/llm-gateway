@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ssliu1/llm-gateway/internal/ratelimit"
+	"github.com/ssliu1/tollgate/internal/ratelimit"
 )
 
 // LoginLimit bounds failed admin logins with the gateway's Redis token buckets (the same Lua script as the API key

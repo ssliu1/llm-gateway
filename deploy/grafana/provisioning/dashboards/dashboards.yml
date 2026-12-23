@@ -1,6 +1,6 @@
 apiVersion: 1
 providers:
-  - name: llm-gateway
+  - name: tollgate
     type: file
     options:
       path: /var/lib/grafana/dashboards

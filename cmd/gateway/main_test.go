@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ssliu1/llm-gateway/internal/api"
-	"github.com/ssliu1/llm-gateway/internal/observability"
+	"github.com/ssliu1/tollgate/internal/api"
+	"github.com/ssliu1/tollgate/internal/observability"
 )
 
 // get returns the status and body of a GET request.

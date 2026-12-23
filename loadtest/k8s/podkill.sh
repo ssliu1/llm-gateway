@@ -10,7 +10,7 @@ set -euo pipefail
 name=$1 mode=$2 rate=${3:-50} srate=${4:-5} duration=${5:-120s} after=${6:-60}
 here=$(cd "$(dirname "$0")" && pwd)
 out="$here/out/$name"; mkdir -p "$out"
-k() { kubectl --context kind-llm-gateway -n llm-gateway "$@"; }
+k() { kubectl --context kind-tollgate -n tollgate "$@"; }
 
 "$here/balance.sh" snapshot > "$out/before.txt"
 "$here/run-k6.sh" "$name-chat" chat.js -e BASE_URLS=http://gateway:8080 -e API_KEY=sk-gw-dev-local-key \

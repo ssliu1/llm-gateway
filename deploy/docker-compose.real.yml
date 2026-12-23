@@ -3,6 +3,7 @@
 #
 # This file stands alone instead of being an overlay, so nothing of the demo (seed, public secrets) can slip in.
 # It has its own project name and ports and runs next to the demo. All ports are open to this machine only.
+# The name stays llm-gateway-real, the old name of the project: with a new one, Docker would start with an empty database.
 name: llm-gateway-real
 
 services:

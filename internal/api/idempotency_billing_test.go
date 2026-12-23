@@ -5,7 +5,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/ssliu1/llm-gateway/internal/mockprovider"
+	"github.com/ssliu1/tollgate/internal/mockprovider"
 )
 
 // balanceModes runs a test with each way of reserving balance. The idempotency guarantee must hold in all of them:

@@ -11,7 +11,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
-	"github.com/ssliu1/llm-gateway/internal/testutil"
+	"github.com/ssliu1/tollgate/internal/testutil"
 )
 
 // deadRedis is a client for an address where nothing listens, as during a Redis outage.

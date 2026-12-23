@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/ssliu1/llm-gateway/internal/budget"
+	"github.com/ssliu1/tollgate/internal/budget"
 )
 
 // holdBudget holds the worst-case cost under the key's spending limits: per agent task, per day and per month. finish

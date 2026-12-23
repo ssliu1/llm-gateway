@@ -2,15 +2,15 @@
 
 <img src="docs/assets/logo.svg" alt="" width="72">
 
-# LLM Gateway
+# TollGate
 
 **A multi-tenant API gateway for LLM providers, written in Go.**<br>
 Your app calls one endpoint. The gateway picks a provider, enforces limits, tracks the money,<br>and switches over when a provider goes down.
 
 An agent stuck in a loop is stopped before it spends more than you allow.<br>Your app needs no change.
 
-[![CI](https://github.com/ssliu1/llm-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/ssliu1/llm-gateway/actions/workflows/ci.yml)
-[![Go version](https://img.shields.io/github/go-mod/go-version/ssliu1/llm-gateway)](go.mod)
+[![CI](https://github.com/ssliu1/tollgate/actions/workflows/ci.yml/badge.svg)](https://github.com/ssliu1/tollgate/actions/workflows/ci.yml)
+[![Go version](https://img.shields.io/github/go-mod/go-version/ssliu1/tollgate)](go.mod)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 [Architecture](#architecture) · [Hard problems](#hard-problems) · [Console](#console) · [Quick start](#quick-start) · [Docs](#documentation)
@@ -180,7 +180,7 @@ curl localhost:18080/v1/chat/completions \
 make k8s-down
 ```
 
-The console is at <http://localhost:13000>. It starts with 3 gateways and grows to 10 under load. The passwords in the [chart](deploy/helm/llm-gateway) are placeholders, see [configuration](docs/configuration.md#kubernetes-helm-chart).
+The console is at <http://localhost:13000>. It starts with 3 gateways and grows to 10 under load. The passwords in the [chart](deploy/helm/tollgate) are placeholders, see [configuration](docs/configuration.md#kubernetes-helm-chart).
 
 </details>
 

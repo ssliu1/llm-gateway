@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ssliu1/llm-gateway/internal/testutil"
+	"github.com/ssliu1/tollgate/internal/testutil"
 )
 
 // Several gateway instances each run the hourly rollup while their usage writers insert events, as on Kubernetes with

@@ -18,7 +18,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 
-	"github.com/ssliu1/llm-gateway/internal/config"
+	"github.com/ssliu1/tollgate/internal/config"
 )
 
 // NewHTTPClient creates the shared upstream client.

@@ -7,9 +7,9 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/ssliu1/llm-gateway/internal/idempotency"
-	"github.com/ssliu1/llm-gateway/internal/providers"
-	"github.com/ssliu1/llm-gateway/internal/stream"
+	"github.com/ssliu1/tollgate/internal/idempotency"
+	"github.com/ssliu1/tollgate/internal/providers"
+	"github.com/ssliu1/tollgate/internal/stream"
 )
 
 // cacheable says whether a request may be served from / written to the exact-match cache:

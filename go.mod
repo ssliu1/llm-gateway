@@ -1,4 +1,4 @@
-module github.com/ssliu1/llm-gateway
+module github.com/ssliu1/tollgate
 
 go 1.26.0
 

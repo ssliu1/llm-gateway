@@ -5,9 +5,9 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/ssliu1/llm-gateway/internal/db"
-	"github.com/ssliu1/llm-gateway/internal/testutil"
-	"github.com/ssliu1/llm-gateway/migrations"
+	"github.com/ssliu1/tollgate/internal/db"
+	"github.com/ssliu1/tollgate/internal/testutil"
+	"github.com/ssliu1/tollgate/migrations"
 )
 
 // A database that is in use at 0004 gets 0005 and 0006. The old rows keep every value, and the new columns say "nothing":

@@ -10,7 +10,7 @@
 #   frozen  = sum(freezes still open)
 #   no request has more than one settle or release
 set -euo pipefail
-sql() { kubectl --context kind-llm-gateway -n llm-gateway exec mysql-0 -- mysql -uroot -proot llmgw -N -e "$1" 2>/dev/null; }
+sql() { kubectl --context kind-tollgate -n tollgate exec mysql-0 -- mysql -uroot -proot llmgw -N -e "$1" 2>/dev/null; }
 
 case $1 in
 snapshot)

@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: LLM Gateway API
+  title: TollGate API
   version: 0.9.1
   license:
     name: MIT

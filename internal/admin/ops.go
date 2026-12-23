@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ssliu1/llm-gateway/internal/mockprovider"
+	"github.com/ssliu1/tollgate/internal/mockprovider"
 )
 
 // ---- topology ----

@@ -59,10 +59,10 @@ Every task is in [coding-tasks.csv](coding-tasks.csv).
 
 | Problem | Calls | Not charged | Now |
 | --- | --- | --- | --- |
-| The database hung when the answer was finished, so the call was free | 2 | $0.0008 | [Fixed](https://github.com/ssliu1/llm-gateway/pull/63) and tested |
-| DeepSeek wrote more than `max_tokens` allows | 7 | $0.0013 | Known limit: a charge stops at the money held. [Now logged](https://github.com/ssliu1/llm-gateway/pull/64) |
+| The database hung when the answer was finished, so the call was free | 2 | $0.0008 | [Fixed](https://github.com/ssliu1/tollgate/pull/63) and tested |
+| DeepSeek wrote more than `max_tokens` allows | 7 | $0.0013 | Known limit: a charge stops at the money held. [Now logged](https://github.com/ssliu1/tollgate/pull/64) |
 | The question had more tokens than estimated, with a long answer | 1 | $0.0009 | Same limit, same log |
-| A broken connection left nothing in the log | | | [Fixed](https://github.com/ssliu1/llm-gateway/pull/62) |
+| A broken connection left nothing in the log | | | [Fixed](https://github.com/ssliu1/tollgate/pull/62) |
 
 The mock provider never showed these. It always keeps to `max_tokens`, and tests stopped the database completely instead of letting it hang.
 

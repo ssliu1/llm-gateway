@@ -1,6 +1,6 @@
 # Helpers for the kind experiments. Source from the repository root:  source loadtest/k8s/lib.sh
 # k ARGS...: kubectl against the kind cluster and namespace (a function, so it works in zsh as well as bash).
-k() { kubectl --context kind-llm-gateway -n llm-gateway "$@"; }
+k() { kubectl --context kind-tollgate -n tollgate "$@"; }
 # sql "<statement>": run a statement in the MySQL pod (placeholder root password from the chart).
 sql() { k exec mysql-0 -- mysql -uroot -proot llmgw -N -e "$1" 2>/dev/null; }
 # fault JSON: set fault injection on the mock provider.

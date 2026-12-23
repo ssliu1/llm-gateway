@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ssliu1/llm-gateway/internal/mockprovider"
+	"github.com/ssliu1/tollgate/internal/mockprovider"
 )
 
 // ask builds a cacheable chat request (temperature 0, non-streaming) with one user message.

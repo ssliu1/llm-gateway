@@ -5,11 +5,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ssliu1/llm-gateway/internal/auth"
-	"github.com/ssliu1/llm-gateway/internal/config"
-	"github.com/ssliu1/llm-gateway/internal/crypto"
-	"github.com/ssliu1/llm-gateway/internal/seed"
-	"github.com/ssliu1/llm-gateway/internal/testutil"
+	"github.com/ssliu1/tollgate/internal/auth"
+	"github.com/ssliu1/tollgate/internal/config"
+	"github.com/ssliu1/tollgate/internal/crypto"
+	"github.com/ssliu1/tollgate/internal/seed"
+	"github.com/ssliu1/tollgate/internal/testutil"
 )
 
 func TestLoadSnapshotAndAuth(t *testing.T) {

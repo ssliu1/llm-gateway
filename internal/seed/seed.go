@@ -9,8 +9,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/ssliu1/llm-gateway/internal/auth"
-	"github.com/ssliu1/llm-gateway/internal/billing"
+	"github.com/ssliu1/tollgate/internal/auth"
+	"github.com/ssliu1/tollgate/internal/billing"
 )
 
 // Options configures the development seed.
