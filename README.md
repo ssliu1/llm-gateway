@@ -13,7 +13,7 @@ An agent stuck in a loop is stopped before it spends more than you allow.<br>You
 [![Go version](https://img.shields.io/github/go-mod/go-version/ssliu1/tollgate)](go.mod)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[Architecture](#architecture) · [Hard problems](#hard-problems) · [Console](#console) · [Quick start](#quick-start) · [Docs](#documentation)
+[Architecture](#architecture) · [Console](#console) · [Quick start](#quick-start) · [Docs](#documentation)
 
 <img src="docs/screenshots/chaos-failover.gif" alt="A 503 outage on provider mock-a: its circuit breaker opens, traffic moves to mock-b, and returns after the reset" width="860">
 
@@ -31,57 +31,6 @@ An agent stuck in a loop is stopped before it spends more than you allow.<br>You
 - **If Redis goes down,** the gateway gets slower but keeps working.
 
 More detail: [docs/architecture.md](docs/architecture.md)
-
-## Hard problems
-
-The four that taught me the most. Click a title for the full story.
-
-#### [1. An agent in a loop can spend a lot in minutes](docs/decisions.md#a-cap-per-agent-task-holds-the-money-first)
-
-- **Problem:** an agent makes many calls for one task. If it gets stuck, a daily budget notices late, and then stops everything else too.
-- **Fix:** a cap per task. Calls that start with the same user message are one task. Before each call, the gateway holds the most it could cost.
-- **Result:** a call that might not fit is refused, so a task may stop a bit early. Other tasks go on, and the app needs no change.
-
-#### [2. One database row slowed everything down](docs/decisions.md#reserve-in-a-redis-copy-of-the-balance-fenced-by-an-epoch)
-
-- **Problem:** every request updated the same balance row, so a busy customer's requests had to wait in line.
-- **Fix:** take the money from a copy in Redis first, then write it down in MySQL.
-- **Result:** requests no longer wait for that row, and the balance still can't be overspent.
-
-#### [3. A provider that hangs looks healthy](docs/decisions.md#active-health-probes-can-open-the-breaker)
-
-- **Problem:** a provider took requests but never answered. Clients gave up first, so the gateway saw no error and kept sending.
-- **Fix:** check every provider in the background. Three failed checks in a row, and traffic moves away.
-- **Result:** traffic moves to the backup even when the provider never returns an error.
-
-#### [4. When is it safe to retry a stream?](docs/decisions.md#first-byte-defines-the-point-of-no-return)
-
-- **Problem:** if the user has already seen half an answer, a retry would start it again.
-- **Fix:** retry only before the first byte reaches the user. After that, end the stream with an error.
-- **Result:** if a provider fails early, the user just gets the answer from another one.
-
-<details>
-<summary><b>Three more: free requests, double charges and idle servers</b></summary>
-
-#### [5. Very slow requests were free](docs/decisions.md#every-request-has-a-maximum-lifetime-and-cleanup-waits-longer-than-it)
-
-- **Problem:** a cleanup job returns money held by crashed requests. A very long stream looked crashed, so it got its money back too.
-- **Fix:** every request has a time limit, and the cleanup job always waits longer than that.
-- **Result:** long streams, and clients that stop reading, are now charged.
-
-#### [6. A retry could be charged twice](docs/decisions.md#idempotency-survives-a-redis-outage-through-the-balance-ledger)
-
-- **Problem:** finished requests are remembered in Redis. With Redis down, a retry was billed again.
-- **Fix:** store the request's `Idempotency-Key` in MySQL too, where duplicates are refused.
-- **Result:** the duplicate is stopped before it reaches the provider.
-
-#### [7. New servers got no traffic](docs/decisions.md#keep-alive-connections-get-a-maximum-age)
-
-- **Problem:** Kubernetes added servers, but clients kept their old connections. The new ones sat idle.
-- **Fix:** ask clients to reconnect every 30 seconds.
-- **Result:** new servers start sharing the load soon after they are added.
-
-</details>
 
 ## Tested with a real model
 
