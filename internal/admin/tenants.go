@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ssliu1/llm-gateway/internal/auth"
+	"github.com/ssliu1/tollgate/internal/auth"
 )
 
 // orgView is an organization with its balance.

@@ -2,7 +2,7 @@
 # the gateway and the console are mapped to the host so they can be reached without port-forward.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
-name: llm-gateway
+name: tollgate
 nodes:
   - role: control-plane
     extraPortMappings:

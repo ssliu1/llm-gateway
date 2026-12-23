@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ssliu1/llm-gateway/internal/config"
-	"github.com/ssliu1/llm-gateway/internal/observability"
-	"github.com/ssliu1/llm-gateway/internal/providers"
-	"github.com/ssliu1/llm-gateway/internal/resilience"
+	"github.com/ssliu1/tollgate/internal/config"
+	"github.com/ssliu1/tollgate/internal/observability"
+	"github.com/ssliu1/tollgate/internal/providers"
+	"github.com/ssliu1/tollgate/internal/resilience"
 )
 
 // slowBodyServer answers with headers and the start of a body, then stops sending until the request goes away:

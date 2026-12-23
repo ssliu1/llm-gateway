@@ -1,4 +1,4 @@
-# Values for the llm-gateway chart. Install one release per namespace: the Services have fixed names
+# Values for the tollgate chart. Install one release per namespace: the Services have fixed names
 # (gateway, mockprovider, mysql, redis, prometheus, console) so the components can find each other simply.
 #
 # Every secret below is a PLACEHOLDER for local clusters only. For anything else, either override them, e.g.
@@ -6,9 +6,9 @@
 # or create your own Secret with the same keys and set secrets.existingSecret.
 
 images:
-  gateway: llm-gateway/gateway:dev
-  mockprovider: llm-gateway/mockprovider:dev
-  console: llm-gateway/console:dev
+  gateway: tollgate/gateway:dev
+  mockprovider: tollgate/mockprovider:dev
+  console: tollgate/console:dev
   mysql: mysql:8.0
   redis: redis:7-alpine
   prometheus: prom/prometheus:v2.54.1

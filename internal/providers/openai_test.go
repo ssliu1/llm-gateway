@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/ssliu1/llm-gateway/internal/config"
+	"github.com/ssliu1/tollgate/internal/config"
 )
 
 // The default limit is sent under the name the provider knows; a limit set by the client is never renamed.

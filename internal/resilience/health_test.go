@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ssliu1/llm-gateway/internal/config"
+	"github.com/ssliu1/tollgate/internal/config"
 )
 
 func newChecker(t *testing.T, status *atomic.Int32, openFor time.Duration) (*Checker, *Breaker) {

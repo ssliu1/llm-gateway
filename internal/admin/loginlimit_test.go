@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/ssliu1/llm-gateway/internal/ratelimit"
+	"github.com/ssliu1/tollgate/internal/ratelimit"
 )
 
 // login posts credentials and returns the status and the Retry-After header.

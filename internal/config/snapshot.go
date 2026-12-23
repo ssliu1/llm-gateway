@@ -14,7 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/ssliu1/llm-gateway/internal/billing"
+	"github.com/ssliu1/tollgate/internal/billing"
 )
 
 // APIKey is an API key with its limits, as held in the snapshot (the secret itself is never stored, only its hash).

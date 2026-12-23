@@ -16,10 +16,10 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/ssliu1/llm-gateway/internal/config"
-	"github.com/ssliu1/llm-gateway/internal/providers"
-	"github.com/ssliu1/llm-gateway/internal/resilience"
-	"github.com/ssliu1/llm-gateway/internal/tracing"
+	"github.com/ssliu1/tollgate/internal/config"
+	"github.com/ssliu1/tollgate/internal/providers"
+	"github.com/ssliu1/tollgate/internal/resilience"
+	"github.com/ssliu1/tollgate/internal/tracing"
 )
 
 // ---- Upstream calls: circuit breaking + retry + failover ----

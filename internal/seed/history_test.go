@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ssliu1/llm-gateway/internal/testutil"
+	"github.com/ssliu1/tollgate/internal/testutil"
 )
 
 func TestGenerateHistoryShape(t *testing.T) {

@@ -1,9 +1,9 @@
 {
-  "uid": "llm-gateway",
-  "title": "LLM Gateway",
-  "description": "Traffic, errors, latency and protection mechanisms of the gateway. Provisioned from deploy/grafana/dashboards/llm-gateway.json.",
+  "uid": "tollgate",
+  "title": "TollGate",
+  "description": "Traffic, errors, latency and protection mechanisms of the gateway. Provisioned from deploy/grafana/dashboards/tollgate.json.",
   "tags": [
-    "llm-gateway"
+    "tollgate"
   ],
   "schemaVersion": 39,
   "version": 1,

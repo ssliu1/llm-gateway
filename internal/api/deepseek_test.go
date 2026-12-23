@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ssliu1/llm-gateway/internal/api"
+	"github.com/ssliu1/tollgate/internal/api"
 )
 
 // What an agent sends to DeepSeek and gets back, in the shape of its API docs: the thinking switch, reasoning that

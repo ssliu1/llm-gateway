@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ssliu1/llm-gateway/internal/api"
-	"github.com/ssliu1/llm-gateway/internal/mockprovider"
+	"github.com/ssliu1/tollgate/internal/api"
+	"github.com/ssliu1/tollgate/internal/mockprovider"
 )
 
 // stopReadingClient sends one API request over a raw connection with a small receive buffer, reads the first bytes

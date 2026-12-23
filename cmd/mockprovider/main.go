@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/ssliu1/llm-gateway/internal/mockprovider"
+	"github.com/ssliu1/tollgate/internal/mockprovider"
 )
 
 func main() {

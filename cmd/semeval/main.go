@@ -27,8 +27,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ssliu1/llm-gateway/internal/cache"
-	"github.com/ssliu1/llm-gateway/internal/mockprovider"
+	"github.com/ssliu1/tollgate/internal/cache"
+	"github.com/ssliu1/tollgate/internal/mockprovider"
 )
 
 type pair struct {

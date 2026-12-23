@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ssliu1/llm-gateway/internal/livefeed"
-	"github.com/ssliu1/llm-gateway/internal/mockprovider"
+	"github.com/ssliu1/tollgate/internal/livefeed"
+	"github.com/ssliu1/tollgate/internal/mockprovider"
 )
 
 func TestChaosIsDisabledByDefault(t *testing.T) {

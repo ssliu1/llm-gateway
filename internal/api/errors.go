@@ -5,7 +5,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/ssliu1/llm-gateway/internal/auth"
+	"github.com/ssliu1/tollgate/internal/auth"
 )
 
 // writeError writes an OpenAI-style error body so existing OpenAI SDKs can parse it.

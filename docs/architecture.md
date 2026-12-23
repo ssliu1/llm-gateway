@@ -278,7 +278,7 @@ When a server is told to stop:
 
 ## Kubernetes deployment
 
-The Helm chart in `deploy/helm/llm-gateway` runs everything. `make k8s-up` installs it on a local cluster.
+The Helm chart in `deploy/helm/tollgate` runs everything. `make k8s-up` installs it on a local cluster.
 
 ```mermaid
 flowchart LR

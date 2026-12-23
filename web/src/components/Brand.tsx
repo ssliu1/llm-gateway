@@ -13,7 +13,7 @@ export default function Brand() {
           strokeLinecap="round"
         />
       </svg>
-      LLM Gateway
+      TollGate
     </div>
   );
 }

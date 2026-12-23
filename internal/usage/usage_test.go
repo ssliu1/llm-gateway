@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ssliu1/llm-gateway/internal/testutil"
+	"github.com/ssliu1/tollgate/internal/testutil"
 )
 
 func count(t *testing.T, w *Writer) int {

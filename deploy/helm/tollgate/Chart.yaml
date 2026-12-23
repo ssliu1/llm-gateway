@@ -1,6 +1,6 @@
 apiVersion: v2
-name: llm-gateway
+name: tollgate
 description: Multi-tenant LLM API gateway with its mock provider, console, MySQL, Redis and Prometheus.
 type: application
-version: 0.9.0
-appVersion: "0.9.0"
+version: 0.9.1
+appVersion: "0.9.1"

@@ -3,8 +3,8 @@ COMPOSE := docker compose -f deploy/docker-compose.yml
 DEMO_COMPOSE := $(COMPOSE) -f deploy/docker-compose.demo.yml
 LOADTEST_COMPOSE := $(COMPOSE) -f loadtest/docker-compose.loadtest.yml
 
-KIND_CLUSTER := llm-gateway
-K8S_NS := llm-gateway
+KIND_CLUSTER := tollgate
+K8S_NS := tollgate
 KUBECTL := kubectl --context kind-$(KIND_CLUSTER)
 HELM := helm --kube-context kind-$(KIND_CLUSTER)
 ADAPTER_CHART_VERSION := 5.4.4
@@ -56,15 +56,15 @@ loadtest: ## Run a short k6 smoke scenario (5 req/s for 20 s) against the runnin
 		-e BASE_URLS=http://gateway:8080 -e RATE=5 -e DURATION=20s /loadtest/chat.js
 
 k8s-images: ## Build the gateway, mock provider and console images for the kind cluster
-	docker build -t llm-gateway/gateway:dev --build-arg TARGET=gateway .
-	docker build -t llm-gateway/mockprovider:dev --build-arg TARGET=mockprovider .
-	docker build -t llm-gateway/console:dev web
+	docker build -t tollgate/gateway:dev --build-arg TARGET=gateway .
+	docker build -t tollgate/mockprovider:dev --build-arg TARGET=mockprovider .
+	docker build -t tollgate/console:dev web
 
 k8s-up: k8s-images ## Create a local kind cluster and deploy the Helm chart and the Prometheus Adapter (no cloud services)
 	kind get clusters | grep -qx $(KIND_CLUSTER) || kind create cluster --config deploy/kind/kind-config.yaml
-	kind load docker-image --name $(KIND_CLUSTER) llm-gateway/gateway:dev llm-gateway/mockprovider:dev llm-gateway/console:dev
+	kind load docker-image --name $(KIND_CLUSTER) tollgate/gateway:dev tollgate/mockprovider:dev tollgate/console:dev
 	$(HELM) repo add prometheus-community https://prometheus-community.github.io/helm-charts --force-update
-	$(HELM) upgrade --install llm-gateway deploy/helm/llm-gateway -n $(K8S_NS) --create-namespace -f deploy/kind/values.yaml
+	$(HELM) upgrade --install tollgate deploy/helm/tollgate -n $(K8S_NS) --create-namespace -f deploy/kind/values.yaml
 	$(HELM) upgrade --install prometheus-adapter prometheus-community/prometheus-adapter --version $(ADAPTER_CHART_VERSION) \
 		-n $(K8S_NS) -f deploy/helm/prometheus-adapter-values.yaml
 	$(KUBECTL) -n $(K8S_NS) rollout restart deployment/gateway  # pick up rebuilt images with the same tag

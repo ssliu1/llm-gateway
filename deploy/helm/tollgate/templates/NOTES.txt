@@ -1,4 +1,4 @@
-LLM Gateway is starting in namespace {{ .Release.Namespace }}.
+TollGate is starting in namespace {{ .Release.Namespace }}.
 
   kubectl -n {{ .Release.Namespace }} get pods
   kubectl -n {{ .Release.Namespace }} port-forward svc/gateway 8080:8080    # API and admin API

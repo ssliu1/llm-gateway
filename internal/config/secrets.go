@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 
-	"github.com/ssliu1/llm-gateway/internal/crypto"
+	"github.com/ssliu1/tollgate/internal/crypto"
 )
 
 // EncryptLegacySecrets encrypts provider credentials that were stored as plaintext by v0.1-v0.3.

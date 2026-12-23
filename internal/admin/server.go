@@ -15,12 +15,12 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
-	"github.com/ssliu1/llm-gateway/internal/billing"
-	"github.com/ssliu1/llm-gateway/internal/config"
-	"github.com/ssliu1/llm-gateway/internal/crypto"
-	"github.com/ssliu1/llm-gateway/internal/livefeed"
-	"github.com/ssliu1/llm-gateway/internal/resilience"
-	"github.com/ssliu1/llm-gateway/internal/usage"
+	"github.com/ssliu1/tollgate/internal/billing"
+	"github.com/ssliu1/tollgate/internal/config"
+	"github.com/ssliu1/tollgate/internal/crypto"
+	"github.com/ssliu1/tollgate/internal/livefeed"
+	"github.com/ssliu1/tollgate/internal/resilience"
+	"github.com/ssliu1/tollgate/internal/usage"
 )
 
 // HealthSource reports the latest active health probe results (implemented by resilience.Checker).

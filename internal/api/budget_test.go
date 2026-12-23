@@ -12,9 +12,9 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
-	"github.com/ssliu1/llm-gateway/internal/budget"
-	"github.com/ssliu1/llm-gateway/internal/mockprovider"
-	"github.com/ssliu1/llm-gateway/internal/usage"
+	"github.com/ssliu1/tollgate/internal/budget"
+	"github.com/ssliu1/tollgate/internal/mockprovider"
+	"github.com/ssliu1/tollgate/internal/usage"
 )
 
 // taskBody is the first call of an agent task: 10 output tokens at most, 2 micros each, plus its own size as input.

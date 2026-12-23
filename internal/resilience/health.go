@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ssliu1/llm-gateway/internal/config"
+	"github.com/ssliu1/tollgate/internal/config"
 )
 
 // Status is the result of the latest health probe of one provider.

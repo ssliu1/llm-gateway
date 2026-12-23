@@ -9,7 +9,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
-	"github.com/ssliu1/llm-gateway/internal/testutil"
+	"github.com/ssliu1/tollgate/internal/testutil"
 )
 
 // 3 instances race for 10 slots with 200 goroutines: exactly 10 are granted and none are released.

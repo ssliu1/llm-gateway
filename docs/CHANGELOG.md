@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## v0.9.1 - fixes from a test with a real model
+
+**The project is now called TollGate.** Before, it was LLM Gateway.
+
+**When you upgrade**
+
+- No migration and no new setting.
+- The images are now `ghcr.io/ssliu1/tollgate` and `ghcr.io/ssliu1/tollgate-console`. The old ones stay, but get no updates.
+- The Helm chart is now in `deploy/helm/tollgate`, and `make k8s-up` creates a cluster called `tollgate`. Delete an old one with `kind delete cluster --name llm-gateway`.
+- Your data stays: the Compose projects keep the names `llm-gateway` and `llm-gateway-real`.
+
+**Fixes**
 
 - The log now has a line for every failed attempt at a provider, also if a retry succeeded, and for every circuit breaker change. Before, an outage left nothing behind after a restart.
 - A request whose charge failed, for example because MySQL hung for a few seconds, is charged as soon as the database is back. Before, it was free and the usage list said it cost nothing.

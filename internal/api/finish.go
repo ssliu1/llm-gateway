@@ -12,10 +12,10 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/ssliu1/llm-gateway/internal/billing"
-	"github.com/ssliu1/llm-gateway/internal/livefeed"
-	"github.com/ssliu1/llm-gateway/internal/tracing"
-	"github.com/ssliu1/llm-gateway/internal/usage"
+	"github.com/ssliu1/tollgate/internal/billing"
+	"github.com/ssliu1/tollgate/internal/livefeed"
+	"github.com/ssliu1/tollgate/internal/tracing"
+	"github.com/ssliu1/tollgate/internal/usage"
 )
 
 // finish is the wrap-up that runs once when a request ends, whichever way it ended. Every resource a pipeline

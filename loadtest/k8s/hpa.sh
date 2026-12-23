@@ -12,7 +12,7 @@ name=$1 rate=${2:-300} lrate=${3:-20} duration=${4:-300s}
 : "${LIMITED_KEY:?set LIMITED_KEY to a key with rpm=600}"
 here=$(cd "$(dirname "$0")" && pwd)
 out="$here/out/$name"; mkdir -p "$out"
-k() { kubectl --context kind-llm-gateway -n llm-gateway "$@"; }
+k() { kubectl --context kind-tollgate -n tollgate "$@"; }
 trap 'pkill -P $$ 2>/dev/null || true' EXIT
 
 poll() {
@@ -22,7 +22,7 @@ poll() {
     d=$(k get deploy gateway -o jsonpath='{.spec.replicas} {.status.readyReplicas}' 2>/dev/null)
     echo "$(date -u +%H:%M:%S) $h $d"
     # per-pod request rate as the HPA sees it, to see how evenly the Service spreads the load
-    kubectl --context kind-llm-gateway get --raw "/apis/custom.metrics.k8s.io/v1beta1/namespaces/llm-gateway/pods/*/gw_requests_per_second" 2>/dev/null \
+    kubectl --context kind-tollgate get --raw "/apis/custom.metrics.k8s.io/v1beta1/namespaces/tollgate/pods/*/gw_requests_per_second" 2>/dev/null \
       | python3 -c 'import json,sys; print(" ".join(i["describedObject"]["name"][-5:]+"="+i["value"] for i in json.load(sys.stdin)["items"]))' \
       | sed "s/^/$(date -u +%H:%M:%S) /" >> "$out/per-pod.log" 2>/dev/null || true
     sleep 2

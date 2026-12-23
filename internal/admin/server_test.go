@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ssliu1/llm-gateway/internal/billing"
-	"github.com/ssliu1/llm-gateway/internal/config"
-	"github.com/ssliu1/llm-gateway/internal/crypto"
-	"github.com/ssliu1/llm-gateway/internal/testutil"
-	"github.com/ssliu1/llm-gateway/internal/usage"
+	"github.com/ssliu1/tollgate/internal/billing"
+	"github.com/ssliu1/tollgate/internal/config"
+	"github.com/ssliu1/tollgate/internal/crypto"
+	"github.com/ssliu1/tollgate/internal/testutil"
+	"github.com/ssliu1/tollgate/internal/usage"
 )
 
 type env struct {

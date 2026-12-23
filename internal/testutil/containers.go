@@ -13,8 +13,8 @@ import (
 	tcmysql "github.com/testcontainers/testcontainers-go/modules/mysql"
 	tcredis "github.com/testcontainers/testcontainers-go/modules/redis"
 
-	"github.com/ssliu1/llm-gateway/internal/db"
-	"github.com/ssliu1/llm-gateway/migrations"
+	"github.com/ssliu1/tollgate/internal/db"
+	"github.com/ssliu1/tollgate/migrations"
 )
 
 var (

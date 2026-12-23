@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/ssliu1/llm-gateway/internal/testutil"
+	"github.com/ssliu1/tollgate/internal/testutil"
 )
 
 func TestOnlyTheAgentKeyHasATaskCap(t *testing.T) {

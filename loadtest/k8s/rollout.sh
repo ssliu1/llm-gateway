@@ -10,7 +10,7 @@ set -euo pipefail
 name=$1 rate=${2:-5} duration=${3:-180s} tokens=${4:-16} after=${5:-30}
 here=$(cd "$(dirname "$0")" && pwd)
 out="$here/out/$name"; mkdir -p "$out"
-k() { kubectl --context kind-llm-gateway -n llm-gateway "$@"; }
+k() { kubectl --context kind-tollgate -n tollgate "$@"; }
 
 # Follow the logs of the pods that are about to be replaced, to keep their shutdown messages.
 old=$(k get pods -l app.kubernetes.io/name=gateway -o jsonpath='{.items[*].metadata.name}')

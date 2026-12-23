@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ssliu1/llm-gateway/internal/resilience"
+	"github.com/ssliu1/tollgate/internal/resilience"
 )
 
 // A provider cuts the first connection and answers the second. The client gets a normal answer, so the log is the only

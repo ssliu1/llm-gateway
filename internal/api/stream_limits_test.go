@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ssliu1/llm-gateway/internal/api"
-	"github.com/ssliu1/llm-gateway/internal/mockprovider"
+	"github.com/ssliu1/tollgate/internal/api"
+	"github.com/ssliu1/tollgate/internal/mockprovider"
 )
 
 // 20-token stream; with the mock at 5 tokens/s it takes about 4 s.

@@ -8,7 +8,7 @@ import (
 	"math/rand"
 	"time"
 
-	"github.com/ssliu1/llm-gateway/internal/auth"
+	"github.com/ssliu1/tollgate/internal/auth"
 )
 
 // HistoryOrg is the name of the synthetic organization that owns the demo history. Everything generated here belongs

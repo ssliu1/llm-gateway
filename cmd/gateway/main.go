@@ -1,4 +1,4 @@
-// Command gateway runs the LLM Gateway: the public API, the admin API and the background workers.
+// Command gateway runs the TollGate: the public API, the admin API and the background workers.
 package main
 
 import (
@@ -17,26 +17,26 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
-	"github.com/ssliu1/llm-gateway/internal/admin"
-	"github.com/ssliu1/llm-gateway/internal/api"
-	"github.com/ssliu1/llm-gateway/internal/billing"
-	"github.com/ssliu1/llm-gateway/internal/budget"
-	"github.com/ssliu1/llm-gateway/internal/cache"
-	"github.com/ssliu1/llm-gateway/internal/config"
-	"github.com/ssliu1/llm-gateway/internal/connage"
-	"github.com/ssliu1/llm-gateway/internal/crypto"
-	"github.com/ssliu1/llm-gateway/internal/db"
-	"github.com/ssliu1/llm-gateway/internal/idempotency"
-	"github.com/ssliu1/llm-gateway/internal/livefeed"
-	"github.com/ssliu1/llm-gateway/internal/observability"
-	"github.com/ssliu1/llm-gateway/internal/providers"
-	"github.com/ssliu1/llm-gateway/internal/ratelimit"
-	"github.com/ssliu1/llm-gateway/internal/resilience"
-	"github.com/ssliu1/llm-gateway/internal/seed"
-	"github.com/ssliu1/llm-gateway/internal/shutdown"
-	"github.com/ssliu1/llm-gateway/internal/tracing"
-	"github.com/ssliu1/llm-gateway/internal/usage"
-	"github.com/ssliu1/llm-gateway/migrations"
+	"github.com/ssliu1/tollgate/internal/admin"
+	"github.com/ssliu1/tollgate/internal/api"
+	"github.com/ssliu1/tollgate/internal/billing"
+	"github.com/ssliu1/tollgate/internal/budget"
+	"github.com/ssliu1/tollgate/internal/cache"
+	"github.com/ssliu1/tollgate/internal/config"
+	"github.com/ssliu1/tollgate/internal/connage"
+	"github.com/ssliu1/tollgate/internal/crypto"
+	"github.com/ssliu1/tollgate/internal/db"
+	"github.com/ssliu1/tollgate/internal/idempotency"
+	"github.com/ssliu1/tollgate/internal/livefeed"
+	"github.com/ssliu1/tollgate/internal/observability"
+	"github.com/ssliu1/tollgate/internal/providers"
+	"github.com/ssliu1/tollgate/internal/ratelimit"
+	"github.com/ssliu1/tollgate/internal/resilience"
+	"github.com/ssliu1/tollgate/internal/seed"
+	"github.com/ssliu1/tollgate/internal/shutdown"
+	"github.com/ssliu1/tollgate/internal/tracing"
+	"github.com/ssliu1/tollgate/internal/usage"
+	"github.com/ssliu1/tollgate/migrations"
 )
 
 // env returns the environment variable key, or def when it is unset or empty.
@@ -303,7 +303,7 @@ func shutdownOptions() shutdown.Options {
 // startTracing sets up trace export, which only happens when OTEL_EXPORTER_OTLP_ENDPOINT is set (otherwise it is a
 // no-op). The returned function flushes pending spans and must be called on shutdown.
 func startTracing(ctx context.Context) (stop func(), err error) {
-	shutdown, err := tracing.Init(ctx, "llm-gateway")
+	shutdown, err := tracing.Init(ctx, "tollgate")
 	if err != nil {
 		return nil, err
 	}

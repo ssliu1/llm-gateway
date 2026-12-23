@@ -7,8 +7,8 @@
 #
 # The pod is left in place after it finishes; its log is the k6 summary (kubectl logs k6-NAME).
 set -euo pipefail
-NS=${NS:-llm-gateway}
-K="kubectl --context ${KCTX:-kind-llm-gateway} -n $NS"
+NS=${NS:-tollgate}
+K="kubectl --context ${KCTX:-kind-tollgate} -n $NS"
 name=$1 script=$2; shift 2
 root=$(cd "$(dirname "$0")/.." && pwd)
 

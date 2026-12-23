@@ -4,9 +4,9 @@ import (
 	"context"
 	"testing"
 
-	"github.com/ssliu1/llm-gateway/internal/db"
-	"github.com/ssliu1/llm-gateway/internal/testutil"
-	"github.com/ssliu1/llm-gateway/migrations"
+	"github.com/ssliu1/tollgate/internal/db"
+	"github.com/ssliu1/tollgate/internal/testutil"
+	"github.com/ssliu1/tollgate/migrations"
 )
 
 func TestMigrateIdempotent(t *testing.T) {

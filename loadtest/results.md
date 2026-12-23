@@ -3,6 +3,8 @@
 Every number in this file was measured by running the commands shown next to it. Nothing is estimated or taken from another source.
 Derived values (differences, ratios) are marked as derived and show how they were computed.
 
+The project was called LLM Gateway (`llm-gateway`) when these runs were made. The commands are kept as they were run.
+
 Commit ids name the code that was measured, as it is in the published history. The history was rewritten once on 2026-12-16 (author metadata only, no file changed); ids recorded before that were replaced by the commits with the same code. Commands recorded before the Compose project got a fixed name use its old prefix (`deploy-redis-1`, network `deploy_default`); today the names are `llm-gateway-redis-1` and `llm-gateway_default`.
 
 
